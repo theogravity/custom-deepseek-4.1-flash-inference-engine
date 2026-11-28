@@ -757,6 +757,11 @@ impl Model {
             .take(2)
             .count()
             == 1;
+        self.rt.moe_cache.set_decoders_active(
+            sessions
+                .iter()
+                .any(|s| !s.is_suspended() && !s.finished && !s.is_prefill()),
+        );
         let mut decoding = Vec::new();
         for (index, session) in sessions.iter_mut().enumerate() {
             if session.is_suspended() {
@@ -957,6 +962,7 @@ impl Model {
         let observe = session.draft.is_some()
             && !skip_replay
             && (interruptible || pos + n > horizon.saturating_sub(128));
+        self.rt.moe_cache.set_prompt_remaining(prompt.len() - pos);
         let chunk_timer = crate::runtime::phase::start();
         self.rt.target_prefill = true;
         let skip_decoder = skip_replay

@@ -41,6 +41,9 @@ The deployed profile uses the code-tuned DSpark drafter with up to seven proposa
 | `DS4_MOE_HEADROOM_MIB` | 4096 in the recommended TP2 profile (512 if unset) | Free VRAM kept outside the expert cache for allocations that cannot reclaim slots. 6144 lost most of the C4 gain |
 | `DS4_EVICT_RANK_FIRST` | 1 | Decode and draft misses evict TP2 prompt rank shards before full expert slots, so decode recovers right after long prompts. Set 0 for plain LFU order. [Results](../benchmarks/reports/expert-shard-eviction-20261127.md) |
 | `DS4_MOE_INLINE_WIDE` | 1 | Pass routed groups of up to 256 rows to the GPU as kernel parameters instead of synchronous copies. Set 0 to restore the copies above 64 rows |
+| `DS4_PREFILL_SHARD_SHARE` | 0.7 in Compose (0 if unset) | In scheduler steps without a decoding request, prompt rank shards may displace full (decode) expert slots until shards hold this share of resident bytes. Fixes shards evicting each other on a warm server. [Ledger](../benchmarks/experiment-ledger.md) |
+| `DS4_PREFILL_SHARD_MIN_REMAINING` | 16384 | Only prompts with at least this many tokens left displace decode slots; short prompts keep the decode experts their tail and first decode step need |
+| `DS4_SLOT_ASYNC_ALLOC` | 1 in Compose (0 if unset) | Allocate and free expert slots with the stream-ordered allocator, so format-changing evictions do not synchronize the device. Steady C6 542 → 564 |
 | `DS4_TP2_PEER_BOUNDARY` | 1 in the recommended TP2 profile | Copy the layer-20 residual and mixing state GPU-to-GPU during prompt ingestion instead of through host memory (5 GB/s). The copy completes before the source can be freed |
 | `DS4_RECIPE_ASYNC_META` | 1 | Upload TP2 prompt-expert group descriptors through pinned buffers instead of synchronous copies |
 | `DS4_TP2_PARALLEL_STAGE` | 1 | Fill prompt rank-shard staging buffers from the rayon pool |

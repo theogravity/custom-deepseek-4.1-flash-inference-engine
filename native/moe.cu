@@ -566,6 +566,61 @@ extern "C" void ds_moe_free(int device, void *allocation) {
     cudaSetDevice(old);
 }
 
+// Expert slots can use the stream-ordered allocator (DS4_SLOT_ASYNC_ALLOC=1):
+// a free is ordered after every queued use on the device's default stream
+// instead of synchronizing the device, and a following allocation reuses the
+// freed bytes from the pool. The pool keeps at most 256 MiB across syncs.
+static bool slot_async() {
+    static const bool on = [] {
+        const char *v = std::getenv("DS4_SLOT_ASYNC_ALLOC");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
+static int configure_slot_pool(int device) {
+    static std::once_flag once[16];
+    int status = 0;
+    if (device < 0 || device >= 16) return int(cudaErrorInvalidDevice);
+    std::call_once(once[device], [&] {
+        cudaMemPool_t pool;
+        auto e = cudaDeviceGetDefaultMemPool(&pool, device);
+        uint64_t keep = uint64_t(256) << 20;
+        if (e == cudaSuccess) e = cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &keep);
+        int count = 0;
+        if (e == cudaSuccess) e = cudaGetDeviceCount(&count);
+        for (int peer = 0; e == cudaSuccess && peer < count; ++peer) {
+            int can = 0;
+            if (peer == device || cudaDeviceCanAccessPeer(&can, peer, device) != cudaSuccess || !can) continue;
+            cudaMemAccessDesc access{};
+            access.location.type = cudaMemLocationTypeDevice;
+            access.location.id = peer;
+            access.flags = cudaMemAccessFlagsProtReadWrite;
+            e = cudaMemPoolSetAccess(pool, &access, 1);
+        }
+        status = int(e);
+    });
+    return status;
+}
+extern "C" int ds_slot_alloc(int device, void **slot, size_t bytes) {
+    if (!slot_async()) return int(cudaMalloc(slot, bytes));
+    if (int status = configure_slot_pool(device)) return status;
+    int old;
+    CHECK(cudaGetDevice(&old));
+    CHECK(cudaSetDevice(device));
+    auto status = cudaMallocAsync(slot, bytes, nullptr);
+    cudaSetDevice(old);
+    return int(status);
+}
+extern "C" void ds_slot_free(int device, void *slot) {
+    if (!slot) return;
+    if (!slot_async()) return ds_moe_free(device, slot);
+    int old;
+    if (cudaGetDevice(&old) != cudaSuccess) return;
+    if (cudaSetDevice(device) == cudaSuccess) cudaFreeAsync(slot, nullptr);
+    cudaSetDevice(old);
+}
+
+
 // The public part array is w1/w3/w2, followed by each matching scale pair.
 // Safetensors groups the three trellises and all six scales in w1/w2/w3 order.
 // Coalesce adjacent extents only; independently allocated inputs work too.

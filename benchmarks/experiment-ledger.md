@@ -31,6 +31,26 @@ Protocol notes: (1) page-cache state carries over between arms and dominates TTF
 
 Profile that motivated these (60k cold, mid-prompt, 3.7 s window): neither GPU ran a kernel 55% of the time; GPU 2 was busy 16% (decoder pruning skips layers 21–39 on most chunks). Main-thread CPU with both GPUs idle 772 ms; per-layer router waits 1.24 s; host bounce of the layer-20 activation ~470 ms; TP dense peer traffic 25.9 GB / 479 ms; TP2 descriptor copies 6,350 sync calls / 708 ms.
 
+## Warm-server cold prefill (2026-11-28)
+
+New protocol (`WARMSERVER=1`): fresh server, ~11k warm-up, **two C6 edit waves**, then cold 16k / 60k ×2 / 196k with fresh seeds. This is the production state (decode-hot cache) and is much slower than fresh-process numbers: round 5 measured 40.9 / 25.1, 18.4 / 55.4 s. Cause: after decode the cache is full of decode-hot full slots with high LFU counts; a prompt's rank shards for decode-cold experts arrive with low counts and plain LFU makes them evict each other, so every 8k chunk re-uploaded 4,400–11,400 shards (vs 150–500 on a fresh process). 16k values in this mode vary 11–41 s between controls (first prompt after decode).
+
+| Experiment | Setting | Warm-server cold 16k / 60k ×2 / 196k | Mixed workload decode, TTFT | Verdict |
+|---|---|---|---|---|
+| Prompt shards may displace full slots until shards hold 70% of resident bytes, always | `DS4_PREFILL_SHARD_SHARE=0.7` (unconditional build) | 21.0 / 27.7, 20.4 / 42.5 vs 11.1 / 28.0, 23.4 / 58.3 and 28.6 / 24.7, 18.6 / 51.7 s; shard uploads per chunk 4,400–6,000 → 150–700 | 108.7 vs 169.0 / 194.7 tok/s; 12.4 vs 10.0 / 10.7 s | Rejected: decode and prompt formats thrash under interleaved traffic |
+| Same, only if no decode/draft acquire in the last 3 s | `DS4_PREFILL_SHARD_QUIET_MS=3000` (code removed) | 19.1 / 26.2, 22.1 / 44.5 vs 15.1 / 28.3, 27.1 / 64.7 and 11.5 / 29.4, 22.4 / 61.8 s | 168.3 vs 218.6 / 217.6; 11.2 vs 9.8 / 10.3 s | Rejected: slow chunks exceed the window while decoders are active |
+| Same, only in scheduler steps with no decoding request (explicit flag from `step_batch`) | `DS4_PREFILL_SHARD_SHARE=0.7` | **11.9** / 28.6, 19.0 / **47.7** vs 18.2 / 25.5, 19.3 / 53.4 and 26.6 / 25.3, 18.9 / 57.3 s | **238.9** vs 197.9 / 186.2 tok/s; **8.2** vs 10.6 / 11.8 s | **Kept** (profile default) |
+
+| Experiment | Setting | Result | Verdict |
+|---|---|---|---|
+| Event-ordered TP2 broadcast/collect peer copies instead of host syncs (both streams wait on each other's events) | `DS4_TP2_ASYNC_PEER=1` (code removed) | **Xid 31 in 1 of 6** fresh-process runs (same CE write fault) | **Rejected: unsafe.** Some buffer in the broadcast/collect path is still reused or freed under an in-flight copy; keep the host-synchronized copies |
+| Prompt-shard displacement only while ≥16k prompt tokens remain | `DS4_PREFILL_SHARD_MIN_REMAINING=16384` (default) | Warm server 16k / 60k ×2 / 196k: 10.0 / 31.8, 21.8 / 46.0 s vs no minimum 49.0 / 20.7, 13.6 / 41.8 s vs share off 12.4 / 29.3, 19.5 / 52.7 and 52.5 / 25.8, 17.4 / 51.4 s. The first prompt after decode varies 11–52 s with any policy (all warm-server 16k controls: median ~15 s; without the minimum: median ~21 s over 5 runs) | **Kept** for short-prompt (agent) traffic: short prompts behave like control; long prompts keep part of the gain. Whichever prompt displaces first pays the cache conversion (re-streaming ~11k encoder shards) |
+| Stream-ordered expert-slot allocator (`cudaMallocAsync`/`cudaFreeAsync`, pool keeps ≤256 MiB) | `DS4_SLOT_ASYNC_ALLOC=1` | Warm-server cold flat (16k 15.4 vs 15.4/37.4; 60k 28.5, 17.0 vs 27.1, 22.2 / 25.7, 16.8; 196k 42.4 vs 45.5/40.7 s). Mixed decode **246.1** vs 202.7/213.8 tok/s, TTFT **7.8** vs 9.8/11.4 s. Steady C4 541.6 vs 539.1/543.8; **C6 564.0 vs 542.4/541.4**; hashes identical; 6/6 clean Xid reproducer runs | **Kept** (Compose default). Format-changing evictions no longer synchronize the device mid-step |
+
+### Round-6 validation (2026-11-28)
+
+`ds4-flash-rs:tp2-round6-20261128` (round 5 + prompt-shard share with the no-decoder and ≥16k-remaining conditions + stream-ordered slot allocator), profile defaults only, bracketed by round 5: steady C4 543.3 vs 540.9/541.2, **C6 563.8 vs 539.0/542.6** (repeat on the final image: 542.7 / 562.9), output hashes identical, crash reproducer 12/12 clean. Warm-server cold 60k ×2 / 196k 21.1, 14.0 / 41.1 s vs 21.9, 17.2 / 53.6 and 34.1, 25.4 / 60.0 s (no-minimum build). Raw: `results/decode/validation-round6-*`, `results/prefill/warm-server-20261128/`.
+
 ### Round-5 validation (2026-11-28)
 
 Clean `ds4-flash-rs:tp2-round5-20261128`, profile defaults only, bracketed by `tp2-round4-20261127` in its own configuration (peer boundary off, 12 threads). Raw: `results/decode/validation-round5-*`, `results/prefill/cold-round2-20261127/validation-*`.
@@ -347,7 +367,7 @@ Mostly short new-code prompts (1,024 tokens) and Tetris/Go-edit screening runs, 
 - Cold prefill, largest remaining bucket: the per-layer router wait (~480 ms per 8k chunk) is GPU attention/dense work on GPU 1 while GPU 2 idles (decoder pruning leaves layers 21–39 mostly idle). Split attention heads across both GPUs (true TP, as vLLM does), or move part of the encoder layers to GPU 2.
 - Cold prefill: a pooled slot arena instead of `cudaMalloc` per new expert slot (~0.35–0.5 ms each while the cache grows); overlap or shrink the synchronous TP2 collect (~110 ms per chunk); remove the ~650 ms tail-chunk cost (first small-batch MoE step uploads full-format experts evicted by the prompt).
 - Benchmark protocol: add a long-running-server cold-prefill benchmark (warm GPU cache, mixed prior traffic). Fresh-process runs make every shard upload a first use, which is why the host expert tier showed zero hits.
-- Cold prefill: reduce TP dense peer traffic (25.9 GB per 3.7 s window); a prompt path that reuses resident full expert slots instead of streaming rank shards.
+- Cold prefill: reduce TP dense peer traffic (25.9 GB per 3.7 s window). On a warm server, a prompt path that runs experts already resident in full (decode) format on their parity GPU, so the first prompt after decode does not re-stream ~11k encoder shards (the dominant warm-server cost).
 - C6: two-microbatch pipelining across the two layer stages, or GPU-side routing to remove the per-layer router sync.
 - Same-session vLLM comparison on the mixed and recovery workloads.
 - C6: run each request's attention kernels as one batched launch in `forward_group` instead of serially (about 6× the launches at C6). [round 3](reports/c46-round3-20261127.md)

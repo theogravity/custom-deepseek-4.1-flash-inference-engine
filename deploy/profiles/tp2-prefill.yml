@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round5-20261128}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round6-20261128}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -8,6 +8,9 @@ services:
       DS4_MOE_HEADROOM_MIB: "${DS4_MOE_HEADROOM_MIB:-4096}"
       DS4_MOE_INLINE_WIDE: "${DS4_MOE_INLINE_WIDE:-1}"
       DS4_EVICT_RANK_FIRST: "${DS4_EVICT_RANK_FIRST:-1}"
+      # Prompt shards may displace decode slots up to this share of the cache in
+      # scheduler steps without decoding requests (warm-server cold prefill).
+      DS4_PREFILL_SHARD_SHARE: "${DS4_PREFILL_SHARD_SHARE:-0.7}"
       DS4_PREFILL_GPU_POOL_PAIRS: "${DS4_PREFILL_GPU_POOL_PAIRS:-1}"
       DS4_PREFILL_ROUTER_BOUNDS: "${DS4_PREFILL_ROUTER_BOUNDS:-0}"
       DS4_ENGRAM_RANDOM_READ: "${DS4_ENGRAM_RANDOM_READ:-0}"

@@ -61,6 +61,8 @@ unsafe extern "C" {
     fn ds_moe_router_free(device: i32, host: *mut f32, ready: *mut c_void);
 
     fn ds_moe_free(device: i32, slot: *mut c_void);
+    fn ds_slot_alloc(device: i32, slot: *mut *mut c_void, bytes: usize) -> i32;
+    fn ds_slot_free(device: i32, slot: *mut c_void);
     fn cudaSetDevice(device: i32) -> i32;
     fn ds_moe_peer_begin(link: *mut *mut c_void, primary: i32, peer: i32) -> i32;
     fn ds_moe_peer_end(link: *mut c_void) -> i32;
@@ -191,6 +193,20 @@ struct Metrics {
 }
 
 impl MoeCache {
+    /// Called once per scheduler step: whether any resident request decodes.
+    pub(crate) fn set_decoders_active(&mut self, active: bool) {
+        for cache in self.devices.values_mut() {
+            cache.decoders_active = active;
+        }
+    }
+
+    /// Called before each prompt chunk with the prompt tokens still to ingest.
+    pub(crate) fn set_prompt_remaining(&mut self, tokens: usize) {
+        for cache in self.devices.values_mut() {
+            cache.prompt_remaining = tokens;
+        }
+    }
+
     fn device(&mut self, device: i32) -> Result<&mut DeviceCache> {
         Ok(match self.devices.entry(device) {
             std::collections::hash_map::Entry::Occupied(v) => v.into_mut(),
@@ -227,7 +243,7 @@ impl MoeCache {
         while released < missing && !cache.slots.is_empty() {
             let (slot, size) = cache.evict_slot(u64::MAX)?;
             released += size;
-            unsafe { ds_moe_free(device, slot as *mut c_void) };
+            unsafe { ds_slot_free(device, slot as *mut c_void) };
         }
         Ok(())
     }
@@ -394,6 +410,18 @@ struct DeviceCache {
     // the unused shards of decode-hot experts after a long prompt.
     rank_first: bool,
     decoding: bool,
+    // While a prompt streams rank shards, they may displace full (decode)
+    // slots until shards hold this share of resident bytes. Plain LFU keeps
+    // decode-hot full slots and makes the prompt's shards evict each other.
+    prefill_shard_share: f64,
+    rank_bytes: usize,
+    // Displacement applies only in scheduler steps without decoding
+    // requests; with decoders active the two formats would thrash.
+    decoders_active: bool,
+    // Short prompts need the displaced decode experts again for their tail
+    // and first decode step; only prompts with this much left displace.
+    prompt_remaining: usize,
+    prefill_shard_min_remaining: usize,
     // The staged peer-to-primary collect is executed by the peer's copy
     // engine. Freeing its destination on the primary does not wait for that
     // copy, so the buffer lives until this device's next router read.
@@ -482,6 +510,23 @@ impl DeviceCache {
                 _ => bail!("DS4_EXPERT_EVICTION must be lru or lfu"),
             },
             rank_first: switch("DS4_EVICT_RANK_FIRST", true)?,
+            prefill_shard_share: match std::env::var("DS4_PREFILL_SHARD_SHARE") {
+                Ok(v) => v
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|f| (0.0..=1.0).contains(f))
+                    .context("DS4_PREFILL_SHARD_SHARE must be in 0..=1")?,
+                Err(_) => 0.0,
+            },
+            rank_bytes: 0,
+            decoders_active: false,
+            prompt_remaining: 0,
+            prefill_shard_min_remaining: match std::env::var("DS4_PREFILL_SHARD_MIN_REMAINING") {
+                Ok(v) => v
+                    .parse()
+                    .context("invalid DS4_PREFILL_SHARD_MIN_REMAINING")?,
+                Err(_) => 16384,
+            },
             retired_collect: None,
             decoding: false,
             clock: 0,
@@ -517,7 +562,22 @@ impl DeviceCache {
                     .find(|(_, _, key)| matches!(key.2, SlotFormat::Rank(_)))
                     .copied()
             })
-            .flatten();
+            .flatten()
+            .or_else(|| {
+                (!self.decoding
+                    && !self.decoders_active
+                    && self.prompt_remaining >= self.prefill_shard_min_remaining
+                    && (self.rank_bytes as f64)
+                        < self.prefill_shard_share * self.resident_bytes as f64)
+                    .then(|| {
+                        self.eviction_order
+                            .iter()
+                            .filter(evictable)
+                            .find(|(_, _, key)| key.2 == SlotFormat::Full)
+                            .copied()
+                    })
+                    .flatten()
+            });
         #[cfg(not(feature = "recipe-prefill"))]
         let shard = None;
         let victim = shard
@@ -527,6 +587,9 @@ impl DeviceCache {
         let key = victim.2;
         let bytes = key.2.bytes();
         self.resident_bytes -= bytes;
+        if key.2 != SlotFormat::Full {
+            self.rank_bytes = self.rank_bytes.saturating_sub(bytes);
+        }
         Ok((
             self.slots.remove(&key).context("missing LRU slot")?.0,
             bytes,
@@ -569,7 +632,7 @@ impl DeviceCache {
         );
         while self.resident_bytes > capacity * slot_bytes {
             let (slot, _) = self.evict_slot(u64::MAX)?;
-            unsafe { ds_moe_free(self.device, slot as *mut c_void) };
+            unsafe { ds_slot_free(self.device, slot as *mut c_void) };
         }
         Ok(capacity)
     }
@@ -663,7 +726,7 @@ impl DeviceCache {
             if bytes == slot_bytes && reuse.is_none() {
                 reuse = Some(old);
             } else {
-                unsafe { ds_moe_free(self.device, old as *mut c_void) };
+                unsafe { ds_slot_free(self.device, old as *mut c_void) };
             }
         }
         crate::runtime::phase::add(crate::runtime::phase::UPLOAD_EVICT, t);
@@ -672,7 +735,7 @@ impl DeviceCache {
             slot as *mut c_void
         } else {
             let mut slot = ptr::null_mut();
-            cuda(unsafe { cudaMalloc(&mut slot, slot_bytes) })?;
+            cuda(unsafe { ds_slot_alloc(self.device, &mut slot, slot_bytes) })?;
             slot
         };
         crate::runtime::phase::add(crate::runtime::phase::UPLOAD_MALLOC, t);
@@ -704,11 +767,14 @@ impl DeviceCache {
             },
         };
         if let Err(e) = cuda(status) {
-            unsafe { ds_moe_free(self.device, slot) };
+            unsafe { ds_slot_free(self.device, slot) };
             return Err(e);
         }
         let slot = slot as usize;
         self.resident_bytes += slot_bytes;
+        if key.2 != SlotFormat::Full {
+            self.rank_bytes += slot_bytes;
+        }
         self.uploads += 1;
         Ok(slot)
     }
@@ -727,7 +793,7 @@ impl Drop for DeviceCache {
         unsafe { ds_moe_peer_free(self.peer_link) };
         unsafe { ds_moe_router_free(self.device, self.router.host, self.router.ready) };
         for &(slot, _) in self.slots.values() {
-            unsafe { ds_moe_free(self.device, slot as *mut c_void) };
+            unsafe { ds_slot_free(self.device, slot as *mut c_void) };
         }
         unsafe { ds_moe_free(self.device, self.scratch as *mut c_void) };
     }
@@ -1538,6 +1604,43 @@ mod tests {
             reference.sort_unstable_by_key(|r| (r.expert, r.token));
             assert_eq!(sort_by_expert::<EXPERTS>(routes), reference);
         }
+    }
+
+    #[cfg(feature = "recipe-prefill")]
+    #[test]
+    fn prompt_shards_displace_full_slots_below_their_share() {
+        let shard = Key(Backbone(3), 7, SlotFormat::Rank(0));
+        let full = Backbone(3).full(9);
+        let setup = |share: f64| {
+            let mut cache = DeviceCache::new(0).unwrap();
+            // The full slot is decode-hot; the prompt shard is cold.
+            for (key, count, age) in [(shard, 1, 1), (full, 50, 2)] {
+                cache.slots.insert(key, (0, age));
+                cache.eviction_order.insert((count, age, key));
+            }
+            cache.resident_bytes = SLOT_BYTES + RANK_SLOT_BYTES;
+            cache.rank_bytes = RANK_SLOT_BYTES;
+            cache.decoding = false;
+            cache.prefill_shard_share = share;
+            cache.prompt_remaining = usize::MAX;
+            cache
+        };
+        let mut below = setup(0.7);
+        below.evict_slot(u64::MAX).unwrap();
+        assert!(!below.slots.contains_key(&full) && below.slots.contains_key(&shard));
+        assert_eq!(below.rank_bytes, RANK_SLOT_BYTES);
+        let mut short = setup(0.7);
+        short.prompt_remaining = 8192;
+        short.evict_slot(u64::MAX).unwrap();
+        assert!(!short.slots.contains_key(&shard) && short.slots.contains_key(&full));
+        let mut busy = setup(0.7);
+        busy.decoders_active = true;
+        busy.evict_slot(u64::MAX).unwrap();
+        assert!(!busy.slots.contains_key(&shard) && busy.slots.contains_key(&full));
+        let mut plain = setup(0.0);
+        plain.evict_slot(u64::MAX).unwrap();
+        assert!(!plain.slots.contains_key(&shard) && plain.slots.contains_key(&full));
+        assert_eq!(plain.rank_bytes, 0);
     }
 
     #[cfg(feature = "recipe-prefill")]
