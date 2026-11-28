@@ -160,6 +160,7 @@ fn cuda_flash_mla_matches_cpu_mean_and_scalar_attention() -> Result<()> {
                 sink: *const f32,
                 out: *mut u16,
                 lse: *mut f32,
+                heads: i32,
             ) -> i32;
         }
         cuda_ok(
@@ -177,6 +178,7 @@ fn cuda_flash_mla_matches_cpu_mean_and_scalar_attention() -> Result<()> {
                     sink.data(),
                     output.data(),
                     lse.data(),
+                    HEADS as i32,
                 )
             },
             "independent FlashInfer page reference",

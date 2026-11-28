@@ -92,6 +92,13 @@ struct Executor {
     ~Executor() { plans.clear(); if (lt) cublasLtDestroy(lt); }
     int multiply(const void *weight, const float *input, float *out, int rows, int cols,
                  int tokens, int groups, bool round_output) {
+        return multiply_groups(weight,input,out,rows,cols,tokens,groups,0,groups,round_output);
+    }
+    // Groups [first, first+count) of a grouped matrix: the input holds `count`
+    // consecutive groups per token and the output their rows. Each group's
+    // weights, scales, plan and arithmetic are those of the full call.
+    int multiply_groups(const void *weight, const float *input, float *out, int rows, int cols,
+                        int tokens, int groups, int first, int count, bool round_output) {
         const int group_rows = rows / groups, padded = (tokens+15)/16*16;
         Workspace work(group_rows,cols,tokens);
         if (scratch.resize(work.bytes)) return -1;
@@ -141,17 +148,19 @@ struct Executor {
         BLAS(cublasLtMatmulDescSetAttribute(p.op,CUBLASLT_MATMUL_DESC_B_SCALE_POINTER,&sb,sizeof(sb)));
         float alpha=1.f,beta=0.f;
         size_t block_elements=size_t(group_rows)*cols;
-        for (int g=0;g<groups;++g) {
+        const int out_rows = group_rows * count;
+        for (int g=first;g<first+count;++g) {
+            const int local = g - first;
             auto *q=static_cast<const uint8_t *>(weight)+g*block_elements;
             auto *sf=static_cast<const uint8_t *>(weight)+size_t(rows)*cols+size_t(g)*block_elements/1024;
             unpack_weight<<<dim3(group_rows/64,cols/16),128>>>(reinterpret_cast<const uint2 *>(q),sf,buf,buf+work.sw,cols);
             CUDA(cudaGetLastError());
-            quantize_input<<<dim3((cols+255)/256,padded),256>>>(input+g*cols,buf+work.x,buf+work.sx,cols,tokens,groups);
+            quantize_input<<<dim3((cols+255)/256,padded),256>>>(input+local*cols,buf+work.x,buf+work.sx,cols,tokens,count);
             CUDA(cudaGetLastError());
             BLAS(cublasLtMatmul(lt,p.op,&alpha,buf,p.a,buf+work.x,p.b,&beta,result,p.c,result,p.c,
                                &p.algorithm,buf+work.blas,work.algorithm_bytes,nullptr));
-            size_t count=size_t(tokens)*group_rows;
-            scatter_result<<<(count+255)/256,256>>>(result,out+g*group_rows,count,rows,group_rows,round_output);
+            size_t elements=size_t(tokens)*group_rows;
+            scatter_result<<<(elements+255)/256,256>>>(result,out+local*group_rows,elements,out_rows,group_rows,round_output);
             CUDA(cudaGetLastError());
         }
         return 0;

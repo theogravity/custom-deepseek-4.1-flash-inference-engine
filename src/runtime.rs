@@ -68,6 +68,21 @@ extern "C" {
         full_rows: i32,
         prefill: i32,
     ) -> usize;
+    fn ds_project_groups(
+        ctx: *mut c_void,
+        w: *const c_void,
+        x: *const f32,
+        y: *mut f32,
+        rows: c_int,
+        cols: c_int,
+        batch: c_int,
+        groups: c_int,
+        first: c_int,
+        count: c_int,
+        mode: c_int,
+        round_output: c_int,
+        prefill: c_int,
+    ) -> c_int;
     fn ds_project(
         ctx: *mut c_void,
         w: *const c_void,
@@ -139,7 +154,8 @@ pub(crate) mod phase {
     pub(crate) const STAGE_FILL: usize = 16;
     pub(crate) const STAGE_COMMIT: usize = 17;
     pub(crate) const UPLOAD_COUNT: usize = 18;
-    const NAMES: [&str; 19] = [
+    pub(crate) const HEAD_PARALLEL_LAYERS: usize = 19;
+    const NAMES: [&str; 20] = [
         "attention",
         "moe",
         "router_wait",
@@ -159,8 +175,9 @@ pub(crate) mod phase {
         "stage_fill_sum",
         "stage_commit_sum",
         "uploads_x1000",
+        "head_parallel_layers_x1000",
     ];
-    static NS: [AtomicU64; 19] = [const { AtomicU64::new(0) }; 19];
+    static NS: [AtomicU64; 20] = [const { AtomicU64::new(0) }; 20];
     /// Counts appear in the report divided by 1000 (`uploads_x1000_ms` = count).
     pub(crate) fn count(id: usize) {
         if start().is_some() {
@@ -313,6 +330,8 @@ pub struct Runtime {
     pools: HashMap<i32, Arc<Mutex<Pool>>>,
     vectors: HashMap<String, Dev>,
     matrices: HashMap<String, Matrix>,
+    // Head-parallel prefill: upper output rows of grouped matrices on the peer.
+    upper_rows: HashMap<String, parallel_dense::PeerWeight>,
     contexts: HashMap<i32, *mut c_void>,
 }
 // All CUDA handles and mutable caches belong to the single locked inference worker.
@@ -395,6 +414,7 @@ impl Runtime {
             pools,
             vectors: HashMap::new(),
             matrices: HashMap::new(),
+            upper_rows: HashMap::new(),
             contexts: HashMap::new(),
         };
         for dev in devices {
@@ -702,13 +722,15 @@ impl Runtime {
         Ok(ids)
     }
     pub fn vector_ptr(&mut self, name: &str, len: usize) -> Result<*const f32> {
-        if !self.vectors.contains_key(name) {
+        // Head-parallel prefill reads some vectors on both devices.
+        let key = format!("{name}@{}", self.device);
+        if !self.vectors.contains_key(&key) {
             let host = self.weights.vector(name)?;
             ensure!(host.len() == len, "invalid vector shape at {name}");
             let data = self.to_device(&host)?;
-            self.vectors.insert(name.to_owned(), data);
+            self.vectors.insert(key.clone(), data);
         }
-        let v = &self.vectors[name];
+        let v = &self.vectors[&key];
         ensure!(
             v.len() == len && v.device() == self.device,
             "wrong vector placement or shape at {name}"
@@ -940,6 +962,272 @@ impl Runtime {
         Ok(out)
     }
 }
+/// `DS4_HEAD_PARALLEL_PREFILL=1`: split prompt attention heads across both GPUs.
+pub(crate) fn head_parallel_prefill() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_HEAD_PARALLEL_PREFILL").as_deref() == Ok("1"))
+}
+
+impl Runtime {
+    pub(crate) fn buffer_on(&mut self, device: i32, len: usize) -> Result<Dev> {
+        let saved = self.device;
+        self.device = device;
+        let result = self.buffer(len);
+        self.device = saved;
+        checked(unsafe { ds_set_device(saved) })?;
+        result
+    }
+
+    /// Run `f` with `device` as the runtime's current device.
+    pub(crate) fn on_device<T>(
+        &mut self,
+        device: i32,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let saved = self.device;
+        self.device = device;
+        checked(unsafe { ds_set_device(device) })?;
+        let result = f(self);
+        self.device = saved;
+        checked(unsafe { ds_set_device(saved) })?;
+        result
+    }
+
+    /// Whether a prompt layer can run head-parallel end to end: the split
+    /// and gathered projections are tensor-parallel MXFP8 matrices and the
+    /// wide prompt GEMM path (`DS4_PREFILL_LT=1`) provides per-group plans.
+    pub(crate) fn head_parallel_ready(&self, prefix: &str) -> bool {
+        static WIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let wide = *WIDE.get_or_init(|| std::env::var("DS4_PREFILL_LT").as_deref() == Ok("1"));
+        let split = |name: &str| {
+            self.matrices
+                .get(&format!("{prefix}.{name}.weight"))
+                .is_some_and(|w| w.peer.is_some() && w.mode == 4 && w.device == self.device)
+        };
+        let grouped = self
+            .matrices
+            .get(&format!("{prefix}.wo_a.weight"))
+            .is_some_and(|w| {
+                w.peer.is_none()
+                    && w.mode == 4
+                    && w.device == self.device
+                    && w.rows.is_multiple_of(8 * 64)
+            });
+        wide && !self.verification && split("wq_b") && split("wo_b") && grouped
+    }
+
+    fn prompt_tiles(&self) -> i32 {
+        if self.target_prefill {
+            self.prefill_tiles
+        } else {
+            1
+        }
+    }
+
+    /// Head-parallel prefill: run an output-row tensor-parallel matrix and keep
+    /// each half on the device that computed it. `None` when not applicable.
+    pub(crate) fn linear_dev_split(
+        &mut self,
+        name: &str,
+        x: &Dev,
+        batch: usize,
+    ) -> Result<Option<(Dev, Dev)>> {
+        let Some(w) = self.matrices.get(name) else {
+            return Ok(None);
+        };
+        if w.peer.is_none()
+            || w.mode != 4
+            || batch <= 128
+            || self.verification
+            || x.device() != self.device
+        {
+            return Ok(None);
+        }
+        ensure!(x.len() == batch * w.cols, "input mismatch at {name}");
+        let half = w.rows / 2;
+        let peer_device = self.peer_device();
+        let mut home = self.buffer(batch * half)?;
+        let mut peer = self.buffer_on(peer_device, batch * half)?;
+        let mx_tiles = self.prompt_tiles();
+        let w = &self.matrices[name];
+        self.parallel
+            .as_mut()
+            .context("missing parallel projection")?
+            .project_split(
+                &mut self.moe_cache,
+                w,
+                self.contexts[&self.device],
+                self.contexts[&peer_device],
+                x.as_ptr(),
+                home.as_mut_ptr(),
+                peer.as_mut_ptr(),
+                batch,
+                mx_tiles,
+            )
+            .with_context(|| format!("split project {name}"))?;
+        Ok(Some((home, peer)))
+    }
+
+    /// Head-parallel prefill: an output-row tensor-parallel matrix whose input
+    /// columns are split between the devices. `None` when not applicable.
+    pub(crate) fn linear_dev_halves(
+        &mut self,
+        name: &str,
+        x_home: &Dev,
+        x_peer: &Dev,
+        batch: usize,
+    ) -> Result<Option<Dev>> {
+        let Some(w) = self.matrices.get(name) else {
+            return Ok(None);
+        };
+        if w.peer.is_none() || w.mode != 4 || batch <= 128 || self.verification {
+            return Ok(None);
+        }
+        ensure!(
+            x_home.len() == batch * w.cols / 2
+                && x_peer.len() == x_home.len()
+                && x_home.device() == self.device,
+            "input halves mismatch at {name}"
+        );
+        let peer_device = self.peer_device();
+        let mut out = self.buffer(batch * w.rows)?;
+        let mx_tiles = self.prompt_tiles();
+        let w = &self.matrices[name];
+        self.parallel
+            .as_mut()
+            .context("missing parallel projection")?
+            .project_halves(
+                &mut self.moe_cache,
+                w,
+                self.contexts[&self.device],
+                self.contexts[&peer_device],
+                x_home.as_ptr(),
+                x_peer.as_ptr(),
+                out.as_mut_ptr(),
+                batch,
+                mx_tiles,
+            )
+            .with_context(|| format!("halves project {name}"))?;
+        Ok(Some(out))
+    }
+
+    /// Head-parallel prefill: groups [first, first+count) of a grouped matrix
+    /// on the current device. `None` when the wide prompt path does not apply.
+    pub(crate) fn linear_dev_group_range(
+        &mut self,
+        name: &str,
+        x: &Dev,
+        batch: usize,
+        groups: usize,
+        first: usize,
+        count: usize,
+    ) -> Result<Option<Dev>> {
+        let Some(w) = self.matrices.get(name) else {
+            return Ok(None);
+        };
+        if w.peer.is_some() || w.mode != 4 || self.verification || w.device != self.device {
+            return Ok(None);
+        }
+        let group_rows = w.rows / groups;
+        ensure!(
+            x.len() == batch * count * w.cols && x.device() == self.device,
+            "group range input mismatch at {name}"
+        );
+        let (rows, cols, mode, round, ptr) = (w.rows, w.cols, w.mode, w.round_output, w.ptr);
+        let mut out = self.buffer(batch * group_rows * count)?;
+        let status = unsafe {
+            ds_project_groups(
+                self.contexts[&self.device],
+                ptr,
+                x.as_ptr(),
+                out.as_mut_ptr(),
+                rows.try_into()?,
+                cols.try_into()?,
+                batch.try_into()?,
+                groups.try_into()?,
+                first.try_into()?,
+                count.try_into()?,
+                mode,
+                round.into(),
+                1,
+            )
+        };
+        if status == -2 {
+            return Ok(None);
+        }
+        checked(status).with_context(|| format!("group range {name}"))?;
+        Ok(Some(out))
+    }
+
+    /// Head-parallel prefill: the upper half of a grouped matrix's output rows,
+    /// computed on the peer from `x_peer` (the upper half of the groups).
+    pub(crate) fn linear_dev_upper_groups_on_peer(
+        &mut self,
+        name: &str,
+        x_peer: &Dev,
+        batch: usize,
+        groups: usize,
+    ) -> Result<Option<Dev>> {
+        let Some(w) = self.matrices.get(name) else {
+            return Ok(None);
+        };
+        if w.peer.is_some() || w.mode != 4 || self.verification || !groups.is_multiple_of(2) {
+            return Ok(None);
+        }
+        let (rows, cols, mode, round) = (w.rows, w.cols, w.mode, w.round_output);
+        let (owner, peer_device) = (self.device, self.peer_device());
+        let half = rows / 2;
+        ensure!(
+            x_peer.len() == batch * (groups / 2) * cols && x_peer.device() == peer_device,
+            "upper groups input mismatch at {name}"
+        );
+        if !self.upper_rows.contains_key(name) {
+            let t = self.weights.tensor(name)?;
+            let s = self.weights.tensor(&name.replace(".weight", ".scale"))?;
+            let transient = 2 * half * cols + half.div_ceil(32) * cols.div_ceil(32);
+            let upper = parallel_dense::PeerWeight::upload(
+                &mut self.moe_cache,
+                owner,
+                peer_device,
+                t.data,
+                s.data.as_ptr().cast(),
+                half,
+                cols,
+                mode,
+                transient,
+            )
+            .with_context(|| format!("upload upper rows of {name}"))?;
+            self.upper_rows.insert(name.to_string(), upper);
+        }
+        let mut out = self.buffer_on(peer_device, batch * half)?;
+        let ptr = self.upper_rows[name].ptr();
+        let ctx = self.contexts[&peer_device];
+        let status = unsafe {
+            ds_project_groups(
+                ctx,
+                ptr,
+                x_peer.as_ptr(),
+                out.as_mut_ptr(),
+                half.try_into()?,
+                cols.try_into()?,
+                batch.try_into()?,
+                (groups / 2).try_into()?,
+                0,
+                (groups / 2).try_into()?,
+                mode,
+                round.into(),
+                1,
+            )
+        };
+        checked(unsafe { ds_set_device(owner) })?;
+        if status == -2 {
+            return Ok(None);
+        }
+        checked(status).with_context(|| format!("upper groups {name}"))?;
+        Ok(Some(out))
+    }
+}
+
 impl Drop for Runtime {
     fn drop(&mut self) {
         for ctx in self.contexts.values() {

@@ -200,6 +200,11 @@ impl MoeCache {
         }
     }
 
+    /// Whether the current scheduler step also decodes requests.
+    pub(crate) fn decoders_active(&self) -> bool {
+        self.devices.values().any(|c| c.decoders_active)
+    }
+
     /// Called before each prompt chunk with the prompt tokens still to ingest.
     pub(crate) fn set_prompt_remaining(&mut self, tokens: usize) {
         for cache in self.devices.values_mut() {

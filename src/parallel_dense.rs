@@ -32,6 +32,52 @@ unsafe extern "C" {
         prefill: i32,
         mx_tiles: i32,
     ) -> i32;
+    fn ds_tp_project_split(
+        link: *mut c_void,
+        owner_ctx: *mut c_void,
+        peer_ctx: *mut c_void,
+        home_weight: *const c_void,
+        peer_weight: *const c_void,
+        input: *const f32,
+        out_home: *mut f32,
+        peer_input: *mut f32,
+        out_peer: *mut f32,
+        home_wire: *mut f32,
+        peer_wire: *mut f32,
+        rows: i32,
+        cols: i32,
+        batch: i32,
+        mode: i32,
+        round: i32,
+        prefill: i32,
+        mx_tiles: i32,
+    ) -> i32;
+    fn ds_tp_project_halves(
+        link: *mut c_void,
+        owner_ctx: *mut c_void,
+        peer_ctx: *mut c_void,
+        home_weight: *const c_void,
+        peer_weight: *const c_void,
+        x_home: *const f32,
+        x_peer_half: *const f32,
+        x_full: *mut f32,
+        out: *mut f32,
+        home_parts: *mut f32,
+        peer_input: *mut f32,
+        peer_parts: *mut f32,
+        home_send: *mut f32,
+        home_receive: *mut f32,
+        peer_send: *mut f32,
+        peer_receive: *mut f32,
+        peer_result: *mut f32,
+        rows: i32,
+        cols: i32,
+        batch: i32,
+        mode: i32,
+        round: i32,
+        prefill: i32,
+        mx_tiles: i32,
+    ) -> i32;
     fn cudaGetErrorString(code: i32) -> *const c_char;
 }
 
@@ -61,6 +107,11 @@ pub(super) struct PeerWeight {
     ptr: *mut c_void,
 }
 
+impl PeerWeight {
+    pub(super) fn ptr(&self) -> *const c_void {
+        self.ptr
+    }
+}
 impl Drop for PeerWeight {
     fn drop(&mut self) {
         unsafe { ds_free(self.device, self.ptr) };
@@ -165,6 +216,10 @@ impl Drop for Staging {
 
 struct Link {
     raw: *mut c_void,
+    home_input: Staging,
+    home_receive: Staging,
+    peer_receive: Staging,
+    peer_result: Staging,
     home_parts: Staging,
     peer_input: Staging,
     peer_parts: Staging,
@@ -178,6 +233,10 @@ impl Link {
         cuda(unsafe { ds_tp_new(home, peer, &mut raw) })?;
         Ok(Self {
             raw,
+            home_input: Staging::new(home),
+            home_receive: Staging::new(home),
+            peer_receive: Staging::new(peer),
+            peer_result: Staging::new(peer),
             home_parts: Staging::new(home),
             peer_input: Staging::new(peer),
             peer_parts: Staging::new(peer),
@@ -274,6 +333,155 @@ impl ParallelDense {
             })
         })();
         // Cache reservations and partial allocation failures may leave the peer current.
+        checked(unsafe { ds_set_device(w.device) })?;
+        result
+    }
+}
+
+impl ParallelDense {
+    fn link(&mut self, w: &Matrix) -> Result<&mut Link> {
+        self.0
+            .iter_mut()
+            .find(|l| l.home_parts.device == w.device)
+            .context("invalid tensor parallel owner")
+    }
+
+    /// Head-parallel prefill: the output-row halves stay on the device that
+    /// computed them (`out_home`: rows [0, rows/2), `out_peer`: the rest).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn project_split(
+        &mut self,
+        cache: &mut MoeCache,
+        w: &Matrix,
+        home_ctx: *mut c_void,
+        peer_ctx: *mut c_void,
+        x: *const f32,
+        out_home: *mut f32,
+        out_peer: *mut f32,
+        batch: usize,
+        mx_tiles: i32,
+    ) -> Result<()> {
+        let peer = w.peer.as_ref().context("missing peer weight")?;
+        let link = self.link(w)?;
+        let result = (|| {
+            let (rows, cols): (i32, i32) = (w.rows.try_into()?, w.cols.try_into()?);
+            let n_input = batch.checked_mul(w.cols).context("TP input overflow")?;
+            link.peer_input.grow(n_input, cache)?;
+            let packed = link.packed_wire && w.mode == 4 && batch > 128;
+            let (home_wire, peer_wire) = if packed {
+                link.home_wire.grow(n_input.div_ceil(2), cache)?;
+                link.peer_wire.grow(n_input.div_ceil(2), cache)?;
+                (link.home_wire.ptr, link.peer_wire.ptr)
+            } else {
+                (ptr::null_mut(), ptr::null_mut())
+            };
+            let batch: i32 = batch.try_into()?;
+            for (ctx, dev) in [(home_ctx, w.device), (peer_ctx, peer.device)] {
+                let extra =
+                    unsafe { ds_dense_growth(ctx, rows / 2, cols, batch, 1, w.mode, rows, 1) };
+                if extra > 0 {
+                    checked(unsafe { ds_set_device(dev) })?;
+                    cache.reserve(dev, extra)?;
+                }
+            }
+            cuda(unsafe {
+                ds_tp_project_split(
+                    link.raw,
+                    home_ctx,
+                    peer_ctx,
+                    w.ptr,
+                    peer.ptr,
+                    x,
+                    out_home,
+                    link.peer_input.ptr,
+                    out_peer,
+                    home_wire,
+                    peer_wire,
+                    rows,
+                    cols,
+                    batch,
+                    w.mode,
+                    w.round_output.into(),
+                    1,
+                    mx_tiles,
+                )
+            })
+        })();
+        checked(unsafe { ds_set_device(w.device) })?;
+        result
+    }
+
+    /// Head-parallel prefill: the input arrives as column halves on the two
+    /// devices; the output is gathered on the owner exactly like `project`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn project_halves(
+        &mut self,
+        cache: &mut MoeCache,
+        w: &Matrix,
+        home_ctx: *mut c_void,
+        peer_ctx: *mut c_void,
+        x_home: *const f32,
+        x_peer_half: *const f32,
+        y: *mut f32,
+        batch: usize,
+        mx_tiles: i32,
+    ) -> Result<()> {
+        let peer = w.peer.as_ref().context("missing peer weight")?;
+        let link = self.link(w)?;
+        let result = (|| {
+            let (rows, cols): (i32, i32) = (w.rows.try_into()?, w.cols.try_into()?);
+            let n_input = batch.checked_mul(w.cols).context("TP input overflow")?;
+            let n_output = batch.checked_mul(w.rows).context("TP output overflow")?;
+            link.home_input.grow(n_input, cache)?;
+            link.home_parts.grow(n_output, cache)?;
+            link.peer_input.grow(n_input, cache)?;
+            link.peer_parts.grow(n_output / 2, cache)?;
+            // bf16 wires (two values per f32 slot): input halves each way and
+            // the peer's output half.
+            let wire = n_input.div_ceil(4);
+            link.home_wire.grow(wire, cache)?;
+            link.peer_wire.grow(wire, cache)?;
+            link.home_receive.grow(wire, cache)?;
+            link.peer_receive.grow(wire, cache)?;
+            link.peer_result.grow(n_output.div_ceil(4), cache)?;
+            let batch: i32 = batch.try_into()?;
+            for (ctx, dev) in [(home_ctx, w.device), (peer_ctx, peer.device)] {
+                let extra =
+                    unsafe { ds_dense_growth(ctx, rows / 2, cols, batch, 1, w.mode, rows, 1) };
+                if extra > 0 {
+                    checked(unsafe { ds_set_device(dev) })?;
+                    cache.reserve(dev, extra)?;
+                }
+            }
+            cuda(unsafe {
+                ds_tp_project_halves(
+                    link.raw,
+                    home_ctx,
+                    peer_ctx,
+                    w.ptr,
+                    peer.ptr,
+                    x_home,
+                    x_peer_half,
+                    link.home_input.ptr,
+                    y,
+                    link.home_parts.ptr,
+                    link.peer_input.ptr,
+                    link.peer_parts.ptr,
+                    link.home_wire.ptr,
+                    link.home_receive.ptr,
+                    link.peer_wire.ptr,
+                    link.peer_receive.ptr,
+                    link.peer_result.ptr,
+                    rows,
+                    cols,
+                    batch,
+                    w.mode,
+                    w.round_output.into(),
+                    1,
+                    mx_tiles,
+                )
+            })
+        })();
         checked(unsafe { ds_set_device(w.device) })?;
         result
     }

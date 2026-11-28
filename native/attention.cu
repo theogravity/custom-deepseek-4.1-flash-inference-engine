@@ -442,17 +442,23 @@ extern "C" int ds4_attn_sparse_fast(int dev, void *scratch, const float *queries
 #ifdef DS4_FLASHINFER_PREFILL
 extern "C" cudaError_t ds4_flash_launch(const __nv_bfloat16 *, const uint8_t *,
         const int *, const int *, const uint8_t *, const int *, const int *, int, int,
-        const float *, __nv_bfloat16 *, float *);
+        const float *, __nv_bfloat16 *, float *, int);
 
 extern "C" size_t ds4_attn_flash_bytes(int pos, int batch, int compressed_rows, int width) {
     return FlashWorkspace(pos,batch,compressed_rows,width).layout.used;
 }
-extern "C" int ds4_attn_flash(int dev, void *scratch, const float *queries, const uint16_t *prior,
-        const uint16_t *current, int pos, int batch, const void *cache, int compressed_rows,
-        const int *picks, int width, const float *sink, float *out) {
+// Head-parallel prefill builds the window and compressed pages once, mirrors
+// them to the peer GPU, and runs each half of the query heads where its
+// queries were projected. Page offsets precede every head-sized slice, so a
+// 32-head workspace shares the page layout of the 64-head one.
+extern "C" size_t ds4_attn_flash_bytes_heads(int pos, int batch, int compressed_rows, int width, int nheads) {
+    return FlashWorkspace(pos,batch,compressed_rows,width,nheads).layout.used;
+}
+extern "C" int ds4_attn_flash_pages(int dev, void *scratch, const uint16_t *prior, const uint16_t *current,
+        int pos, int batch, const void *cache, int compressed_rows, int width, int nheads) {
     TRY(cudaSetDevice(dev));
     auto *buf = static_cast<Buffer *>(scratch);
-    FlashWorkspace w(pos,batch,compressed_rows,width);
+    FlashWorkspace w(pos,batch,compressed_rows,width,nheads);
     TRY(buf->grow(w.layout.used));
     auto swa = at<uint8_t>(buf,w.swa), compressed = at<uint8_t>(buf,w.compressed);
     flash_window_pages<<<w.history + batch + 1,256>>>(reinterpret_cast<const __nv_bfloat16 *>(prior),
@@ -463,21 +469,84 @@ extern "C" int ds4_attn_flash(int dev, void *scratch, const float *queries, cons
         flash_compressed_pages<<<compressed_rows+1,128>>>(records,compressed);
         TRY(cudaGetLastError());
     }
+    return 0;
+}
+extern "C" int ds4_attn_flash_heads(int dev, void *scratch, const float *queries, int pos, int batch,
+        int compressed_rows, const int *picks, int width, const float *sink, float *out, int nheads) {
+    TRY(cudaSetDevice(dev));
+    auto *buf = static_cast<Buffer *>(scratch);
+    FlashWorkspace w(pos,batch,compressed_rows,width,nheads);
+    TRY(buf->grow(w.layout.used));
+    auto swa = at<uint8_t>(buf,w.swa), compressed = at<uint8_t>(buf,w.compressed);
     auto q = at<__nv_bfloat16>(buf,w.q), result = at<__nv_bfloat16>(buf,w.result);
     auto si = at<int>(buf,w.swa_ids), ei = at<int>(buf,w.extra_ids);
     auto sl = at<int>(buf,w.swa_len), el = at<int>(buf,w.extra_len);
     for (int t = 0; t < batch; t += flash_tile) {
-        int rows = std::min(flash_tile, batch-t), count = rows * heads * dim;
-        size_t off = size_t(t) * heads * dim;
+        int rows = std::min(flash_tile, batch-t), count = rows * nheads * dim;
+        size_t off = size_t(t) * nheads * dim;
         flash_cast<<<(count+255)/256,256>>>(queries+off,q,count);
         TRY(cudaGetLastError());
         flash_indices<<<rows,32>>>(w.history,t,width,w.extra_width,compressed_rows,picks,si,ei,sl,el);
         TRY(cudaGetLastError());
-        TRY(ds4_flash_launch(q,swa,si,sl,compressed,ei,el,w.extra_width,rows,sink,result,at<float>(buf,w.lse)));
+        TRY(ds4_flash_launch(q,swa,si,sl,compressed,ei,el,w.extra_width,rows,sink,result,at<float>(buf,w.lse),nheads));
         flash_cast<<<(count+255)/256,256>>>(result,out+off,count);
         TRY(cudaGetLastError());
     }
     return 0;
+}
+// Copy the built pages from the owner's workspace into the peer's, on the
+// owner's stream after the pages were built. `done` gates reuse of the peer
+// workspace: the owner stream waits for the peer's previous heads first.
+extern "C" int ds4_attn_flash_mirror(int dst_dev, void *dst_scratch, int src_dev, const void *src_scratch,
+        int pos, int batch, int compressed_rows, int width, int nheads, cudaEvent_t peer_done,
+        int *dst_picks, const int *src_picks) {
+    FlashWorkspace w(pos,batch,compressed_rows,width,nheads);
+    TRY(cudaSetDevice(dst_dev));
+    auto *dst = static_cast<Buffer *>(dst_scratch);
+    TRY(dst->grow(w.layout.used));
+    TRY(cudaSetDevice(src_dev));
+    if (peer_done) TRY(cudaStreamWaitEvent(nullptr, peer_done, 0));
+    auto *src = static_cast<Buffer *>(const_cast<void *>(src_scratch));
+    size_t pages = w.q - w.swa; // swa and compressed pages are the leading slices
+    TRY(cudaMemcpyPeerAsync(at<uint8_t>(dst,w.swa), dst_dev, at<uint8_t>(src,w.swa), src_dev, pages, nullptr));
+    if (width && dst_picks && src_picks)
+        TRY(cudaMemcpyPeerAsync(dst_picks, dst_dev, src_picks, src_dev, size_t(batch) * width * sizeof(int), nullptr));
+    return 0;
+}
+// Peer half of a head-parallel prompt chunk, queued behind the owner's pages.
+// Owner stream: wait for the peer's previous heads (they read the peer
+// workspace), copy pages and picks into it, record `copied`. Peer stream: wait
+// for `copied`, run its heads, record `done`. The peer workspace and its
+// pick buffer are persistent; queued copies only write them.
+extern "C" int ds4_attn_flash_peer(int dev, void *scratch, int peer, void *peer_scratch,
+        int pos, int batch, int compressed_rows, const int *picks, int *peer_picks, int width,
+        const float *queries, const float *sink, float *out, int nheads) {
+    static cudaEvent_t copied[16] = {}, done[16] = {};
+    if (dev < 0 || dev >= 16 || peer < 0 || peer >= 16) return int(cudaErrorInvalidDevice);
+    TRY(cudaSetDevice(dev));
+    if (!copied[dev]) TRY(cudaEventCreateWithFlags(&copied[dev], cudaEventDisableTiming));
+    TRY(cudaSetDevice(peer));
+    if (!done[peer]) {
+        TRY(cudaEventCreateWithFlags(&done[peer], cudaEventDisableTiming));
+        TRY(cudaEventRecord(done[peer], nullptr));
+    }
+    if (int e = ds4_attn_flash_mirror(peer, peer_scratch, dev, scratch, pos, batch, compressed_rows, width,
+                                      nheads, done[peer], peer_picks, picks)) return e;
+    TRY(cudaSetDevice(dev));
+    TRY(cudaEventRecord(copied[dev], nullptr));
+    TRY(cudaSetDevice(peer));
+    TRY(cudaStreamWaitEvent(nullptr, copied[dev], 0));
+    if (int e = ds4_attn_flash_heads(peer, peer_scratch, queries, pos, batch, compressed_rows,
+                                     width ? peer_picks : nullptr, width, sink, out, nheads)) return e;
+    TRY(cudaEventRecord(done[peer], nullptr));
+    TRY(cudaSetDevice(dev));
+    return 0;
+}
+extern "C" int ds4_attn_flash(int dev, void *scratch, const float *queries, const uint16_t *prior,
+        const uint16_t *current, int pos, int batch, const void *cache, int compressed_rows,
+        const int *picks, int width, const float *sink, float *out) {
+    if (int e = ds4_attn_flash_pages(dev,scratch,prior,current,pos,batch,cache,compressed_rows,width,heads)) return e;
+    return ds4_attn_flash_heads(dev,scratch,queries,pos,batch,compressed_rows,picks,width,sink,out,heads);
 }
 #endif
 extern "C" size_t ds4_attn_fp8_query_bytes(int rows) {

@@ -351,6 +351,18 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
   return 0;
 }
 
+// Head-parallel prefill: groups [first, first+count) of a wide MXFP8 grouped
+// projection. Only the prefill cuBLASLt path has per-group plans; other modes
+// report -2 so the caller keeps the full projection.
+extern "C" int ds_project_groups(Context *c, const void *w, const float *x, float *y,
+                                 int rows, int cols, int batch, int groups, int first, int count,
+                                 int mode, int round_output, int prefill) {
+  CUDA(cudaSetDevice(c->device));
+  mode = projection_mode(c, mode, batch, prefill);
+  if (!(c->wide_mx && mode==4 && prefill && batch>128)) return -2;
+  return c->lt.multiply_groups(w,x,y,rows,cols,batch,groups,first,count,round_output);
+}
+
 // Host entry point used by the small standalone numeric test.
 extern "C" int ds_gemm(Context *c, const void *w, const float *x, float *y,
                        int rows, int cols, int batch, int groups, int mode) {

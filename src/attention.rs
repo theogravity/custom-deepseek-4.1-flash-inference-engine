@@ -54,6 +54,50 @@ unsafe extern "C" {
         sink: *const f32,
         out: *mut f32,
     ) -> i32;
+    #[cfg(feature = "flashinfer-prefill")]
+    fn ds4_attn_flash_pages(
+        dev: i32,
+        scratch: *mut c_void,
+        prior: *const u16,
+        current: *const u16,
+        pos: i32,
+        batch: i32,
+        cache: *const c_void,
+        compressed_rows: i32,
+        width: i32,
+        heads: i32,
+    ) -> i32;
+    #[cfg(feature = "flashinfer-prefill")]
+    fn ds4_attn_flash_heads(
+        dev: i32,
+        scratch: *mut c_void,
+        q: *const f32,
+        pos: i32,
+        batch: i32,
+        compressed_rows: i32,
+        ids: *const i32,
+        width: i32,
+        sink: *const f32,
+        out: *mut f32,
+        heads: i32,
+    ) -> i32;
+    #[cfg(feature = "flashinfer-prefill")]
+    fn ds4_attn_flash_peer(
+        dev: i32,
+        scratch: *mut c_void,
+        peer: i32,
+        peer_scratch: *mut c_void,
+        pos: i32,
+        batch: i32,
+        compressed_rows: i32,
+        ids: *const i32,
+        peer_ids: *mut i32,
+        width: i32,
+        q: *const f32,
+        sink: *const f32,
+        out: *mut f32,
+        heads: i32,
+    ) -> i32;
     fn ds4_attn_sparse_bytes(fast: i32, span: i32, width: i32, batch: i32) -> usize;
     fn ds4_attn_capacity(buf: *mut c_void) -> usize;
     fn ds4_attn_growth(buf: *mut c_void, bytes: usize) -> usize;
@@ -1849,6 +1893,35 @@ pub(crate) fn forward_group(
         unsafe { ds4_attn_normalize(rt.device, qr.as_mut_ptr(), gamma, 1280, batch as i32) },
         "normalizing attention query projection",
     )?;
+    #[cfg(feature = "flashinfer-prefill")]
+    // With decoders in the same step the peer is busy with their layers;
+    // splitting the heads then only adds contention.
+    if crate::runtime::head_parallel_prefill()
+        && rt.target_prefill
+        && !rt.moe_cache.decoders_active()
+        && flash_prefill()
+        && batch > 128
+        && spans.len() == 1
+        && spans[0].error.is_none()
+        && spans[0].state.replay_window.is_none()
+        && rt.head_parallel_ready(&prefix)
+    {
+        if let Some((q_home, q_peer)) =
+            rt.linear_dev_split(&format!("{prefix}.wq_b.weight"), &qr, batch)?
+        {
+            crate::runtime::phase::count(crate::runtime::phase::HEAD_PARALLEL_LAYERS);
+            return forward_head_parallel(
+                rt,
+                layer,
+                &prefix,
+                x,
+                &qr,
+                q_home,
+                q_peer,
+                &mut spans[0],
+            );
+        }
+    }
     let mut q = project(rt, &prefix, "wq_b", &qr, batch, HEADS * DIM, 1)?;
     let mut kv = if spans.len() == 1 && spans[0].state.replay_window.is_some() {
         None
@@ -1884,6 +1957,7 @@ pub(crate) fn forward_group(
                     v.as_mut_ptr().add(start * DIM)
                 }),
                 out_ptr,
+                None,
             );
             if let Err(err) = result {
                 if !request_local(&err) {
@@ -1906,6 +1980,87 @@ pub(crate) fn forward_group(
     drop(o);
     project(rt, &prefix, "wo_b", &down, batch, HIDDEN, 1)
 }
+/// One prompt chunk of a single request with the query heads split across
+/// both GPUs: heads [0, 32) here, [32, 64) on the peer, where the
+/// tensor-parallel query projection already computed them. KV, compressed
+/// sources and index selection stay on this device; the peer reads mirrored
+/// pages. `wo_a` groups 0-3 run here and 4-7 on the peer, and `wo_b`
+/// assembles its input halves. Every value matches the gathered path.
+#[cfg(feature = "flashinfer-prefill")]
+#[allow(clippy::too_many_arguments)]
+fn forward_head_parallel(
+    rt: &mut Runtime,
+    layer: usize,
+    prefix: &str,
+    x: &Dev,
+    qr: &Dev,
+    mut q_home: Dev,
+    mut q_peer: Dev,
+    span: &mut Span<'_>,
+) -> Result<Dev> {
+    let batch = span.rows;
+    let peer = rt.peer_device();
+    let mut kv = project(rt, prefix, "wkv", x, batch, DIM, 1)?;
+    let gamma = rt.vector_ptr(&format!("{prefix}.kv_norm.weight"), DIM)?;
+    cuda_ok(
+        unsafe { ds4_attn_normalize(rt.device, kv.as_mut_ptr(), gamma, DIM as i32, batch as i32) },
+        "normalizing window keys",
+    )?;
+    let half = batch * (HEADS / 2) * DIM;
+    let mut o_home = rt.buffer(half)?;
+    let mut o_peer = rt.buffer_on(peer, half)?;
+    let result = apply_span(
+        rt,
+        span.state,
+        layer,
+        prefix,
+        span.pos,
+        batch,
+        x,
+        qr,
+        0,
+        q_home.as_mut_ptr(),
+        kv.as_mut_ptr(),
+        o_home.as_mut_ptr(),
+        Some(PeerHeads {
+            device: peer,
+            q: q_peer.as_mut_ptr(),
+            out: o_peer.as_mut_ptr(),
+        }),
+    );
+    if let Err(err) = result {
+        if !request_local(&err) {
+            return Err(err);
+        }
+        *span.error = Some(err);
+        *span.state = AttentionState::default();
+        cuda_ok(
+            unsafe { ds4_attn_zero(rt.device, o_home.as_mut_ptr(), half) },
+            "clearing failed attention rows",
+        )?;
+        cuda_ok(
+            unsafe { ds4_attn_zero(peer, o_peer.as_mut_ptr(), half) },
+            "clearing failed peer attention rows",
+        )?;
+    }
+    drop((q_home, q_peer, kv));
+    let wo_a = format!("{prefix}.wo_a.weight");
+    let down_home = rt
+        .linear_dev_group_range(&wo_a, &o_home, batch, 8, 0, 4)?
+        .context("head-parallel wo_a lower groups unavailable")?;
+    let down_peer = rt
+        .linear_dev_upper_groups_on_peer(&wo_a, &o_peer, batch, 8)?
+        .context("head-parallel wo_a upper groups unavailable")?;
+    drop((o_home, o_peer));
+    rt.linear_dev_halves(
+        &format!("{prefix}.wo_b.weight"),
+        &down_home,
+        &down_peer,
+        batch,
+    )?
+    .context("head-parallel wo_b unavailable")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_span(
     rt: &mut Runtime,
@@ -1920,7 +2075,11 @@ fn apply_span(
     q_ptr: *mut f32,
     kv_ptr: *mut f32,
     out_ptr: *mut f32,
+    peer: Option<PeerHeads>,
 ) -> Result<()> {
+    // Head-parallel prefill: this device owns heads [0, 32) at q_ptr/out_ptr
+    // and the peer heads [32, 64); KV-side work stays here.
+    let local_heads = if peer.is_some() { HEADS / 2 } else { HEADS };
     require_state!(
         batch > 0 && pos.checked_add(batch).is_some_and(|v| v <= MAX_POS),
         "invalid attention position {pos} and span {batch}"
@@ -1966,7 +2125,7 @@ fn apply_span(
                 q_ptr,
                 ptr::null_mut(),
                 freqs,
-                HEADS as i32,
+                local_heads as i32,
                 DIM as i32,
                 0,
                 0,
@@ -1975,6 +2134,29 @@ fn apply_span(
         },
         "rotating attention queries",
     )?;
+    let peer_freqs = match &peer {
+        Some(half) => Some(rt.on_device(half.device, |rt| {
+            let freqs = device_freqs(rt, state, pos, batch, group.is_some())?;
+            cuda_ok(
+                unsafe {
+                    ds4_attn_transform(
+                        rt.device,
+                        half.q,
+                        ptr::null_mut(),
+                        freqs,
+                        (HEADS / 2) as i32,
+                        DIM as i32,
+                        0,
+                        0,
+                        batch as i32,
+                    )
+                },
+                "rotating peer attention queries",
+            )?;
+            Ok(freqs)
+        })?),
+        None => None,
+    };
     // Storage is packed BF16, with two values in each pooled four-byte element.
     let prepared = state.replay_window.take();
     let source_written = prepared.is_some();
@@ -2111,28 +2293,100 @@ fn apply_span(
                 width as i32,
             )
         };
+        let ring_data = ring.data();
         let work = scratch(rt, needed)?;
-        cuda_ok(
-            unsafe {
-                ds4_attn_flash(
-                    rt.device,
-                    work,
-                    q_ptr,
-                    ring.data(),
-                    current.as_ptr().cast(),
-                    window_pos as i32,
-                    batch as i32,
-                    values,
-                    compressed as i32,
-                    ids,
-                    width as i32,
-                    sink,
-                    out_ptr,
-                )
-            },
-            "FlashInfer sparse MLA prompt attention",
-        )?;
+        if let Some(half) = &peer {
+            cuda_ok(
+                unsafe {
+                    ds4_attn_flash_pages(
+                        rt.device,
+                        work,
+                        ring_data,
+                        current.as_ptr().cast(),
+                        window_pos as i32,
+                        batch as i32,
+                        values,
+                        compressed as i32,
+                        width as i32,
+                        local_heads as i32,
+                    )
+                },
+                "FlashInfer prompt attention pages",
+            )?;
+            // Queue the peer's copy and heads before the local heads so the
+            // two halves run concurrently.
+            let mut peer_ids = rt.buffer_on(half.device, (batch * width).max(1))?;
+            let (peer_work, peer_sink) = rt.on_device(half.device, |rt| {
+                let sink = rt.vector_ptr(&format!("{prefix}.attn_sink"), HEADS)?;
+                Ok((scratch(rt, needed)?, unsafe { sink.add(HEADS / 2) }))
+            })?;
+            cuda_ok(
+                unsafe {
+                    ds4_attn_flash_peer(
+                        rt.device,
+                        work,
+                        half.device,
+                        peer_work,
+                        window_pos as i32,
+                        batch as i32,
+                        compressed as i32,
+                        ids,
+                        peer_ids.as_mut_ptr().cast(),
+                        width as i32,
+                        half.q,
+                        peer_sink,
+                        half.out,
+                        (HEADS / 2) as i32,
+                    )
+                },
+                "FlashInfer sparse MLA prompt attention (peer heads)",
+            )?;
+            cuda_ok(
+                unsafe {
+                    ds4_attn_flash_heads(
+                        rt.device,
+                        work,
+                        q_ptr,
+                        window_pos as i32,
+                        batch as i32,
+                        compressed as i32,
+                        ids,
+                        width as i32,
+                        sink,
+                        out_ptr,
+                        local_heads as i32,
+                    )
+                },
+                "FlashInfer sparse MLA prompt attention (local heads)",
+            )?;
+            drop(peer_ids);
+        } else {
+            cuda_ok(
+                unsafe {
+                    ds4_attn_flash(
+                        rt.device,
+                        work,
+                        q_ptr,
+                        ring_data,
+                        current.as_ptr().cast(),
+                        window_pos as i32,
+                        batch as i32,
+                        values,
+                        compressed as i32,
+                        ids,
+                        width as i32,
+                        sink,
+                        out_ptr,
+                    )
+                },
+                "FlashInfer sparse MLA prompt attention",
+            )?;
+        }
     }
+    require_state!(
+        peer.is_none() || used_flash,
+        "head-parallel attention requires the FlashInfer prompt path"
+    );
     let mut t = if used_flash { batch } else { 0 };
     while t < batch {
         // Short contexts fit the original single CTA per head. Choose by
@@ -2209,7 +2463,7 @@ fn apply_span(
                 out_ptr,
                 ptr::null_mut(),
                 freqs,
-                HEADS as i32,
+                local_heads as i32,
                 DIM as i32,
                 32,
                 1,
@@ -2218,8 +2472,33 @@ fn apply_span(
         },
         "rotating and quantizing attention output",
     )?;
+    if let (Some(half), Some(peer_freqs)) = (&peer, peer_freqs) {
+        cuda_ok(
+            unsafe {
+                ds4_attn_transform(
+                    half.device,
+                    half.out,
+                    ptr::null_mut(),
+                    peer_freqs,
+                    (HEADS / 2) as i32,
+                    DIM as i32,
+                    32,
+                    1,
+                    batch as i32,
+                )
+            },
+            "rotating and quantizing peer attention output",
+        )?;
+    }
     window.next_pos = pos + batch;
     Ok(())
+}
+
+/// The peer device's half of the query heads in a head-parallel prompt chunk.
+struct PeerHeads {
+    device: i32,
+    q: *mut f32,
+    out: *mut f32,
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@ struct FlashWorkspace {
     Layout layout;
     int history, queries, extra_width;
     size_t swa, compressed, q, result, lse, swa_ids, extra_ids, swa_len, extra_len;
-    FlashWorkspace(int pos, int batch, int compressed_rows, int width) {
+    FlashWorkspace(int pos, int batch, int compressed_rows, int width, int heads = ::heads) {
         history = std::min(win - 1, pos);
         queries = std::min(batch, flash_tile);
         extra_width = (width + 63) / 64 * 64;
