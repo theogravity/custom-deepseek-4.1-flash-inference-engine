@@ -52,6 +52,7 @@ unsafe extern "C" {
     fn ds_moe_upload_parts(slot: *mut c_void, parts: *const *const c_void, coalesce: i32) -> i32;
     fn ds_moe_free_full_uploads(device: i32, uploads: *mut c_void);
     fn ds_cold_alloc(bytes: usize, ptr: *mut *mut c_void) -> i32;
+    fn ds_moe_copy_h2d_async(dst: *mut c_void, src: *const c_void, bytes: usize) -> i32;
     fn ds_cold_stream_create(device: i32, out: *mut *mut c_void) -> i32;
     fn ds_cold_stream_destroy(stream: *mut c_void);
     fn ds_recipe_group_cold(
@@ -338,7 +339,7 @@ impl MoeCache {
             return Ok(());
         };
         let mut evicted = 0usize;
-        while released < missing && !cache.slots.is_empty() {
+        while released < missing && cache.has_evictable() {
             let (slot, size) = cache.evict_slot(u64::MAX)?;
             released += size;
             evicted += 1;
@@ -513,6 +514,8 @@ struct DeviceCache {
     slots: HashMap<Key, (usize, u64)>,
     resident_bytes: usize,
     eviction_order: BTreeSet<(u64, u64, Key)>,
+    // Static hot set (`DS4_HOT_PIN=1`): never evicted.
+    pinned: std::collections::HashSet<Key>,
     frequencies: Option<Box<[u64]>>,
     // Full-format (decode) misses evict prefill rank shards before any full
     // slot. Shards inherit their expert's decode count, so LFU alone keeps
@@ -645,6 +648,7 @@ impl DeviceCache {
             slots: HashMap::new(),
             resident_bytes: 0,
             eviction_order: BTreeSet::new(),
+            pinned: std::collections::HashSet::new(),
             frequencies: match std::env::var("DS4_EXPERT_EVICTION").as_deref() {
                 Err(std::env::VarError::NotPresent) | Ok("lru") => None,
                 Ok("lfu") => Some(vec![0; EXPERT_KEYS].into_boxed_slice()),
@@ -700,8 +704,10 @@ impl DeviceCache {
         let protected: Option<usize> = None;
         // The layer's full slots may be shard sources for the other GPU's
         // rank thread until this layer's rank work is done.
+        let pinned = &self.pinned;
         let evictable = |&&(_, age, key): &&(u64, u64, Key)| {
             age <= group_start
+                && !pinned.contains(&key)
                 && !(key.2 == SlotFormat::Full
                     && matches!(key.0, Layer::Backbone(l) if Some(l) == protected))
         };
@@ -800,7 +806,7 @@ impl DeviceCache {
             self.budget_for(slot_bytes),
             slot_bytes,
         );
-        while self.resident_bytes > capacity * slot_bytes {
+        while self.resident_bytes > capacity * slot_bytes && self.has_evictable() {
             let (slot, _) = self.evict_slot(u64::MAX)?;
             unsafe { ds_slot_free(self.device, slot as *mut c_void) };
         }
@@ -847,6 +853,11 @@ impl DeviceCache {
             self.desc_bytes = bytes;
         }
         Ok(self.desc)
+    }
+
+    /// Whether any slot may still be evicted (the pinned hot set never is).
+    fn has_evictable(&self) -> bool {
+        self.slots.len() > self.pinned.len()
     }
 
     /// Mirror a full-slot insert or removal into the device slot table.
@@ -970,7 +981,7 @@ impl DeviceCache {
         let mut reuse = None;
         let t = crate::runtime::phase::start();
         crate::runtime::phase::count(crate::runtime::phase::UPLOAD_COUNT);
-        while self.resident_bytes + slot_bytes > capacity * slot_bytes {
+        while self.resident_bytes + slot_bytes > capacity * slot_bytes && self.has_evictable() {
             let (old, bytes) = self.evict_slot(group_start)?;
             if bytes == slot_bytes && reuse.is_none() {
                 reuse = Some(old);
@@ -1021,6 +1032,10 @@ impl DeviceCache {
                 } else {
                     tp2::ds_recipe_upload_rank(slot, slot_bytes, parts.as_ptr(), rank.into())
                 }
+            },
+            SlotFormat::Full if cold_experts().contains_key(&key) => unsafe {
+                let src = cold_experts()[&key] as *const c_void;
+                ds_moe_copy_h2d_async(slot, src, slot_bytes)
             },
             SlotFormat::Full if self.stage_full && stage_full() => unsafe {
                 let mut slab = ptr::null_mut();
@@ -1483,6 +1498,67 @@ fn cold_ctas() -> i32 {
             .and_then(|v| v.parse().ok())
             .unwrap_or(64)
     })
+}
+
+/// `DS4_HOT_PIN=1`: load every expert that is not in the cold plan into its
+/// device's full slots at startup and pin it there (even experts on the
+/// layer owner, odd on the peer, as the expert-parallel split routes them).
+pub(crate) fn load_hot_set(rt: &mut Runtime) -> Result<()> {
+    if std::env::var("DS4_HOT_PIN").as_deref() != Ok("1") {
+        return Ok(());
+    }
+    ensure!(
+        !cold_experts().is_empty(),
+        "DS4_HOT_PIN needs DS4_COLD_PLAN"
+    );
+    let started = std::time::Instant::now();
+    let weights = rt.weights.clone();
+    let devices = rt.devices;
+    let mut loaded = 0usize;
+    for layer in 0..40 {
+        let owner = if layer < 20 { devices[0] } else { devices[1] };
+        let peer = if owner == devices[0] {
+            devices[1]
+        } else {
+            devices[0]
+        };
+        for expert in 0..EXPERTS {
+            let key = Key(Layer::Backbone(layer), expert, SlotFormat::Full);
+            if cold_experts().contains_key(&key) {
+                continue;
+            }
+            let device = if expert % 2 == 0 { owner } else { peer };
+            cuda(unsafe { cudaSetDevice(device) })?;
+            let cache = rt.moe_cache.device(device)?;
+            if cache.slots.contains_key(&key) {
+                cache.pinned.insert(key);
+                continue;
+            }
+            #[cfg(feature = "recipe-prefill")]
+            tp2::warm_expert(&weights, &checkpoint_parts(&weights, key)?);
+            let capacity = cache.capacity(SLOT_BYTES)?;
+            let group_start = cache.clock;
+            cache.acquire(&weights, key, capacity, group_start)?;
+            cache.pinned.insert(key);
+            loaded += 1;
+        }
+    }
+    cuda(unsafe { cudaSetDevice(rt.device) })?;
+    let mut per_device = Vec::new();
+    for &d in &devices {
+        let c = rt.moe_cache.device(d)?;
+        per_device.push(format!(
+            "device {d}: {} pinned ({:.1} GiB)",
+            c.pinned.len(),
+            (c.pinned.len() * SLOT_BYTES) as f64 / (1u64 << 30) as f64
+        ));
+    }
+    eprintln!(
+        "hot set: {loaded} experts loaded and pinned in {:.0} s; {}",
+        started.elapsed().as_secs_f64(),
+        per_device.join(", ")
+    );
+    Ok(())
 }
 
 fn cold_prompt() -> bool {

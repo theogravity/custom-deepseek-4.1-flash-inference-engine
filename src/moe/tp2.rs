@@ -395,7 +395,7 @@ fn run_rank(
     cache: &mut DeviceCache,
     weights: &Weights,
     layout: (usize, u8),
-    mut routes: &[Route],
+    routes: &[Route],
     input: usize,
     output: usize,
 ) -> Result<()> {

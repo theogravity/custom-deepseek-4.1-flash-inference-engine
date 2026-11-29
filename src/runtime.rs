@@ -397,7 +397,7 @@ pub struct Runtime {
     head_row_tiles: bool,
     packed: bool,
     parallel: Option<parallel_dense::ParallelDense>,
-    devices: [i32; 2],
+    pub(crate) devices: [i32; 2],
     pools: HashMap<i32, Arc<Mutex<Pool>>>,
     vectors: HashMap<String, Dev>,
     matrices: HashMap<String, Matrix>,
@@ -492,6 +492,7 @@ impl Runtime {
         if let Ok(path) = std::env::var("DS4_COLD_PLAN") {
             if !path.is_empty() {
                 crate::moe::load_cold_plan(&rt.weights, &path)?;
+                crate::moe::load_hot_set(&mut rt)?;
             }
         }
         for dev in devices {

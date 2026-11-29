@@ -729,6 +729,11 @@ extern "C" void ds_cold_free(void *ptr) {
     if (ptr) cudaFreeHost(ptr);
 }
 
+// Cold experts already sit in pinned host memory: one async DMA into the slot.
+extern "C" int ds_moe_copy_h2d_async(void *dst, const void *src, size_t bytes) {
+    return int(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, nullptr));
+}
+
 extern "C" int ds_moe_upload(char *slot, const void *const *parts) {
     return ds_moe_upload_parts(slot, parts, 1);
 }
