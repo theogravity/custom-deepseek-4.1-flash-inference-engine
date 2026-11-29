@@ -80,6 +80,21 @@ same fresh or after decode: 196k ≈ 21–22 s always (today 24 fresh / 26–32 
 18.6). Agent-turn tails lose their NVMe-bound misses (4k tail ~1.0 → ~0.6 s). Decode unchanged
 or better (no reloads after prompts).
 
+## Findings so far (2026-11-29)
+
+- Kernels reading the cold experts' weights straight from pinned host memory are latency-bound
+  (~5 GB/s effective), on the main stream or on a capped side stream alike: an 8,192-row chunk
+  spent ~3 s on 2,471 cold layer-experts. vLLM's cold-expert kernels are built for that access
+  pattern; ours are not, so cold experts are instead DMA'd from pinned memory into a 256-slot
+  VRAM staging ring on a copy stream (PCIe-rate streaming) and the S8B kernels run from VRAM on
+  the side stream, batch-pipelined (copies of batch k+1 overlap the kernels of batch k).
+- vLLM's cold set is a poor fit for our traffic: 17.3% of our decode routings land on it (4.4%
+  on the sessions it was built from), while the 10,064 most-routed experts of our own counts cover
+  99.8% of decode routings. `DS4_EXPERT_STATS` + `tools/make_plan.py` build a local plan; with
+  the 82 GiB cache limit the hot set can be ~12,600 experts (18% cold) instead of 66%.
+- Pinning 70 GB shrinks the page cache the LFU churn still depends on, so phase 1 alone looks
+  worse than the baseline; only the combination (pinned hot set + ring) is meaningful.
+
 ## Risks
 
 - PCIe-read kernels for cold experts: ~50 GB/s per GPU; a chunk touching all 2,648 cold experts
