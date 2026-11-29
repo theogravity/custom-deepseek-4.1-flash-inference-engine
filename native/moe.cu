@@ -96,6 +96,10 @@ __global__ void project(const Job *jobs, const half *x, float *partial, int rows
     int lane = threadIdx.x % 32;
     int nt = blockIdx.x * 4 + threadIdx.x / 32;
     Job job = jobs[blockIdx.y];
+    // Device-built job lists are padded to an upper bound; padded jobs have
+    // no rows and must not stream the dummy expert's tiles.
+    if (job.count == 0)
+        return;
     int split = blockIdx.z;
     int which = projection;
     if constexpr (paired) {
@@ -204,6 +208,10 @@ __global__ void rotate_output(const RoutedRow *routes, const float *partial, flo
     constexpr int N = projection == Down ? H : I;
     int row = blockIdx.y, n = 4 * (blockIdx.x * blockDim.x + threadIdx.x);
     if (n >= N)
+        return;
+    // Device-built descriptor lists are padded to an upper bound; padded rows
+    // carry output -1 and must not write.
+    if (projection == Down && routes[row].output < 0)
         return;
     int offset = row * N + n;
     float v[4] = {};
@@ -702,7 +710,7 @@ extern "C" int ds_slot_table_read(int device, const void *table, int entries, un
 template <int E, int K>
 __global__ void build_decode_descriptors(const float *packed, int batch, const unsigned long long *slots,
                                          int parity, int staged, int job_size, Job *jobs,
-                                         RoutedRow *rows, int *counts) {
+                                         RoutedRow *rows, int *counts, int max_jobs, int max_rows) {
     __shared__ int count[E];
     __shared__ int row_off[E];
     __shared__ int job_off[E];
@@ -760,18 +768,74 @@ __global__ void build_decode_descriptors(const float *packed, int batch, const u
     }
     __syncthreads();
     if (e == 0) counts[2] = missing;
+    // Padding: kernels launched with upper-bound grids read these entries.
+    // Jobs with count 0 touch no rows but still load weight tiles, so they
+    // need a resident slot pointer; padded rows write nowhere (output -1).
+    if (max_jobs > 0 || max_rows > 0) {
+        __shared__ const char *dummy;
+        if (e == 0) {
+            dummy = nullptr;
+            for (int i = 0; i < E && !dummy; ++i) dummy = reinterpret_cast<const char *>(slots[i]);
+        }
+        __syncthreads();
+        const int n_rows = counts[0], n_jobs = counts[1];
+        for (int i = n_jobs + e; i < max_jobs; i += E) {
+            Job job; job.expert = dummy; job.begin = 0; job.count = 0; jobs[i] = job;
+        }
+        for (int i = n_rows + e; i < max_rows; i += E) {
+            RoutedRow row; row.expert = dummy; row.token = 0; row.output = -1; row.weight = 0.f; rows[i] = row;
+        }
+    }
 }
 
 extern "C" int ds_moe_build_decode(const float *packed, int batch, int experts, int top_k,
                                    const void *slots, int parity, int staged, int job_size,
-                                   void *jobs, void *rows, int *counts) {
+                                   void *jobs, void *rows, int *counts, int max_jobs, int max_rows) {
     if (!packed || !slots || !jobs || !rows || !counts || batch <= 0) return int(cudaErrorInvalidValue);
     if (experts == 384 && top_k == 6)
         build_decode_descriptors<384, 6><<<1, 384>>>(packed, batch,
             static_cast<const unsigned long long *>(slots), parity, staged, job_size,
-            static_cast<Job *>(jobs), static_cast<RoutedRow *>(rows), counts);
+            static_cast<Job *>(jobs), static_cast<RoutedRow *>(rows), counts, max_jobs, max_rows);
     else
         return int(cudaErrorInvalidValue);
+    return int(cudaGetLastError());
+}
+
+// Run the fused decode FFN over descriptors that already live on this device
+// (built by build_decode_descriptors and padded to max_jobs/max_rows). The
+// scratch holds partials/intermediates for max_rows rows; descriptor storage
+// is the caller's. Padded jobs do no row work; padded rows do not write.
+extern "C" int ds_moe_run_resident(void **scratch, size_t *scratch_bytes, const void *device_jobs,
+                                   int max_jobs, const void *device_rows, int max_rows,
+                                   const float *x, float *weighted, int mcg, int splits, int fused) {
+    if (splits != 2 && splits != 8) return int(cudaErrorInvalidValue);
+    if (max_jobs <= 0 || max_rows <= 0 || !device_jobs || !device_rows) return int(cudaErrorInvalidValue);
+    if (!fused || fused == 3) return int(cudaErrorNotSupported);
+    size_t partial_size = size_t(max_rows) * H * splits * sizeof(float);
+    size_t inter_size = size_t(max_rows) * I * sizeof(float);
+    size_t rotated_size = size_t(max_rows) * H * sizeof(half);
+    size_t size = partial_size + 2 * inter_size + rotated_size;
+    if (*scratch_bytes < size) {
+        if (*scratch) {
+            ds_moe_graph_release(*scratch);
+            CHECK(cudaFree(*scratch));
+        }
+        *scratch = nullptr;
+        *scratch_bytes = 0;
+        CHECK(cudaMalloc(scratch, size));
+        *scratch_bytes = size;
+    }
+    char *base = static_cast<char *>(*scratch);
+    float *partial = reinterpret_cast<float *>(base);
+    // Like ds_moe_run_dev: the fused kernels take the start of the contiguous
+    // gate/up/rotated region as their half-precision work buffer (the paired
+    // rotate writes 2 * rows * H halves).
+    half *rotated = reinterpret_cast<half *>(base + partial_size);
+    auto jobs = static_cast<const Job *>(device_jobs);
+    auto rows = static_cast<const RoutedRow *>(device_rows);
+    auto launch = mcg ? (fused == 2 ? launch_fused<true, true> : launch_fused<true, false>)
+                      : (fused == 2 ? launch_fused<false, true> : launch_fused<false, false>);
+    launch(jobs, rows, max_jobs, max_rows, splits, x, rotated, partial, weighted, nullptr);
     return int(cudaGetLastError());
 }
 
@@ -1008,6 +1072,9 @@ struct PeerEvents {
     cudaEvent_t ready = nullptr, done = nullptr;
     float *staging = nullptr;
     size_t capacity = 0;
+    // Packed routes mirrored to the peer for the device-side descriptor build.
+    float *routes = nullptr;
+    size_t routes_capacity = 0;
 };
 
 extern "C" void ds_moe_peer_free(PeerEvents *p) {
@@ -1020,9 +1087,34 @@ extern "C" void ds_moe_peer_free(PeerEvents *p) {
         cudaSetDevice(p->peer);
         if (p->done) cudaEventDestroy(p->done);
         if (p->staging) cudaFree(p->staging);
+        if (p->routes) cudaFree(p->routes);
         cudaSetDevice(old);
     }
     delete p;
+}
+
+// Copy the primary's packed routes to the peer on the peer's null stream,
+// which already waits on the primary's `ready` event (recorded after the
+// router kernels). Growth drains both null streams before freeing.
+extern "C" int ds_moe_peer_routes(PeerEvents *p, const float *packed, size_t count, float **peer_packed) {
+    struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
+    CHECK(cudaSetDevice(p->peer));
+    if (p->routes_capacity < count) {
+        if (p->routes) {
+            CHECK(cudaStreamSynchronize(nullptr));
+            CHECK(cudaSetDevice(p->primary));
+            CHECK(cudaStreamSynchronize(nullptr));
+            CHECK(cudaSetDevice(p->peer));
+            CHECK(cudaFree(p->routes));
+        }
+        p->routes = nullptr;
+        p->routes_capacity = 0;
+        CHECK(cudaMalloc(&p->routes, count * sizeof(float)));
+        p->routes_capacity = count;
+    }
+    CHECK(cudaMemcpyPeerAsync(p->routes, p->peer, packed, p->primary, count * sizeof(float)));
+    *peer_packed = p->routes;
+    return 0;
 }
 
 extern "C" int ds_moe_peer_begin(PeerEvents **link, int primary, int peer) {

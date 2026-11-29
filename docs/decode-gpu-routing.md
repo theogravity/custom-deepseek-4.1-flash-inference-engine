@@ -1,6 +1,9 @@
 # Design: GPU-resident routing and expert dispatch for decode
 
-Status: proposal (2026-11-29). Not implemented.
+Status: implemented; default since round 14 (2026-11-29, `DS4_GPU_DISPATCH=1`,
+`DS4_GPU_SLOT_TABLE=1`). Results: ledger, "Decode: GPU-resident routing and
+expert dispatch". Step 3's asynchronous miss flag is not done: the host still
+waits once per layer for the compact routes (see Outcome).
 
 ## Why
 
@@ -73,3 +76,49 @@ is feasible for 384 values per token.
   must reproduce them or the split logic moves to the GPU too.
 - Draft layers (`Layer::Draft`) use 3 experts of a smaller set; keep them on
   the host path at first.
+
+## Outcome (round 14, 2026-11-29)
+
+Implemented as `forward_resident` in `src/moe.rs` with `build_decode_descriptors`,
+`ds_moe_run_resident` and `ds_moe_peer_routes` in `native/moe.cu`:
+
+1. `route_topk_kernel` writes the packed (expert bits, weight) pairs; the host
+   starts the compact read-back (batch × K × 2 floats instead of batch × 384
+   logits) and runs the shared expert meanwhile.
+2. The peer receives the packed routes and the activation by peer copies on
+   its null stream (ordered by the existing `ready` event) and builds its own
+   descriptors for its expert parity; the primary builds the other parity.
+3. The host turns the compact routes into LFU touches and `acquire`s for
+   missing experts, then builds (after the acquires, so no descriptor can hold
+   an evicted slot) and launches the fused kernels over the device descriptors.
+   Grids use the batch × K upper bound; padded jobs have `count == 0` and
+   return before loading any weight tile, padded rows carry `output = -1`.
+4. Peer results are collected into the primary's `weighted` rows as before.
+
+Decode steps with several rows and no verification keep the host path (the
+`logical_plan` split rule needs the job count); with speculative decoding every
+multi-row step is a verification step and the C4/C6 runs took the resident
+path for every layer.
+
+Measured (3 alternating pairs, 7 waves, medians): C4 532.8 / 532.9 / 535.4 →
+605.4 / 599.9 / 602.8 tok/s (+13%); C6 551.6 / 553.0 / 556.1 → 572.9 / 572.6 /
+578.3 (+4%). Draft acceptance 0.80 on both paths. Outputs are deterministic
+run to run but differ from the host path on every prompt (near-tie picks, see
+Exactness); the trade was accepted.
+
+Two traps on the way:
+
+- Padded jobs streamed weights. The first clean build ran C6 at 241 tok/s
+  (−57%): with ~25 real jobs padded to 180, every padded job still loaded the
+  dummy expert's tiles. An early return for `count == 0` jobs restored the
+  gain.
+- Pooled transient buffers for the descriptors faulted intermittently at C6
+  (CUDA 700): the peer's expert kernels read them on the null stream while
+  other streams on that GPU can be handed recycled pool memory. Descriptors
+  now live in persistent per-device storage (`DeviceCache::desc_storage`),
+  grown rarely with both devices drained.
+
+Remaining host work per decode layer: the wait for the compact route
+read-back (needed for LFU and misses) and the acquire loop. Removing the wait
+needs the asynchronous miss flag with a step replay on a miss, or a
+resident-set guarantee for the decode working set.

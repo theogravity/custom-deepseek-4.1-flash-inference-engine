@@ -502,6 +502,25 @@ impl Runtime {
     }
     /// `DS4_DEBUG_SYNC=1`: synchronize both inference GPUs and report the
     /// first asynchronous fault against `stage`. Diagnostic only; very slow.
+    /// Unconditional variant of `debug_sync` for targeted diagnostics.
+    pub(crate) fn debug_sync_force(&self, stage: &str) -> Result<()> {
+        unsafe extern "C" {
+            fn cudaDeviceSynchronize() -> i32;
+            fn cudaGetLastError() -> i32;
+        }
+        for dev in self.devices {
+            checked(unsafe { ds_set_device(dev) })?;
+            let code = unsafe { cudaDeviceSynchronize() };
+            if code != 0 {
+                eprintln!("debug-sync fault after {stage} on device {dev}: CUDA error {code}");
+                unsafe { cudaGetLastError() };
+                anyhow::bail!("CUDA error {code} after {stage} on device {dev}");
+            }
+        }
+        checked(unsafe { ds_set_device(self.device) })?;
+        Ok(())
+    }
+
     pub(crate) fn debug_sync(&self, stage: &str) -> Result<()> {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if !*ON.get_or_init(|| std::env::var("DS4_DEBUG_SYNC").as_deref() == Ok("1")) {

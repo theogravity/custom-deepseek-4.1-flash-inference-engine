@@ -66,6 +66,27 @@ unsafe extern "C" {
         jobs: *mut c_void,
         rows: *mut c_void,
         counts: *mut i32,
+        max_jobs: i32,
+        max_rows: i32,
+    ) -> i32;
+    fn ds_moe_peer_routes(
+        link: *mut c_void,
+        packed: *const f32,
+        count: usize,
+        peer_packed: *mut *mut f32,
+    ) -> i32;
+    fn ds_moe_run_resident(
+        scratch: *mut *mut c_void,
+        scratch_bytes: *mut usize,
+        device_jobs: *const c_void,
+        max_jobs: i32,
+        device_rows: *const c_void,
+        max_rows: i32,
+        x: *const f32,
+        weighted: *mut f32,
+        mcg: i32,
+        splits: i32,
+        fused: i32,
     ) -> i32;
     fn ds_moe_route_topk(
         logits: *const f32,
@@ -89,6 +110,9 @@ unsafe extern "C" {
     fn ds_slot_alloc(device: i32, slot: *mut *mut c_void, bytes: usize) -> i32;
     fn ds_slot_free(device: i32, slot: *mut c_void);
     fn cudaSetDevice(device: i32) -> i32;
+    fn cudaDeviceSynchronize() -> i32;
+    fn ds_alloc_f32(device: i32, out: *mut *mut f32, len: usize) -> i32;
+    fn ds_free(device: i32, ptr: *mut c_void);
     fn ds_moe_peer_begin(link: *mut *mut c_void, primary: i32, peer: i32) -> i32;
     fn ds_moe_peer_end(link: *mut c_void) -> i32;
     fn ds_moe_peer_free(link: *mut c_void);
@@ -396,13 +420,17 @@ struct RouterRead {
 
 impl RouterRead {
     fn start(&mut self, logits: &Dev) -> Result<()> {
+        self.start_ptr(logits.as_ptr(), logits.len())
+    }
+
+    fn start_ptr(&mut self, logits: *const f32, len: usize) -> Result<()> {
         cuda(unsafe {
             ds_moe_router_start(
                 &mut self.host,
                 &mut self.capacity,
                 &mut self.ready,
-                logits.as_ptr(),
-                logits.len(),
+                logits,
+                len,
             )
         })
     }
@@ -505,6 +533,9 @@ struct DeviceCache {
     shard_builder: *mut c_void,
     // Device mirror of the full-slot pointers (`DS4_GPU_SLOT_TABLE=1`).
     slot_table: *mut c_void,
+    // Persistent storage for the resident decode descriptors (`DS4_GPU_DISPATCH=1`).
+    desc: *mut c_void,
+    desc_bytes: usize,
     fused: bool,
     packed_decode: bool,
     parallel: bool,
@@ -559,6 +590,8 @@ impl DeviceCache {
             #[cfg(feature = "recipe-prefill")]
             shard_builder: ptr::null_mut(),
             slot_table: ptr::null_mut(),
+            desc: ptr::null_mut(),
+            desc_bytes: 0,
             device,
             limit_bytes,
             #[cfg(feature = "recipe-prefill")]
@@ -742,6 +775,31 @@ impl DeviceCache {
             && routes
                 .chunk_by(|a, b| a.expert == b.expert)
                 .all(|group| self.slots.contains_key(&layer.full(group[0].expert)))
+    }
+
+    /// Device storage for the resident decode descriptors, grown on demand.
+    /// Pooled buffers are not safe here: the expert kernels read the
+    /// descriptors on this device's null stream while other streams on the
+    /// same device may already be handed recycled pool memory. Growth is rare
+    /// (the decode batch widens) and drains both devices before freeing.
+    fn desc_storage(&mut self, bytes: usize, peer: i32) -> Result<*mut c_void> {
+        if self.desc_bytes < bytes {
+            if !self.desc.is_null() {
+                for dev in [self.device, peer] {
+                    cuda(unsafe { cudaSetDevice(dev) })?;
+                    cuda(unsafe { cudaDeviceSynchronize() })?;
+                }
+                cuda(unsafe { cudaSetDevice(self.device) })?;
+                unsafe { ds_free(self.device, self.desc) };
+                self.desc = ptr::null_mut();
+                self.desc_bytes = 0;
+            }
+            let mut raw: *mut f32 = ptr::null_mut();
+            cuda(unsafe { ds_alloc_f32(self.device, &mut raw, bytes.div_ceil(4)) })?;
+            self.desc = raw as *mut c_void;
+            self.desc_bytes = bytes;
+        }
+        Ok(self.desc)
     }
 
     /// Mirror a full-slot insert or removal into the device slot table.
@@ -935,6 +993,9 @@ impl Drop for DeviceCache {
             tp2::ds_shard_builder_destroy(self.shard_builder);
         }
         unsafe { ds_slot_table_free(self.device, self.slot_table) };
+        if !self.desc.is_null() {
+            unsafe { ds_free(self.device, self.desc) };
+        }
 
         #[cfg(feature = "recipe-prefill")]
         self.rank_workspace.free(self.device);
@@ -1125,6 +1186,388 @@ pub(crate) fn slot_table_verify() -> bool {
     *ON.get_or_init(|| std::env::var("DS4_SLOT_TABLE_VERIFY").as_deref() == Ok("1"))
 }
 
+/// `DS4_GPU_DISPATCH=1`: decode layers route, group and build their expert
+/// descriptors on the GPU; the host reads back only the compact routes (for
+/// LFU and misses) instead of every logit, and does no top-k or descriptor work.
+pub(crate) fn gpu_dispatch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_GPU_DISPATCH").as_deref() == Ok("1"))
+}
+
+/// `DS4_GPU_DISPATCH_SYNC=1`: synchronize both devices after each stage of the
+/// resident dispatch and name the stage whose work faulted (diagnostic).
+fn dispatch_sync(rt: &Runtime, stage: &str) -> Result<()> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("DS4_GPU_DISPATCH_SYNC").as_deref() == Ok("1")) {
+        return Ok(());
+    }
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let result = rt.debug_sync_force(stage);
+    if n < 80 {
+        eprintln!(
+            "dispatch-sync {}: {stage}",
+            if result.is_ok() { "ok" } else { "FAULT" }
+        );
+    }
+    result
+}
+
+/// Byte layout of one device's resident decode descriptors.
+struct DescLayout {
+    packed: usize,
+    jobs: usize,
+    rows: usize,
+    counts: usize,
+    total: usize,
+}
+impl DescLayout {
+    fn new(batch: usize, k: usize) -> Self {
+        let align = |n: usize| n.div_ceil(16) * 16;
+        let max_rows = batch * k;
+        let packed = 0;
+        let jobs = packed + align(batch * k * 2 * size_of::<f32>());
+        let rows = jobs + align(max_rows * size_of::<Job>());
+        let counts = rows + align(max_rows * size_of::<RoutedRow>());
+        let total = counts + 16;
+        Self {
+            packed,
+            jobs,
+            rows,
+            counts,
+            total,
+        }
+    }
+    fn pointers(&self, base: *mut c_void) -> (*mut c_void, *mut c_void, *mut i32) {
+        unsafe {
+            (
+                base.add(self.jobs),
+                base.add(self.rows),
+                base.add(self.counts) as *mut i32,
+            )
+        }
+    }
+}
+
+/// Decode FFN with device-built descriptors. Returns `Ok(None)` when this
+/// layer must take the host path (no slot table yet, too many experts for the
+/// slot capacity, or an unsupported mode).
+#[allow(clippy::too_many_arguments)]
+fn forward_resident<const E: usize, const K: usize>(
+    rt: &mut Runtime,
+    layer: Layer,
+    base: &str,
+    x: &Dev,
+    batch: usize,
+    logits: &Dev,
+    weighted: &mut Dev,
+    peer_id: i32,
+    parallel: bool,
+) -> Result<Option<Dev>> {
+    let primary_id = rt.device;
+    let skip = |why: &str| {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40 {
+            eprintln!(
+                "resident skip: {why} (batch {batch}, verification {})",
+                rt.verification
+            );
+        }
+        Ok(None)
+    };
+    {
+        let cache = rt.moe_cache.device(primary_id)?;
+        if cache.slot_table.is_null() {
+            return skip("primary slot table null");
+        }
+        if !cache.fused {
+            return skip("not fused");
+        }
+        if cache.cuda_graph {
+            return skip("cuda graph decode");
+        }
+        if parallel && !cache.staged {
+            return skip("peer not staged");
+        }
+        if parallel && rt.moe_cache.device(peer_id)?.slot_table.is_null() {
+            return skip("peer slot table null");
+        }
+    }
+    // Decode always verifies several rows or routes fewer than 32 jobs: the
+    // host rule gives 8 splits. Keep the host path for anything else.
+    if !rt.verification && batch > 1 {
+        return skip("plain decode batch > 1");
+    }
+    dispatch_sync(rt, "resident: entry")?;
+    let splits = 8;
+    let fused = {
+        let cache = rt.moe_cache.device(primary_id)?;
+        1 + i32::from(cache.packed_decode)
+    };
+    let layer_base = frequency_index(Key(layer, 0, SlotFormat::Full));
+    let max_rows = batch * K;
+    let max_jobs = max_rows;
+    // 1. Router and top-k on the GPU; start the compact read-back.
+    let bias_dev = rt.vector_ptr(&format!("{base}.gate.bias"), E)?;
+    // Descriptors live in persistent per-device storage:
+    // [packed routes][jobs][rows][counts].
+    let layout = DescLayout::new(batch, K);
+    let primary_desc = rt
+        .moe_cache
+        .device(primary_id)?
+        .desc_storage(layout.total, peer_id)?;
+    let packed = unsafe { primary_desc.add(layout.packed) } as *mut f32;
+    cuda(unsafe {
+        ds_moe_route_topk(
+            logits.as_ptr(),
+            bias_dev,
+            batch as i32,
+            E as i32,
+            K as i32,
+            packed,
+        )
+    })?;
+    dispatch_sync(rt, "resident: router top-k")?;
+    rt.moe_cache
+        .device(primary_id)?
+        .router
+        .start_ptr(packed, batch * K * 2)?;
+    let t = crate::runtime::phase::start();
+    let mut shared_out = shared(rt, base, x, batch)?;
+    crate::runtime::phase::add(crate::runtime::phase::SHARED, t);
+    dispatch_sync(rt, "resident: shared expert")?;
+    // 2. Peer link: ready after the router kernels; the peer copies the routes
+    //    and the activation on its stream, then builds its descriptors.
+    let peer_work = if parallel {
+        Some(PeerWork::begin(rt.moe_cache.device(primary_id)?, peer_id)?)
+    } else {
+        None
+    };
+    let mut peer_desc = None;
+    if let Some(work) = &peer_work {
+        let mut peer_packed = ptr::null_mut();
+        cuda(unsafe { ds_moe_peer_routes(work.0, packed, batch * K * 2, &mut peer_packed) })?;
+        let required = x.len() + max_rows * HIDDEN;
+        let allocated = unsafe { ds_moe_peer_capacity(work.0) };
+        if required > allocated {
+            cuda(unsafe { cudaSetDevice(peer_id) })?;
+            rt.moe_cache
+                .reserve(peer_id, (required - allocated) * size_of::<f32>())?;
+            cuda(unsafe { cudaSetDevice(primary_id) })?;
+        }
+        let mut buffers = PeerBuffers {
+            x: ptr::null_mut(),
+            output: ptr::null_mut(),
+        };
+        cuda(unsafe {
+            ds_moe_peer_stage(
+                work.0,
+                x.as_ptr(),
+                x.len(),
+                max_rows,
+                &mut buffers.x,
+                &mut buffers.output,
+            )
+        })?;
+        cuda(unsafe { cudaSetDevice(peer_id) })?;
+        let desc = rt
+            .moe_cache
+            .device(peer_id)?
+            .desc_storage(layout.total, primary_id);
+        cuda(unsafe { cudaSetDevice(primary_id) })?;
+        let (jobs, rows, counts) = layout.pointers(desc?);
+        peer_desc = Some((peer_packed, buffers, jobs, rows, counts));
+        dispatch_sync(rt, "resident: peer routes and staging copies")?;
+    }
+    let (jobs, rows, counts) = layout.pointers(primary_desc);
+    let build = |rt: &mut Runtime,
+                 device: i32,
+                 packed_ptr: *const f32,
+                 parity: i32,
+                 staged: bool,
+                 jobs: *mut c_void,
+                 rows: *mut c_void,
+                 counts: *mut i32|
+     -> Result<()> {
+        let table = rt.moe_cache.device(device)?.slot_table as *const u64;
+        cuda(unsafe { cudaSetDevice(device) })?;
+        let status = unsafe {
+            ds_moe_build_decode(
+                packed_ptr,
+                batch as i32,
+                E as i32,
+                K as i32,
+                table.add(layer_base) as *const c_void,
+                parity,
+                staged.into(),
+                16,
+                jobs,
+                rows,
+                counts,
+                max_jobs as i32,
+                max_rows as i32,
+            )
+        };
+        cuda(unsafe { cudaSetDevice(primary_id) })?;
+        cuda(status)
+    };
+    let primary_parity = if parallel { 0 } else { -1 };
+    // 3. Host side: compact routes for LFU touches and misses; the builds
+    //    follow the acquires so no descriptor can hold an evicted slot.
+    let t = crate::runtime::phase::start();
+    let packed_host = rt
+        .moe_cache
+        .device(primary_id)?
+        .router
+        .scores(batch * K * 2)?
+        .to_vec();
+    crate::runtime::phase::add(crate::runtime::phase::ROUTER_WAIT, t);
+    let t = crate::runtime::phase::start();
+    let routes = routes_from_gpu::<E, K>(&packed_host, batch)?;
+    crate::runtime::phase::add(crate::runtime::phase::ROUTES, t);
+    drop(rt.moe_cache.device(primary_id)?.retired_collect.take());
+    let (local, remote): (Vec<&Route>, Vec<&Route>) =
+        routes.iter().partition(|r| !parallel || r.expert % 2 == 0);
+    for (device, part, parity, staged, jb, rw, ct) in [(
+        primary_id,
+        &local,
+        primary_parity,
+        false,
+        jobs,
+        rows,
+        counts,
+    )]
+    .into_iter()
+    .chain(
+        peer_desc
+            .as_ref()
+            .map(|(_, _, pj, pr, pc)| (peer_id, &remote, 1, true, *pj, *pr, *pc)),
+    ) {
+        let unique: Vec<usize> = {
+            let mut e: Vec<usize> = part.iter().map(|r| r.expert).collect();
+            e.sort_unstable();
+            e.dedup();
+            e
+        };
+        if unique.is_empty() {
+            continue;
+        }
+        cuda(unsafe { cudaSetDevice(device) })?;
+        let cache = rt.moe_cache.device(device)?;
+        let capacity = cache.capacity(SLOT_BYTES)?;
+        if unique.len() > capacity {
+            cuda(unsafe { cudaSetDevice(primary_id) })?;
+            return Err(anyhow::anyhow!(
+                "resident dispatch: {} experts exceed slot capacity {capacity}",
+                unique.len()
+            ));
+        }
+        let group_start = cache.clock;
+        for &expert in &unique {
+            cache.acquire(
+                &rt.weights.clone(),
+                layer.full(expert),
+                capacity,
+                group_start,
+            )?;
+        }
+        cuda(unsafe { cudaSetDevice(primary_id) })?;
+        // Build after the acquires: every slot the descriptors reference is
+        // resident and protected from eviction for this layer.
+        let packed_ptr = if device == primary_id {
+            packed as *const f32
+        } else {
+            peer_desc.as_ref().unwrap().0 as *const f32
+        };
+        build(rt, device, packed_ptr, parity, staged, jb, rw, ct)?;
+        dispatch_sync(rt, &format!("resident: build on device {device}"))?;
+    }
+    // 4. Expert kernels over the device descriptors.
+    {
+        let cache = rt.moe_cache.device(primary_id)?;
+        let mut scratch = cache.scratch as *mut c_void;
+        let status = unsafe {
+            ds_moe_run_resident(
+                &mut scratch,
+                &mut cache.scratch_bytes,
+                jobs as *const c_void,
+                max_jobs as i32,
+                rows as *const c_void,
+                max_rows as i32,
+                x.as_ptr(),
+                weighted.as_mut_ptr(),
+                0,
+                splits,
+                fused,
+            )
+        };
+        cache.scratch = scratch as usize;
+        cuda(status)?;
+        dispatch_sync(rt, "resident: primary expert kernels")?;
+    }
+    if let (Some(work), Some((_, buffers, pj, pr, _))) = (&peer_work, &peer_desc) {
+        cuda(unsafe { cudaSetDevice(peer_id) })?;
+        let cache = rt.moe_cache.device(peer_id)?;
+        let mut scratch = cache.scratch as *mut c_void;
+        let status = unsafe {
+            ds_moe_run_resident(
+                &mut scratch,
+                &mut cache.scratch_bytes,
+                *pj as *const c_void,
+                max_jobs as i32,
+                *pr as *const c_void,
+                max_rows as i32,
+                buffers.x,
+                buffers.output,
+                0,
+                splits,
+                fused,
+            )
+        };
+        cache.scratch = scratch as usize;
+        cuda(unsafe { cudaSetDevice(primary_id) })?;
+        cuda(status)?;
+        dispatch_sync(rt, "resident: peer expert kernels")?;
+        let link = work.0;
+        let mut compact = rt.buffer(remote.len().max(1) * HIDDEN)?;
+        // Peer rows are numbered in expert-major, token-ascending order.
+        let mut ordered: Vec<&Route> = remote.clone();
+        ordered.sort_by_key(|r| (r.expert, r.token));
+        let destinations: Vec<i32> = ordered
+            .iter()
+            .map(|r| (r.token * K + r.rank) as i32)
+            .collect();
+        peer_work.as_ref().unwrap();
+        cuda(unsafe { ds_moe_peer_end(link) })?;
+        if !remote.is_empty() {
+            cuda(unsafe {
+                ds_moe_peer_collect(
+                    link,
+                    buffers.output,
+                    compact.as_mut_ptr(),
+                    destinations.as_ptr(),
+                    remote.len().try_into()?,
+                    weighted.as_mut_ptr(),
+                )
+            })?;
+        }
+        rt.moe_cache.device(primary_id)?.retired_collect = Some(compact);
+        dispatch_sync(rt, "resident: peer collect")?;
+    }
+    drop(peer_work);
+    dispatch_sync(rt, "resident: peer end")?;
+    cuda(unsafe {
+        ds_moe_finish(
+            weighted.as_ptr(),
+            shared_out.as_mut_ptr(),
+            shared_out.len(),
+            K as i32,
+        )
+    })?;
+    dispatch_sync(rt, "resident: finish")?;
+    Ok(Some(shared_out))
+}
+
 /// `DS4_GPU_DISPATCH_VERIFY=1`: build the decode descriptors on the GPU from
 /// the host routes and the slot table, and compare them with the host build.
 pub(crate) fn gpu_dispatch_verify() -> bool {
@@ -1190,6 +1633,8 @@ fn verify_device_build<const E: usize, const K: usize>(
             jobs_dev.as_ptr() as *mut c_void,
             rows_dev.as_ptr() as *mut c_void,
             counts_dev.as_mut_ptr() as *mut i32,
+            0,
+            0,
         )
     })?;
     let counts = rt.to_host(&counts_dev)?;
@@ -1614,6 +2059,30 @@ fn forward<const E: usize, const K: usize>(
         None
     };
     let logits = rt.linear_dev(&format!("{base}.gate.weight"), x, batch, 1)?;
+    if gpu_dispatch()
+        && !rt.target_prefill
+        && !tp2
+        && E == EXPERTS
+        && K == TOP_K
+        && matches!(layer, Layer::Backbone(_))
+        && gpu_slot_table()
+    {
+        if let Some(out) = forward_resident::<E, K>(
+            rt,
+            layer,
+            &base,
+            x,
+            batch,
+            &logits,
+            &mut weighted,
+            peer_id,
+            parallel,
+        )? {
+            drop(peer_work);
+            dispatch_sync(rt, "resident: outer peer end")?;
+            return Ok(out);
+        }
+    }
     let bias = rt.weights.vector(&format!("{base}.gate.bias"))?;
     // Only router logits visit the CPU, which computes the checkpoint's top-k
     // and chooses mmap-backed expert weights for the GPU slot cache.

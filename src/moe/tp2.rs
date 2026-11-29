@@ -383,6 +383,31 @@ fn run_rank(
     let t = crate::runtime::phase::start();
     let capacity = cache.capacity(RANK_SLOT_BYTES)?;
     crate::runtime::phase::add(crate::runtime::phase::RANK_CAPACITY, t);
+    // Resident experts first: their groups launch with no host staging, so the
+    // GPU has a deep queue while the misses are staged afterwards. Rows keep
+    // their output slots, so the group order does not change the result.
+    let reordered: Vec<Route>;
+    let mut routes: &[Route] = if hits_first() {
+        let mut hits = Vec::with_capacity(routes.len());
+        let mut misses = Vec::new();
+        for expert in routes.chunk_by(|a, b| a.expert == b.expert) {
+            let key = Key(
+                Layer::Backbone(layout.0),
+                expert[0].expert,
+                SlotFormat::Rank(layout.1),
+            );
+            if cache.slots.contains_key(&key) {
+                hits.extend_from_slice(expert);
+            } else {
+                misses.extend_from_slice(expert);
+            }
+        }
+        hits.append(&mut misses);
+        reordered = hits;
+        &reordered
+    } else {
+        routes
+    };
     let mut jobs = Vec::new();
     let mut descriptors = Vec::with_capacity(group_rows().min(routes.len()));
     while !routes.is_empty() {
@@ -468,6 +493,13 @@ fn run_ranks(
             .map_err(|_| anyhow::anyhow!("peer expert worker panicked"))?;
         local.and(peer)
     })
+}
+
+/// `DS4_TP2_HITS_FIRST=1`: order each prompt layer's expert groups so the
+/// resident shards run before the misses are staged.
+pub(super) fn hits_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_TP2_HITS_FIRST").as_deref() == Ok("1"))
 }
 
 fn expert_pread() -> bool {
