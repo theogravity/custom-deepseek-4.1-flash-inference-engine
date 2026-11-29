@@ -963,6 +963,9 @@ impl Model {
             && !skip_replay
             && (interruptible || pos + n > horizon.saturating_sub(128));
         self.rt.moe_cache.set_prompt_remaining(prompt.len() - pos);
+        self.rt
+            .moe_cache
+            .set_prompt_full_path(prompt.len() - session.reused);
         crate::runtime::phase::reset();
         crate::runtime::phase::mark_chunk_start();
         let chunk_timer = crate::runtime::phase::start();

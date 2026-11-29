@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round14-20261129}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round15-20261129}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -57,4 +57,7 @@ services:
       # Decode routing, grouping and descriptor build on the GPU (round 14: C4 +13%, C6 +4%); the host reads back only the compact routes. Needs the device slot table.
       DS4_GPU_SLOT_TABLE: "${DS4_GPU_SLOT_TABLE:-1}"
       DS4_GPU_DISPATCH: "${DS4_GPU_DISPATCH:-1}"
+      # Prompts shorter than one chunk run their expert layers on the full-format (decode) slots instead of re-staging TP2 rank shards (round 15: 1k-4k tails after decode 2-3x faster). Wide backbone batches stage through the peer's compact buffers.
+      DS4_FULL_TAIL_ROWS: "${DS4_FULL_TAIL_ROWS:-8192}"
+      DS4_WIDE_STAGE: "${DS4_WIDE_STAGE:-1}"
     command: ["serve", "--host", "0.0.0.0", "--port", "8001", "--served-model-name", "DeepSeek V4.1 Flash", "--max-model-len", "524288", "--chunk-size", "${DS4_PREFILL_CHUNK:-8192}"]

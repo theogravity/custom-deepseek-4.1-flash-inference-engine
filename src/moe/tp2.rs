@@ -272,8 +272,28 @@ pub(super) fn eligible(
     verify: bool,
     layer: Layer,
     batch: usize,
+    full_path: bool,
 ) -> bool {
-    enabled && prefill && !verify && batch >= 128 && matches!(layer, Layer::Backbone(_))
+    enabled
+        && prefill
+        && !verify
+        && !full_path
+        && batch >= min_rows()
+        && matches!(layer, Layer::Backbone(_))
+}
+
+/// `DS4_TP2_MIN_ROWS` (default 128): prompt chunks with fewer rows take the
+/// full-format expert path (decode slots, expert parallel) instead of the TP2
+/// rank shards, so short tails after decode do not re-stage thousands of shards.
+pub(super) fn min_rows() -> usize {
+    static ROWS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *ROWS.get_or_init(|| {
+        std::env::var("DS4_TP2_MIN_ROWS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&n: &usize| (1..=65536).contains(&n))
+            .unwrap_or(128)
+    })
 }
 
 // Exclusive mutable access to one rank's cache moves to a scoped launch

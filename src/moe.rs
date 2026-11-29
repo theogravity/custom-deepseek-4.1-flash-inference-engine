@@ -268,6 +268,17 @@ impl MoeCache {
         }
     }
 
+    /// Whether the prompt being prefilled runs its expert layers on the
+    /// full-format (decode) slots instead of the TP2 rank shards: prompts with
+    /// fewer new tokens than `DS4_FULL_TAIL_ROWS` (default 8192, one chunk).
+    /// Short tails after decode then skip re-staging thousands of rank shards.
+    pub(crate) fn set_prompt_full_path(&mut self, new_tokens: usize) {
+        let full = new_tokens < full_tail_rows();
+        for cache in self.devices.values_mut() {
+            cache.prompt_full_path = full;
+        }
+    }
+
     /// Verify every device's slot-table mirror (diagnostic).
     pub(crate) fn verify_slot_tables(&self) -> Result<()> {
         for cache in self.devices.values() {
@@ -494,6 +505,7 @@ struct DeviceCache {
     // Short prompts need the displaced decode experts again for their tail
     // and first decode step; only prompts with this much left displace.
     prompt_remaining: usize,
+    prompt_full_path: bool,
     prefill_shard_min_remaining: usize,
     // The staged peer-to-primary collect is executed by the peer's copy
     // engine. Freeing its destination on the primary does not wait for that
@@ -616,6 +628,7 @@ impl DeviceCache {
             rank_bytes: 0,
             decoders_active: false,
             prompt_remaining: 0,
+            prompt_full_path: false,
             prefill_shard_min_remaining: match std::env::var("DS4_PREFILL_SHARD_MIN_REMAINING") {
                 Ok(v) => v
                     .parse()
@@ -1173,6 +1186,27 @@ fn route_rows<const E: usize, const K: usize>(
 fn gpu_router() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_GPU_ROUTER").as_deref() == Ok("1"))
+}
+
+/// `DS4_WIDE_STAGE` (default 1): stage wide prompt batches (>128 rows) of
+/// backbone layers through the peer's compact buffers instead of direct peer
+/// reads and writes (the direct path faulted on the full-slot prompt tails).
+fn wide_stage() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_WIDE_STAGE").as_deref() != Ok("0"))
+}
+
+/// `DS4_FULL_TAIL_ROWS` (default 8192): prompts with fewer new tokens run
+/// their expert layers on full-format slots (see `set_prompt_full_path`).
+/// 0 disables the full-slot prompt path.
+fn full_tail_rows() -> usize {
+    static ROWS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *ROWS.get_or_init(|| {
+        std::env::var("DS4_FULL_TAIL_ROWS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(8192)
+    })
 }
 
 /// `DS4_GPU_SLOT_TABLE=1`: keep a device-resident mirror of the full-slot pointers.
@@ -2050,6 +2084,7 @@ fn forward<const E: usize, const K: usize>(
         rt.verification,
         layer,
         batch,
+        cache.prompt_full_path,
     );
     #[cfg(not(feature = "recipe-prefill"))]
     let tp2 = false;
@@ -2058,7 +2093,10 @@ fn forward<const E: usize, const K: usize>(
     // Wide staged prompt batches triggered a copy-engine fault on the dual
     // RTX PRO 6000. Peer kernels can read and write the primary buffers
     // directly. Keep compact transfers for decode and smaller prompt batches.
-    let wide_prefill = rt.target_prefill && batch > 128;
+    // `DS4_WIDE_STAGE=1` keeps the compact staging copies for wide prompt
+    // batches too (the direct peer reads/writes are the legacy wide path).
+    let wide_prefill =
+        rt.target_prefill && batch > 128 && !(wide_stage() && matches!(layer, Layer::Backbone(_)));
     let stage_copy = parallel && cache.staged && !wide_prefill;
     let peer_work = if parallel {
         Some(PeerWork::begin(cache, peer_id)?)
