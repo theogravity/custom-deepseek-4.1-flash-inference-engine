@@ -90,6 +90,14 @@ NVTX-attributed Nsight profile of steady 196k chunks (round 11): GPUs 17% busy d
 |---|---|---|---|
 | No pool reclaim in the prompt rank-shard capacity check (shortfalls evict a shard instead; decode keeps the reclaim) | `DS4_RANK_RECLAIM=0` (new default; 1 restores) | Parity hashes identical. Fresh-process pairs, on → off: 196k 27.17 / 27.11 → 24.87 / 23.74 s; 16k and 60k flat; steady chunk 1,045 → 957 ms (−8%), reclaim 214 → 0 ms, uploads 51 → 34 per chunk. Warm-server pair: 16k 4.40 → 4.74, 60k 13.2 / 10.5 → 12.0 / 9.7, 196k 29.3 → 27.8 s | **Kept**, default, round 12. Fresh-process 196k gate 3/3 clean |
 
+## Adopting what vLLM's prefill does (2026-11-29)
+
+The same-script comparison (report `vllm-comparison-20261129.md`) put the native engine 21% behind vLLM on a fresh 196k prompt (23.4 vs 18.6 s) and 42% behind after decode (32 s). vLLM keeps every expert in one resident TP2 layout (plus a planned host set), routes on the GPU without per-layer host syncs, and prefers 16k-token chunks.
+
+| Experiment | Config | Result | Verdict |
+|---|---|---|---|
+| 16,384-token prompt chunks, retried after the free fixes (the earlier CE fault was this race) | `DS4_PREFILL_CHUNK=16384` on round 18b, fresh-process, 2 pairs | No faults, but slower: 16k 4.9 / 4.7 vs 4.3 / 4.4 s; 60k 9.4 / 9.3 vs 8.3 / 8.1 and 8.2 / 8.3 vs 7.7 / 8.7; 196k 27.0 / 26.4 vs 25.1 / 25.3 | Rejected; 8,192 stays |
+
 ## Stream-ordered device frees (2026-11-29)
 
 The vLLM comparison run on round 17 (C1/C4/C6 × 7 waves, the 28k warm-prefix decode bench, then cold 16k / 60k / 196k) faulted on the 196k prompt after ~26 s: Xid 31 "MMU Fault: ENGINE CE5" on the second Blackwell again, surfacing as `cudaMemcpy … unspecified launch failure`. Same class as round 16, a different buffer: after long decode the transient pool is full, every large prompt transient is `cudaMalloc`ed and `cudaFree`d per layer, and `cudaFree` does not wait for a peer device's copy engine that is still reading or writing the buffer under an event-ordered copy (head-parallel attention mirrors, peer staging, shard pushes all cross devices).
