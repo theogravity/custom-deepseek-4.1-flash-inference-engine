@@ -1364,6 +1364,80 @@ fn report_pass(
     }
 }
 
+/// `DS4_EXPERT_STATS=<path>`: per (layer, expert) routing counts, split into
+/// decode and prompt rows, written as JSON every 60 s. Input for a static
+/// expert placement plan (`docs/static-expert-placement.md`).
+mod expert_stats {
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+    const LAYERS: usize = 40;
+    const E: usize = super::EXPERTS;
+    static COUNTS: [AtomicU32; 2 * LAYERS * E] = [const { AtomicU32::new(0) }; 2 * LAYERS * E];
+    static LAST_DUMP: AtomicU64 = AtomicU64::new(0);
+    static PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    fn path() -> Option<&'static str> {
+        PATH.get_or_init(|| {
+            std::env::var("DS4_EXPERT_STATS")
+                .ok()
+                .filter(|p| !p.is_empty())
+        })
+        .as_deref()
+    }
+    pub(super) fn record(layer: usize, experts: impl Iterator<Item = usize>, prompt: bool) {
+        let Some(path) = path() else { return };
+        if layer >= LAYERS {
+            return;
+        }
+        let base = (usize::from(prompt) * LAYERS + layer) * E;
+        for e in experts {
+            if e < E {
+                COUNTS[base + e].fetch_add(1, Relaxed);
+            }
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let last = LAST_DUMP.load(Relaxed);
+        if now.saturating_sub(last) >= 60
+            && LAST_DUMP
+                .compare_exchange(last, now, Relaxed, Relaxed)
+                .is_ok()
+        {
+            dump(path);
+        }
+    }
+    fn dump(path: &str) {
+        let mut out = String::from("{\"layers\":40,\"experts\":384,\"decode\":[");
+        for kind in 0..2 {
+            if kind == 1 {
+                out.push_str("],\"prompt\":[");
+            }
+            for l in 0..LAYERS {
+                if l > 0 {
+                    out.push(',');
+                }
+                out.push('[');
+                for e in 0..E {
+                    if e > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(
+                        &COUNTS[(kind * LAYERS + l) * E + e]
+                            .load(Relaxed)
+                            .to_string(),
+                    );
+                }
+                out.push(']');
+            }
+        }
+        out.push_str("]}\n");
+        let tmp = format!("{path}.tmp");
+        if std::fs::write(&tmp, out).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+}
+
 /// Byte layout of one device's resident decode descriptors.
 struct DescLayout {
     packed: usize,
@@ -1579,6 +1653,9 @@ fn forward_resident<const E: usize, const K: usize>(
     let t = crate::runtime::phase::start();
     let routes = routes_from_gpu::<E, K>(&packed_host, batch)?;
     crate::runtime::phase::add(crate::runtime::phase::ROUTES, t);
+    if let Layer::Backbone(index) = layer {
+        expert_stats::record(index, routes.iter().map(|r| r.expert), false);
+    }
     drop(rt.moe_cache.device(primary_id)?.retired_collect.take());
     let report = rt.moe_cache.device(primary_id)?.metrics;
     let uploads_before =
@@ -2334,6 +2411,9 @@ fn forward<const E: usize, const K: usize>(
         let routes = routes::<E, K>(&rt.to_host(&logits)?, &bias, batch, parallel_router)?;
         (routes, shared(rt, &base, x, batch)?)
     };
+    if let Layer::Backbone(index) = layer {
+        expert_stats::record(index, routes.iter().map(|r| r.expert), rt.target_prefill);
+    }
     // The router read above waited for this device's stream, which orders
     // the previous staged collect, so its destination can be released now.
     drop(rt.moe_cache.device(rt.device)?.retired_collect.take());
