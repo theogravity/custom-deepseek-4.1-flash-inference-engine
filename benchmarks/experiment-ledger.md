@@ -90,6 +90,10 @@ NVTX-attributed Nsight profile of steady 196k chunks (round 11): GPUs 17% busy d
 |---|---|---|---|
 | No pool reclaim in the prompt rank-shard capacity check (shortfalls evict a shard instead; decode keeps the reclaim) | `DS4_RANK_RECLAIM=0` (new default; 1 restores) | Parity hashes identical. Fresh-process pairs, on → off: 196k 27.17 / 27.11 → 24.87 / 23.74 s; 16k and 60k flat; steady chunk 1,045 → 957 ms (−8%), reclaim 214 → 0 ms, uploads 51 → 34 per chunk. Warm-server pair: 16k 4.40 → 4.74, 60k 13.2 / 10.5 → 12.0 / 9.7, 196k 29.3 → 27.8 s | **Kept**, default, round 12. Fresh-process 196k gate 3/3 clean |
 
+## Benchmark trap: transient pool size in the override (2026-11-29)
+
+The benchmark Compose override (`/tmp/c46/override.yml`) pinned `DS4_TRANSIENT_POOL_MIB` to 256 MiB while the shipped Compose, profile and model-cli template run 4,096 MiB. Every arm of today's A/Bs used the override, so the comparisons (rounds 14–17) are fair, but the absolute tail-TTFT and decode-after-prompt numbers in the rows above are pessimistic for production: with a 256 MiB pool the ~1 GB `weighted` buffer of an 8,192-row chunk is `cudaMalloc`ed and freed every layer, `capacity()` sees the dip in free VRAM and evicts experts, and the next layers upload them again. Measured on the same image (tails after a six-client wave, 2 pairs, 256 → 4,096 MiB): 1k 0.67 → 0.56–0.58 s, 2k 0.87 → 0.55–0.57, 4k 1.53 → 0.92–1.01, 8k 2.91 → 2.00–2.12, 12.7k 3.45 → 2.92–3.07, 16k 3.77 → 3.55–3.72; the six-client wave after the tails 438 → 505–510 tok/s with 16.8 → 13.0 expert uploads per decode step. The override now defaults to 4,096 MiB.
+
 ## Full-slot prompt path: per-device host threads (2026-11-29)
 
 Phase timing of the full-slot tails after two six-client waves (`DS4_PREFILL_TIMING=1`, `DS4_MOE_STATS=1`): a 2,112-row chunk took 1,176 ms, 933 of it in the MoE phase with 436 full-slot uploads (5.8 GB, synchronous `cudaMemcpy` from the page cache); 4,160 rows 1,788 / 1,470 ms / 606 uploads; 8,192 rows 3,259 / 2,644 ms / 1,012 uploads. The two devices' placements ran back to back on one host thread, so each GPU idled while the other's misses uploaded.
