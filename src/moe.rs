@@ -2272,8 +2272,11 @@ fn forward<const E: usize, const K: usize>(
     let cache = rt.moe_cache.device(rt.device)?;
     let parallel_router =
         cache.parallel_prefill_router && rt.target_prefill && matches!(layer, Layer::Backbone(_));
+    // The GPU router pays off on TP2 chunks (−5% at 60k); on the full-slot
+    // prompt path its read-back is on the critical path and tails got slower.
     let use_gpu_router = gpu_router()
         && parallel_router
+        && !cache.prompt_full_path
         && batch >= 128
         && E == EXPERTS
         && K == TOP_K
