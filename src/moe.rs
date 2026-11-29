@@ -956,6 +956,12 @@ impl DeviceCache {
             slot
         };
         crate::runtime::phase::add(crate::runtime::phase::UPLOAD_MALLOC, t);
+        // Wide prompt groups: pull the expert's pages into the page cache with
+        // parallel preads first, so the upload does not read NVMe serially.
+        #[cfg(feature = "recipe-prefill")]
+        if key.2 == SlotFormat::Full && self.stage_full && full_pread() {
+            tp2::warm_expert(weights, &parts);
+        }
         let status = match key.2 {
             #[cfg(feature = "recipe-prefill")]
             SlotFormat::Rank(rank) => unsafe {
@@ -1218,6 +1224,16 @@ fn route_rows<const E: usize, const K: usize>(
 fn gpu_router() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_GPU_ROUTER").as_deref() == Ok("1"))
+}
+
+/// `DS4_FULL_PREAD=1`: before a full-slot upload in a wide prompt group, read
+/// the expert's non-resident pages with parallel 2 MiB preads
+/// (`tp2::warm_expert`, as the rank shards do). Measured flat on tails after
+/// decode, so off by default.
+#[cfg(feature = "recipe-prefill")]
+fn full_pread() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_FULL_PREAD").as_deref() == Ok("1"))
 }
 
 /// `DS4_STAGE_FULL=1`: full-slot uploads of wide prompt batches go through a
