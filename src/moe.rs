@@ -52,6 +52,18 @@ unsafe extern "C" {
     fn ds_moe_upload_parts(slot: *mut c_void, parts: *const *const c_void, coalesce: i32) -> i32;
     fn ds_moe_free_full_uploads(device: i32, uploads: *mut c_void);
     fn ds_cold_alloc(bytes: usize, ptr: *mut *mut c_void) -> i32;
+    fn ds_cold_stream_create(device: i32, out: *mut *mut c_void) -> i32;
+    fn ds_cold_stream_destroy(stream: *mut c_void);
+    fn ds_recipe_group_cold(
+        stream: *mut c_void,
+        jobs: *const Job,
+        n_jobs: i32,
+        routes: *const RoutedRow,
+        rows: i32,
+        x: *const f32,
+        weighted: *mut f32,
+        max_ctas: i32,
+    ) -> i32;
     fn ds_moe_stage_full_begin(state: *mut *mut c_void, slab: *mut *mut u8) -> i32;
     fn ds_moe_stage_full_fill(slab: *mut u8, parts: *const *const c_void, piece: i32, pieces: i32);
     fn ds_moe_stage_full_commit(state: *mut c_void, slot: *mut c_void) -> i32;
@@ -550,6 +562,8 @@ struct DeviceCache {
     // the current group may use it (`DS4_STAGE_FULL`, wide prompt batches).
     full_uploads: *mut c_void,
     stage_full: bool,
+    // Side stream (+ its own scratch) for the pinned cold experts of prompt groups.
+    cold_stream: *mut c_void,
     #[cfg(feature = "recipe-prefill")]
     rank_workspace: tp2::Workspace,
     // Prompt rank shards cut from full slots: the layer's source pointers and
@@ -610,6 +624,7 @@ impl DeviceCache {
             upload_workspace: ptr::null_mut(),
             full_uploads: ptr::null_mut(),
             stage_full: false,
+            cold_stream: ptr::null_mut(),
             #[cfg(feature = "recipe-prefill")]
             tp2_peer_dma: switch("DS4_TP2_PEER_DMA", false)?,
             #[cfg(feature = "recipe-prefill")]
@@ -1061,6 +1076,7 @@ impl Drop for DeviceCache {
         }
         unsafe { ds_slot_table_free(self.device, self.slot_table) };
         unsafe { ds_moe_free_full_uploads(self.device, self.full_uploads) };
+        unsafe { ds_cold_stream_destroy(self.cold_stream) };
         if !self.desc.is_null() {
             unsafe { ds_free(self.device, self.desc) };
         }
@@ -1455,6 +1471,18 @@ static COLD: std::sync::OnceLock<HashMap<Key, usize>> = std::sync::OnceLock::new
 
 fn cold_experts() -> &'static HashMap<Key, usize> {
     COLD.get_or_init(HashMap::new)
+}
+
+/// `DS4_COLD_CTAS` (default 64): CTA cap for the cold experts' S8B GEMMs on the
+/// side stream, leaving the rest of the SMs to the hot group.
+fn cold_ctas() -> i32 {
+    static N: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("DS4_COLD_CTAS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(64)
+    })
 }
 
 fn cold_prompt() -> bool {
@@ -2209,38 +2237,75 @@ impl Dispatch<'_> {
     ) -> Result<()> {
         let mut jobs = Vec::new();
         let mut rows = Vec::with_capacity(routes.len());
+        // Pinned cold experts of a wide prompt group get their own descriptor
+        // lists and run on the device's side stream next to the hot group.
+        let mut cold_jobs = Vec::new();
+        let mut cold_rows = Vec::new();
         let recipe = self.recipe_eligible && device.recipe_prefill;
         let job_size = if recipe { 128 } else { 16 };
         // Wide prompt groups upload their misses through the pinned stager.
         device.stage_full = recipe;
+        let split_cold = recipe && cold_prompt() && !cold_experts().is_empty();
         let group_start = device.clock;
         let mut begin = 0;
+        let mut compact = 0usize;
         while begin < routes.len() {
             let expert = routes[begin].expert;
             let count = routes[begin..].partition_point(|r| r.expert == expert);
-            let slot =
-                device.acquire(self.weights, self.layer.full(expert), capacity, group_start)?;
-            for start in (begin..begin + count).step_by(job_size) {
-                jobs.push(Job {
+            let key = self.layer.full(expert);
+            let slot = device.acquire(self.weights, key, capacity, group_start)?;
+            let cold = split_cold && cold_experts().contains_key(&key);
+            let (jobs_out, rows_out) = if cold {
+                (&mut cold_jobs, &mut cold_rows)
+            } else {
+                (&mut jobs, &mut rows)
+            };
+            let first = rows_out.len();
+            for start in (0..count).step_by(job_size) {
+                jobs_out.push(Job {
                     expert: slot,
-                    begin: start as i32,
-                    count: (begin + count - start).min(job_size) as i32,
+                    begin: (first + start) as i32,
+                    count: (count - start).min(job_size) as i32,
                 });
             }
             for route in &routes[begin..begin + count] {
-                rows.push(RoutedRow {
+                let output = if staged.is_some() {
+                    compact
+                } else {
+                    route.token * self.top_k + route.rank
+                };
+                compact += 1;
+                rows_out.push(RoutedRow {
                     expert: slot,
                     token: route.token.try_into()?,
-                    output: if staged.is_some() {
-                        rows.len()
-                    } else {
-                        route.token * self.top_k + route.rank
-                    }
-                    .try_into()?,
+                    output: output.try_into()?,
                     weight: half::f16::from_f32(route.weight).to_f32(),
                 });
             }
             begin += count;
+        }
+        if !cold_jobs.is_empty() {
+            if device.cold_stream.is_null() {
+                let mut stream = ptr::null_mut();
+                cuda(unsafe { ds_cold_stream_create(device.device, &mut stream) })?;
+                device.cold_stream = stream;
+            }
+            cuda(unsafe {
+                ds_recipe_group_cold(
+                    device.cold_stream,
+                    cold_jobs.as_ptr(),
+                    cold_jobs.len() as i32,
+                    cold_rows.as_ptr(),
+                    cold_rows.len() as i32,
+                    staged.map_or(self.x, |p| p.x.cast_const()),
+                    staged.map_or(self.weighted, |p| p.output),
+                    cold_ctas(),
+                )
+            })?;
+            if jobs.is_empty() {
+                device.stage_full = false;
+                return Ok(());
+            }
         }
         let mut scratch = device.scratch as *mut c_void;
         let status = unsafe {

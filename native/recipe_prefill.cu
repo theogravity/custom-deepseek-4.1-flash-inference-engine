@@ -79,7 +79,7 @@ template<int I> __global__ void recipe_jobs(const Job *jobs, int n, int *starts,
         trellis[projection*n+i] = reinterpret_cast<int64_t>(j.expert + projection * trellis_bytes<I>);
 }
 
-int recipe_gemm(dof::GemmArgs args) {
+int recipe_gemm(dof::GemmArgs args, cudaStream_t st = nullptr, int max_ctas = 0) {
     constexpr int smem = 2*dof::stage_bytes<DOF_S8B,3>() + 4*sizeof(dof::ItemSm);
     const auto kernel = dof::dof_gemm_kernel<DOF_S8B,3,2,2,1>;
     int device = 0;
@@ -97,10 +97,12 @@ int recipe_gemm(dof::GemmArgs args) {
             sm_count[device].store(sms, std::memory_order_release);
         }
     }
-    CHECK(cudaMemsetAsync(args.ctr, 0, sizeof(int)));
+    CHECK(cudaMemsetAsync(args.ctr, 0, sizeof(int), st));
     args.wscale = DOF_WS_MUL1;
     args.never = 0x3fffffff;
-    kernel<<<std::min(sms, args.G*args.J*(args.N/128)),256,smem>>>(args);
+    int ctas = std::min(sms, args.G*args.J*(args.N/128));
+    if (max_ctas > 0) ctas = std::min(ctas, max_ctas);
+    kernel<<<ctas,256,smem,st>>>(args);
     return int(cudaGetLastError());
 }
 } // namespace
@@ -119,7 +121,8 @@ struct DescriptorStage {
 DescriptorStage descriptor_stages[16];
 
 int upload_descriptors(Job *dst_jobs, const Job *jobs, size_t job_bytes,
-                       RoutedRow *dst_routes, const RoutedRow *routes, size_t route_bytes) {
+                       RoutedRow *dst_routes, const RoutedRow *routes, size_t route_bytes,
+                       cudaStream_t st = nullptr) {
     static const bool async = [] {
         const char *v = std::getenv("DS4_RECIPE_ASYNC_META");
         return !v || v[0] != '0';
@@ -148,15 +151,27 @@ int upload_descriptors(Job *dst_jobs, const Job *jobs, size_t job_bytes,
     }
     std::memcpy(stage.host[i], jobs, job_bytes);
     std::memcpy(stage.host[i] + job_bytes, routes, route_bytes);
-    CHECK(cudaMemcpyAsync(dst_jobs, stage.host[i], job_bytes, cudaMemcpyHostToDevice, nullptr));
-    CHECK(cudaMemcpyAsync(dst_routes, stage.host[i] + job_bytes, route_bytes, cudaMemcpyHostToDevice, nullptr));
-    CHECK(cudaEventRecord(stage.done[i], nullptr));
+    CHECK(cudaMemcpyAsync(dst_jobs, stage.host[i], job_bytes, cudaMemcpyHostToDevice, st));
+    CHECK(cudaMemcpyAsync(dst_routes, stage.host[i] + job_bytes, route_bytes, cudaMemcpyHostToDevice, st));
+    CHECK(cudaEventRecord(stage.done[i], st));
     return 0;
 }
 } // namespace
 
+template<int I> static size_t recipe_bytes(int nj, int rows) {
+    size_t r = size_t(rows);
+    constexpr int hs = H/128, is = I/128;
+    RecipeLayout layout;
+    layout.take<Job>(nj); layout.take<RoutedRow>(r); layout.take<float>(r*H);
+    layout.take<half>(r*H); layout.take<uint8_t>(2*r*H); layout.take<half>(2*r*I); layout.take<half>(r*H);
+    layout.take<float>(r*(2*hs+is)); layout.take<half>(r); layout.take<int>(r); layout.take<int>(1);
+    layout.take<int64_t>(8*r); layout.take<int>(2*nj); layout.take<int64_t>(3*nj);
+    return layout.bytes;
+}
+
 template<int I> static int recipe_group(void **scratch, size_t *capacity, const Job *jobs, int nj,
-                 const RoutedRow *routes, int rows, const float *x, float *weighted) {
+                 const RoutedRow *routes, int rows, const float *x, float *weighted,
+                 cudaStream_t st = nullptr, int max_ctas = 0) {
     size_t r = size_t(rows);
     constexpr int hs = H/128, is = I/128;
     RecipeLayout layout;
@@ -177,7 +192,7 @@ template<int I> static int recipe_group(void **scratch, size_t *capacity, const 
     auto base = static_cast<char *>(*scratch);
     auto j = reinterpret_cast<Job *>(base+jobs_off);
     auto rr = reinterpret_cast<RoutedRow *>(base+routes_off);
-    if (int status = upload_descriptors(j, jobs, size_t(nj)*sizeof(Job), rr, routes, r*sizeof(RoutedRow)))
+    if (int status = upload_descriptors(j, jobs, size_t(nj)*sizeof(Job), rr, routes, r*sizeof(RoutedRow), st))
         return status;
     auto input = reinterpret_cast<half *>(base+input_off);
     auto quant = reinterpret_cast<uint8_t *>(base+activation_off);
@@ -189,12 +204,12 @@ template<int I> static int recipe_group(void **scratch, size_t *capacity, const 
         reinterpret_cast<half *>(base+weight_off), ptrs+2*r,ptrs+3*r,ptrs+4*r,ptrs+5*r,ptrs+6*r,ptrs+7*r};
     auto starts = reinterpret_cast<int *>(base+jobmeta_off);
     auto tr = reinterpret_cast<int64_t *>(base+tr_off);
-    recipe_rows<I><<<dim3((H+255)/256,rows),256>>>(rr,x,input,meta);
+    recipe_rows<I><<<dim3((H+255)/256,rows),256,0,st>>>(rr,x,input,meta);
     CHECK(cudaGetLastError());
-    recipe_jobs<I><<<(nj+127)/128,128>>>(j,nj,starts,starts+nj,tr);
+    recipe_jobs<I><<<(nj+127)/128,128,0,st>>>(j,nj,starts,starts+nj,tr);
     CHECK(cudaGetLastError());
     auto blocks = [&](int slabs) {return (rows*slabs+7)/8;};
-    dof::k_gather_blk<<<blocks(hs),256>>>(input,meta.tokens,meta.experts,meta.gate_in,meta.up_in,
+    dof::k_gather_blk<<<blocks(hs),256,0,st>>>(input,meta.tokens,meta.experts,meta.gate_in,meta.up_in,
             quant,quant+r*H,sc,sc+r*hs,rows,H,true);
     CHECK(cudaGetLastError());
     dof::GemmArgs a{};
@@ -203,24 +218,86 @@ template<int I> static int recipe_group(void **scratch, size_t *capacity, const 
     a.K=H; a.N=I; a.G=2;
     a.A[0]=quant; a.A[1]=quant+r*H; a.As[0]=sc; a.As[1]=sc+r*hs;
     a.C[0]=inter; a.C[1]=inter+r*I; a.tr[0]=tr+Gate*nj; a.tr[1]=tr+Up*nj;
-    int status=recipe_gemm(a); if(status) return status;
-    dof::k_guad_blk<<<blocks(is),256>>>(inter,inter+r*I,quant,sc+2*r*hs,meta.experts,
+    int status=recipe_gemm(a, st, max_ctas); if(status) return status;
+    dof::k_guad_blk<<<blocks(is),256,0,st>>>(inter,inter+r*I,quant,sc+2*r*hs,meta.experts,
         meta.gate_out,meta.up_out,meta.down_in,rows,I,10.f,MOE_ACT_SILU);
     CHECK(cudaGetLastError());
     a.K=I; a.N=H; a.G=1; a.A[0]=quant; a.As[0]=sc+2*r*hs; a.C[0]=down; a.tr[0]=tr+Down*nj;
-    status=recipe_gemm(a); if(status) return status;
+    status=recipe_gemm(a, st, max_ctas); if(status) return status;
     auto compact = reinterpret_cast<float *>(base+compact_off);
-    CHECK(cudaMemsetAsync(compact,0,r*H*sizeof(float)));
-    dof::k_d_out<<<blocks(hs),256,8*128*sizeof(float)>>>(down,compact,meta.tokens,meta.weights,
+    CHECK(cudaMemsetAsync(compact,0,r*H*sizeof(float),st));
+    dof::k_d_out<<<blocks(hs),256,8*128*sizeof(float),st>>>(down,compact,meta.tokens,meta.weights,
         meta.experts,meta.down_out,rows,H);
     CHECK(cudaGetLastError());
-    recipe_scatter<<<dim3((H+255)/256,rows),256>>>(compact,meta.outputs,weighted);
+    recipe_scatter<<<dim3((H+255)/256,rows),256,0,st>>>(compact,meta.outputs,weighted);
     return int(cudaGetLastError());
 }
 
 extern "C" int ds_recipe_group(void **scratch, size_t *capacity, const Job *jobs, int nj,
         const RoutedRow *routes, int rows, const float *x, float *weighted) {
     return recipe_group<intermediate>(scratch, capacity, jobs, nj, routes, rows, x, weighted);
+}
+
+// Side stream for the cold (pinned host) experts of a prompt group: their S8B
+// kernels read weights over PCIe, so they run next to the hot group with a
+// CTA cap instead of serializing behind it. `ready` orders them after the
+// null stream's prior work (inputs, buffers); the null stream then waits on
+// `done`, so every later consumer and every deferred free is ordered after.
+struct ColdStream {
+    int device = -1;
+    cudaStream_t stream{};
+    cudaEvent_t ready{}, done{};
+    void *scratch = nullptr;
+    size_t capacity = 0;
+};
+
+extern "C" int ds_cold_stream_create(int device, ColdStream **out) {
+    int old;
+    CHECK(cudaGetDevice(&old));
+    CHECK(cudaSetDevice(device));
+    auto *c = new (std::nothrow) ColdStream;
+    if (!c) return int(cudaErrorMemoryAllocation);
+    c->device = device;
+    auto rc = cudaStreamCreateWithFlags(&c->stream, cudaStreamNonBlocking);
+    if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&c->ready, cudaEventDisableTiming);
+    if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&c->done, cudaEventDisableTiming);
+    cudaSetDevice(old);
+    if (rc != cudaSuccess) { delete c; return int(rc); }
+    *out = c;
+    return 0;
+}
+
+extern "C" void ds_cold_stream_destroy(ColdStream *c) {
+    if (!c) return;
+    int old;
+    if (cudaGetDevice(&old) != cudaSuccess) return;
+    if (cudaSetDevice(c->device) == cudaSuccess) {
+        cudaStreamSynchronize(c->stream);
+        if (c->scratch) cudaFree(c->scratch);
+        if (c->done) cudaEventDestroy(c->done);
+        if (c->ready) cudaEventDestroy(c->ready);
+        if (c->stream) cudaStreamDestroy(c->stream);
+    }
+    cudaSetDevice(old);
+    delete c;
+}
+
+// Current device must be c->device.
+extern "C" int ds_recipe_group_cold(ColdStream *c, const Job *jobs, int nj, const RoutedRow *routes, int rows,
+                                    const float *x, float *weighted, int max_ctas) {
+    if (!c || !jobs || !routes || nj <= 0 || rows <= 0) return int(cudaErrorInvalidValue);
+    // Growing the cold scratch frees the old one through the null-stream
+    // deferred free, which does not order after this non-blocking stream:
+    // drain it first (rare: first group or a larger group than before).
+    if (c->capacity < recipe_bytes<intermediate>(nj, rows)) CHECK(cudaStreamSynchronize(c->stream));
+    CHECK(cudaEventRecord(c->ready, nullptr));
+    CHECK(cudaStreamWaitEvent(c->stream, c->ready, 0));
+    int status = recipe_group<intermediate>(&c->scratch, &c->capacity, jobs, nj, routes, rows, x, weighted,
+                                            c->stream, max_ctas);
+    if (status) return status;
+    CHECK(cudaEventRecord(c->done, c->stream));
+    CHECK(cudaStreamWaitEvent(nullptr, c->done, 0));
+    return 0;
 }
 
 extern "C" int ds_recipe_rank_group(void **scratch, size_t *capacity, const Job *jobs, int nj,
