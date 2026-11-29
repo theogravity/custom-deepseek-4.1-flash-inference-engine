@@ -1,6 +1,7 @@
 // EXL3 MUL1 (backbone) and MCG (drafter). Each 16x16 checkpoint tile is a cyclic stream of 256 three-bit
 // transitions. Its eight consecutive states per lane are already arranged as
 // the B operands of two m16n8k16 tensor-core instructions.
+#include <nvtx3/nvToolsExt.h>
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cuda_bf16.h>
@@ -26,6 +27,10 @@ constexpr size_t EXPERT = 3 * (TRELLIS + (H + I) * sizeof(half));
 constexpr float HAD_SCALE = 0.08838834764831845f;
 // Physical projection order follows the checkpoint's contiguous w1, w2, w3.
 enum Projection { Gate = 0, Down = 1, Up = 2 };
+
+// NVTX ranges for Nsight timelines (no-ops when no tool is attached).
+extern "C" void ds_nvtx_push(const char *name) { nvtxRangePushA(name); }
+extern "C" void ds_nvtx_pop() { nvtxRangePop(); }
 __device__ const half *suh(const char *expert, int projection) {
     return reinterpret_cast<const half *>(expert + 3 * TRELLIS) + projection * (H + I);
 }
@@ -642,6 +647,79 @@ extern "C" int ds_moe_upload_parts(char *slot, const void *const *parts, int coa
 
 extern "C" int ds_moe_upload(char *slot, const void *const *parts) {
     return ds_moe_upload_parts(slot, parts, 1);
+}
+
+// GPU router for prompt chunks: per token, the checkpoint's top-k over
+// score = sqrt(max(l,0) + log1p(exp(-|l|))) + bias with the CPU path's order
+// (strictly greater replaces; equal scores keep the lower expert first) and
+// weights 1.5*score/sum(scores)+1e-20 summed in rank order. One warp per
+// token. Output: per token K pairs (expert bits as float, weight).
+template <int E, int K>
+__global__ void route_topk_kernel(const float *logits, const float *bias, int batch, float *out) {
+    const int warps = blockDim.x / 32;
+    const int token = blockIdx.x * warps + threadIdx.x / 32;
+    const int lane = threadIdx.x % 32;
+    if (token >= batch) return;
+    const float *row = logits + size_t(token) * E;
+    float tc[K], ts[K];
+    int te[K];
+#pragma unroll
+    for (int k = 0; k < K; ++k) { tc[k] = -INFINITY; ts[k] = 0.f; te[k] = 0x7fffffff; }
+    for (int e = lane; e < E; e += 32) {
+        float l = row[e];
+        float score = sqrtf(fmaxf(l, 0.f) + log1pf(expf(-fabsf(l))));
+        float corrected = score + bias[e];
+        if (corrected > tc[K - 1]) {
+            int i = K - 1;
+            while (i != 0 && corrected > tc[i - 1]) { tc[i] = tc[i - 1]; ts[i] = ts[i - 1]; te[i] = te[i - 1]; --i; }
+            tc[i] = corrected; ts[i] = score; te[i] = e;
+        }
+    }
+    float ws[K];
+    int we[K];
+#pragma unroll
+    for (int k = 0; k < K; ++k) {
+        float c = tc[0], sc = ts[0];
+        int e = te[0];
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1) {
+            float oc = __shfl_xor_sync(0xffffffffu, c, off);
+            float osc = __shfl_xor_sync(0xffffffffu, sc, off);
+            int oe = __shfl_xor_sync(0xffffffffu, e, off);
+            if (oc > c || (oc == c && oe < e)) { c = oc; sc = osc; e = oe; }
+        }
+        // The lane holding the winner pops it from its sorted list.
+        if (te[0] == e && tc[0] == c) {
+#pragma unroll
+            for (int i = 0; i < K - 1; ++i) { tc[i] = tc[i + 1]; ts[i] = ts[i + 1]; te[i] = te[i + 1]; }
+            tc[K - 1] = -INFINITY; ts[K - 1] = 0.f; te[K - 1] = 0x7fffffff;
+        }
+        ws[k] = sc; we[k] = e;
+    }
+    if (lane == 0) {
+        float norm = 0.f;
+#pragma unroll
+        for (int k = 0; k < K; ++k) norm += ws[k];
+        norm += 1e-20f;
+        float *dst = out + size_t(token) * K * 2;
+#pragma unroll
+        for (int k = 0; k < K; ++k) {
+            dst[2 * k] = __int_as_float(we[k]);
+            dst[2 * k + 1] = 1.5f * ws[k] / norm;
+        }
+    }
+}
+
+extern "C" int ds_moe_route_topk(const float *logits, const float *bias, int batch, int experts, int top_k,
+                                 float *out) {
+    if (!logits || !bias || !out || batch <= 0) return int(cudaErrorInvalidValue);
+    constexpr int threads = 256, warps = threads / 32;
+    const int blocks = (batch + warps - 1) / warps;
+    if (experts == 384 && top_k == 6)
+        route_topk_kernel<384, 6><<<blocks, threads>>>(logits, bias, batch, out);
+    else
+        return int(cudaErrorInvalidValue);
+    return int(cudaGetLastError());
 }
 
 // Queue the small router read before launching the shared expert branch. The

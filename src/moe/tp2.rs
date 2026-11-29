@@ -4,6 +4,19 @@
 use super::*;
 
 const GROUP_ROWS: usize = 2048;
+
+/// `DS4_TP2_GROUP_ROWS`: routed rows per S8B expert group (default 2048).
+/// Larger groups mean fewer launches per layer and more scratch per GPU.
+fn group_rows() -> usize {
+    static ROWS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *ROWS.get_or_init(|| {
+        std::env::var("DS4_TP2_GROUP_ROWS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&n: &usize| (128..=65535).contains(&n))
+            .unwrap_or(GROUP_ROWS)
+    })
+}
 const COPY_FLOATS: usize = (2 << 20) / size_of::<f32>();
 
 unsafe extern "C" {
@@ -50,6 +63,23 @@ unsafe extern "C" {
     ) -> i32;
     fn ds_recipe_enable_peer_dma(owner: i32, peer: i32, available: *mut i32) -> i32;
     fn ds_shard_builder_create(device: i32, out: *mut *mut c_void) -> i32;
+    fn ds_recipe_peer_sync_create(owner: i32, peer: i32, out: *mut *mut c_void) -> i32;
+    fn ds_recipe_peer_sync_destroy(sync: *mut c_void);
+    fn ds_recipe_broadcast_async(
+        sync: *mut c_void,
+        src: *const f32,
+        dst: *mut f32,
+        send: *mut c_void,
+        receive: *mut c_void,
+        count: usize,
+    ) -> i32;
+    fn ds_recipe_collect_async(
+        sync: *mut c_void,
+        routed: *mut f32,
+        shared: *mut f32,
+        reduced: *const f32,
+        count: usize,
+    ) -> i32;
     pub(super) fn ds_shard_builder_destroy(builder: *mut c_void);
     fn ds_shard_from_full(
         src: *mut c_void,
@@ -263,11 +293,15 @@ pub(super) struct Workspace {
     receive: usize,
     // Runtime has one fixed partner per device. Probe both directions once.
     peer_available: Option<bool>,
+    // Events for the event-ordered direct-peer broadcast and collect.
+    peer_sync: usize,
 }
 
 impl Workspace {
     pub(super) fn free(&mut self, device: i32) {
         unsafe {
+            ds_recipe_peer_sync_destroy(self.peer_sync as *mut c_void);
+            self.peer_sync = 0;
             ds_moe_free(device, self.io as *mut c_void);
             ds_moe_free(device, self.receive as *mut c_void);
             if self.bounce != 0 {
@@ -321,12 +355,16 @@ impl Workspace {
 }
 
 fn group_len(routes: &[Route], capacity: usize) -> usize {
+    group_len_with(routes, capacity, group_rows())
+}
+
+fn group_len_with(routes: &[Route], capacity: usize, limit: usize) -> usize {
     // Preserve whole experts whenever one fits in a group, including hot
     // experts that span several 128-row S8B jobs.
     let mut rows = 0;
     for group in routes.chunk_by(|a, b| a.expert == b.expert).take(capacity) {
-        if rows + group.len() > GROUP_ROWS {
-            return if rows == 0 { GROUP_ROWS } else { rows };
+        if rows + group.len() > limit {
+            return if rows == 0 { limit } else { rows };
         }
         rows += group.len();
     }
@@ -346,12 +384,13 @@ fn run_rank(
     let capacity = cache.capacity(RANK_SLOT_BYTES)?;
     crate::runtime::phase::add(crate::runtime::phase::RANK_CAPACITY, t);
     let mut jobs = Vec::new();
-    let mut descriptors = Vec::with_capacity(GROUP_ROWS.min(routes.len()));
+    let mut descriptors = Vec::with_capacity(group_rows().min(routes.len()));
     while !routes.is_empty() {
         let (group, rest) = routes.split_at(group_len(routes, capacity));
         jobs.clear();
         descriptors.clear();
         let group_start = cache.clock;
+        let _acq = crate::runtime::phase::range(c"acquire");
         let t = crate::runtime::phase::start();
         for expert in group.chunk_by(|a, b| a.expert == b.expert) {
             let slot = cache.acquire(
@@ -380,8 +419,10 @@ fn run_rank(
                 }
             }
         }
+        drop(_acq);
         crate::runtime::phase::add(crate::runtime::phase::RANK_ACQUIRE, t);
         let t = crate::runtime::phase::start();
+        let _launch = crate::runtime::phase::range(c"launch");
         let mut scratch = cache.scratch as *mut c_void;
         let status = unsafe {
             ds_recipe_rank_group(
@@ -396,6 +437,7 @@ fn run_rank(
             )
         };
         cache.scratch = scratch as usize;
+        drop(_launch);
         crate::runtime::phase::add(crate::runtime::phase::RANK_LAUNCH, t);
         cuda(status)?;
         routes = rest;
@@ -700,6 +742,13 @@ pub(super) fn release_host_pages(weights: &Weights, parts: &[*const c_void; 9]) 
     }
 }
 
+/// `DS4_TP2_ASYNC_PEER=1`: event-ordered direct-peer broadcast and collect
+/// (pushes from the source stream) instead of host-synchronized copies.
+fn async_peer() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_TP2_ASYNC_PEER").as_deref() == Ok("1"))
+}
+
 pub(super) fn dispatch(
     rt: &mut Runtime,
     layer: usize,
@@ -747,28 +796,51 @@ pub(super) fn dispatch(
         };
         let replica = peer_cache.rank_workspace.io as *mut f32;
         let partials = unsafe { replica.add(len) };
+        let use_async = direct && local_cache.tp2_packed_input && async_peer();
+        if use_async && local_cache.rank_workspace.peer_sync == 0 {
+            let mut sync = ptr::null_mut();
+            cuda(unsafe { ds_recipe_peer_sync_create(owner, peer, &mut sync) })?;
+            local_cache.rank_workspace.peer_sync = sync as usize;
+        }
+        let peer_sync = local_cache.rank_workspace.peer_sync as *mut c_void;
         let t = crate::runtime::phase::start();
-        cuda(unsafe {
-            ds_recipe_broadcast(
-                x.as_ptr(),
-                owner,
-                replica,
-                peer,
-                bounce,
-                if direct {
-                    weighted.as_mut_ptr().cast()
-                } else {
-                    receive.cast()
-                },
-                partials.cast(),
-                len,
-                local_cache.tp2_packed_input.into(),
-                direct.into(),
-            )
-        })?;
+        let _bcast = crate::runtime::phase::range(c"broadcast");
+        if use_async {
+            cuda(unsafe {
+                ds_recipe_broadcast_async(
+                    peer_sync,
+                    x.as_ptr(),
+                    replica,
+                    weighted.as_mut_ptr().cast(),
+                    partials.cast(),
+                    len,
+                )
+            })?;
+        } else {
+            cuda(unsafe {
+                ds_recipe_broadcast(
+                    x.as_ptr(),
+                    owner,
+                    replica,
+                    peer,
+                    bounce,
+                    if direct {
+                        weighted.as_mut_ptr().cast()
+                    } else {
+                        receive.cast()
+                    },
+                    partials.cast(),
+                    len,
+                    local_cache.tp2_packed_input.into(),
+                    direct.into(),
+                )
+            })?;
+        }
 
+        drop(_bcast);
         crate::runtime::phase::add(crate::runtime::phase::TP2_BROADCAST, t);
         let t = crate::runtime::phase::start();
+        let _ranks_range = crate::runtime::phase::range(c"ranks");
         let weights = &*rt.weights;
         let peer_input = replica as usize;
         let peer_output = partials as usize;
@@ -825,9 +897,21 @@ pub(super) fn dispatch(
         local_cache.protect_full_layer = None;
         peer_cache.protect_full_layer = None;
         ranks?;
+        drop(_ranks_range);
         crate::runtime::phase::add(crate::runtime::phase::TP2_RANKS, t);
         let t = crate::runtime::phase::start();
-        if direct {
+        let _collect = crate::runtime::phase::range(c"collect");
+        if use_async {
+            cuda(unsafe {
+                ds_recipe_collect_async(
+                    peer_sync,
+                    weighted.as_mut_ptr(),
+                    shared.as_mut_ptr(),
+                    replica,
+                    len,
+                )
+            })?;
+        } else if direct {
             cuda(unsafe {
                 ds_recipe_collect_dma(
                     weighted.as_mut_ptr(),
@@ -855,6 +939,7 @@ pub(super) fn dispatch(
                 })?;
             }
         }
+        drop(_collect);
         crate::runtime::phase::add(crate::runtime::phase::TP2_COLLECT, t);
         let owner_cache = rt.moe_cache.device(owner)?;
         if owner_cache.metrics {

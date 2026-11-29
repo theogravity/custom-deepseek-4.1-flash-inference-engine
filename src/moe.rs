@@ -50,6 +50,14 @@ unsafe extern "C" {
     fn cudaGetLastError() -> i32;
     fn cudaMalloc(slot: *mut *mut c_void, bytes: usize) -> i32;
     fn ds_moe_upload_parts(slot: *mut c_void, parts: *const *const c_void, coalesce: i32) -> i32;
+    fn ds_moe_route_topk(
+        logits: *const f32,
+        bias: *const f32,
+        batch: i32,
+        experts: i32,
+        top_k: i32,
+        out: *mut f32,
+    ) -> i32;
     fn ds_moe_router_start(
         host: *mut *mut f32,
         capacity: *mut usize,
@@ -994,6 +1002,80 @@ fn route_rows<const E: usize, const K: usize>(
             .enumerate()
             .for_each(assign);
     }
+    Ok(order_routes::<E>(output, batch))
+}
+
+/// `DS4_GPU_ROUTER=1`: prompt chunks of 128+ rows score and select experts on
+/// the GPU and read back only the compact routes (per token K experts and
+/// weights) instead of every logit. Scores use CUDA libm, so weights can
+/// differ from the CPU path in the last bits.
+fn gpu_router() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_GPU_ROUTER").as_deref() == Ok("1"))
+}
+
+/// `DS4_ROUTER_VERIFY=1`: also run the CPU router and log how the GPU routes differ.
+fn router_verify() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_ROUTER_VERIFY").as_deref() == Ok("1"))
+}
+
+fn compare_routes(gpu: &[Route], cpu: &[Route], layer: Layer, batch: usize) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static TOKENS: AtomicU64 = AtomicU64::new(0);
+    static SET_DIFF: AtomicU64 = AtomicU64::new(0);
+    static ORDER_DIFF: AtomicU64 = AtomicU64::new(0);
+    static MAX_DW: std::sync::Mutex<f32> = std::sync::Mutex::new(0.0);
+    let per_token = |routes: &[Route]| {
+        let mut by_token: Vec<Vec<(usize, usize, f32)>> = vec![Vec::new(); batch];
+        for r in routes {
+            by_token[r.token].push((r.rank, r.expert, r.weight));
+        }
+        for t in &mut by_token {
+            t.sort_unstable_by_key(|v| v.0);
+        }
+        by_token
+    };
+    let (g, c) = (per_token(gpu), per_token(cpu));
+    let mut set_diff = 0;
+    let mut order_diff = 0;
+    let mut max_dw = 0.0f32;
+    for (gt, ct) in g.iter().zip(&c) {
+        let mut ge: Vec<usize> = gt.iter().map(|v| v.1).collect();
+        let mut ce: Vec<usize> = ct.iter().map(|v| v.1).collect();
+        if gt.iter().map(|v| v.1).ne(ct.iter().map(|v| v.1)) {
+            order_diff += 1;
+        }
+        ge.sort_unstable();
+        ce.sort_unstable();
+        if ge != ce {
+            set_diff += 1;
+        } else {
+            for (a, b) in gt.iter().zip(ct) {
+                // Same expert set: compare weights expert by expert.
+                if let Some(bw) = ct.iter().find(|v| v.1 == a.1) {
+                    max_dw = max_dw.max((a.2 - bw.2).abs());
+                }
+                let _ = b;
+            }
+        }
+    }
+    let tokens = TOKENS.fetch_add(batch as u64, Relaxed) + batch as u64;
+    let sets = SET_DIFF.fetch_add(set_diff, Relaxed) + set_diff;
+    let orders = ORDER_DIFF.fetch_add(order_diff, Relaxed) + order_diff;
+    let mut dw = MAX_DW.lock().unwrap();
+    *dw = dw.max(max_dw);
+    if set_diff > 0 || matches!(layer, Layer::Backbone(39)) {
+        eprintln!(
+            "router verify: layer {:?} tokens {batch} set_diff {set_diff} order_diff {order_diff} max_dw {max_dw:.3e}; cumulative tokens {tokens} set_diff {sets} order_diff {orders} max_dw {:.3e}",
+            frequency_index(Key(layer, 0, SlotFormat::Full)) / EXPERTS,
+            *dw
+        );
+    }
+}
+
+/// Expert-major order plus per-token rank, shared by the CPU and GPU routers.
+fn order_routes<const E: usize>(output: Vec<Route>, batch: usize) -> Vec<Route> {
     // Expert-major, token-ascending order. Each token selects distinct
     // experts, so a stable counting sort by expert equals sorting by
     // (expert, token) and avoids a serial comparison sort of every prompt row.
@@ -1005,7 +1087,29 @@ fn route_rows<const E: usize, const K: usize>(
         route.rank = counts[route.token];
         counts[route.token] += 1;
     }
-    Ok(output)
+    output
+}
+
+/// Decode the GPU router's (expert bits, weight) pairs.
+fn routes_from_gpu<const E: usize, const K: usize>(
+    packed: &[f32],
+    batch: usize,
+) -> Result<Vec<Route>> {
+    ensure!(packed.len() == batch * K * 2, "GPU router shape mismatch");
+    let mut output = Vec::with_capacity(batch * K);
+    for (token, row) in packed.chunks_exact(K * 2).enumerate() {
+        for pair in row.chunks_exact(2) {
+            let expert = pair[0].to_bits() as usize;
+            ensure!(expert < E, "GPU router produced expert {expert}");
+            output.push(Route {
+                expert,
+                token,
+                rank: 0,
+                weight: pair[1],
+            });
+        }
+    }
+    Ok(order_routes::<E>(output, batch))
 }
 
 fn sort_by_expert<const E: usize>(routes: Vec<Route>) -> Vec<Route> {
@@ -1257,17 +1361,59 @@ fn forward<const E: usize, const K: usize>(
     let cache = rt.moe_cache.device(rt.device)?;
     let parallel_router =
         cache.parallel_prefill_router && rt.target_prefill && matches!(layer, Layer::Backbone(_));
-    let (routes, mut shared_out) = if cache.overlap_router {
+    let use_gpu_router = gpu_router()
+        && parallel_router
+        && batch >= 128
+        && E == EXPERTS
+        && K == TOP_K
+        && cache.overlap_router;
+    let (routes, mut shared_out) = if use_gpu_router {
+        let bias_dev = rt.vector_ptr(&format!("{base}.gate.bias"), E)?;
+        let mut packed = rt.buffer(batch * K * 2)?;
+        cuda(unsafe {
+            ds_moe_route_topk(
+                logits.as_ptr(),
+                bias_dev,
+                batch as i32,
+                E as i32,
+                K as i32,
+                packed.as_mut_ptr(),
+            )
+        })?;
+        let cache = rt.moe_cache.device(rt.device)?;
+        cache.router.start(&packed)?;
+        let t = crate::runtime::phase::start();
+        let shared_out = shared(rt, &base, x, batch)?;
+        crate::runtime::phase::add(crate::runtime::phase::SHARED, t);
+        let read = &rt.moe_cache.device(rt.device)?.router;
+        let t = crate::runtime::phase::start();
+        let packed_host = read.scores(batch * K * 2)?;
+        crate::runtime::phase::add(crate::runtime::phase::ROUTER_WAIT, t);
+        let t = crate::runtime::phase::start();
+        let gpu_routes = routes_from_gpu::<E, K>(packed_host, batch)?;
+        crate::runtime::phase::add(crate::runtime::phase::ROUTES, t);
+        if router_verify() {
+            let reference = routes::<E, K>(&rt.to_host(&logits)?, &bias, batch, parallel_router)?;
+            compare_routes(&gpu_routes, &reference, layer, batch);
+        }
+        (gpu_routes, shared_out)
+    } else if cache.overlap_router {
         cache.router.start(&logits)?;
         let t = crate::runtime::phase::start();
         let shared_out = shared(rt, &base, x, batch)?;
         crate::runtime::phase::add(crate::runtime::phase::SHARED, t);
         let read = &rt.moe_cache.device(rt.device)?.router;
         let t = crate::runtime::phase::start();
-        let scores = read.scores(logits.len())?;
+        let scores = {
+            let _r = crate::runtime::phase::range(c"router_wait");
+            read.scores(logits.len())?
+        };
         crate::runtime::phase::add(crate::runtime::phase::ROUTER_WAIT, t);
         let t = crate::runtime::phase::start();
-        let routes = routes::<E, K>(scores, &bias, batch, parallel_router)?;
+        let routes = {
+            let _r = crate::runtime::phase::range(c"routes");
+            routes::<E, K>(scores, &bias, batch, parallel_router)?
+        };
         crate::runtime::phase::add(crate::runtime::phase::ROUTES, t);
         (routes, shared_out)
     } else {

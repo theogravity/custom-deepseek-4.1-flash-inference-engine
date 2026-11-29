@@ -964,6 +964,7 @@ impl Model {
             && (interruptible || pos + n > horizon.saturating_sub(128));
         self.rt.moe_cache.set_prompt_remaining(prompt.len() - pos);
         crate::runtime::phase::reset();
+        crate::runtime::phase::mark_chunk_start();
         let chunk_timer = crate::runtime::phase::start();
         self.rt.target_prefill = true;
         let skip_decoder = skip_replay
@@ -991,6 +992,7 @@ impl Model {
             chunk_timer,
             &format!("pos={pos} rows={n} skip_decoder={skip_decoder}"),
         );
+        crate::runtime::phase::mark_chunk_end();
         let target = target?;
         self.rt.debug_sync(&format!(
             "prefill chunk pos {pos} rows {n} skip_decoder {skip_decoder}"

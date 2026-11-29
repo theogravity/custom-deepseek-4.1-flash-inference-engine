@@ -31,7 +31,7 @@ From this repository:
 git clone https://github.com/flashinfer-ai/flashinfer.git /tmp/flashinfer
 git -C /tmp/flashinfer checkout 946200de1ae94fc93fdd0926f0a13afd1fa7f0f1
 DS4_FLASHINFER_DIR=/tmp/flashinfer cargo build --release --locked --features recipe-prefill,flashinfer-prefill
-docker build -t ds4-flash-rs:tp2-round10-20261129 .
+docker build -t ds4-flash-rs:tp2-round11-20261129 .
 export LITELLM_MASTER_KEY='your-local-litellm-key'
 export DS4_RUN_UID="$(id -u)" DS4_RUN_GID="$(id -g)"
 install -d -m 700 "$HOME/.cache/ds4-flash-rs/prefix"

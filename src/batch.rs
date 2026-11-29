@@ -212,7 +212,10 @@ impl Model {
                 rows = retain;
             }
             let t = crate::runtime::phase::start();
-            let y = attend(&mut self.rt, items, &mut errors, layer, &x)?;
+            let y = {
+                let _r = crate::runtime::phase::range(c"attention");
+                attend(&mut self.rt, items, &mut errors, layer, &x)?
+            };
             crate::runtime::phase::add(crate::runtime::phase::ATTENTION, t);
             self.rt
                 .debug_sync(&format!("attention layer {layer} rows {rows}"))?;
@@ -239,7 +242,10 @@ impl Model {
             let x = residual::prepare(&mut self.rt, &stem, "ffn", &h, &mut mix, rows)?;
             crate::runtime::phase::add(crate::runtime::phase::RESIDUAL, t);
             let t = crate::runtime::phase::start();
-            let y = moe::forward_dev(&mut self.rt, layer, &x, rows)?;
+            let y = {
+                let _r = crate::runtime::phase::range(c"moe");
+                moe::forward_dev(&mut self.rt, layer, &x, rows)?
+            };
             crate::runtime::phase::add(crate::runtime::phase::MOE, t);
             self.rt
                 .debug_sync(&format!("moe layer {layer} rows {rows}"))?;

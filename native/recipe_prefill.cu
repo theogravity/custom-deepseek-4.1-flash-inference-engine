@@ -693,6 +693,92 @@ extern "C" int ds_recipe_finish_ranks(const float *routed, const float *peer, fl
     return int(cudaGetLastError());
 }
 
+// Event-ordered broadcast and collect for the direct-peer path. Every copy is
+// pushed from the stream that owns its source buffer; the consumer's null
+// stream waits for the recorded event instead of the host draining both GPUs.
+// Each event is created on the device whose stream records it.
+//   broadcast: owner pack -> owner pushes send->receive -> [sent] -> peer expand
+//   collect:   owner save_owner -> [saved] -> peer waits, pushes reduced->shared
+//              -> [reduced] -> owner waits, finish_dma
+// `saved` keeps the push out of `shared` until save_owner has read it, which
+// the host sync used to guarantee. Buffers are long-lived workspaces; the
+// owner's later frees synchronize the owner device after its wait on
+// `reduced`, so no copy is in flight across a free.
+struct PeerSync {
+    int owner = -1, peer = -1;
+    cudaEvent_t sent{}, saved{}, reduced{};
+};
+
+extern "C" int ds_recipe_peer_sync_create(int owner, int peer, PeerSync **out) {
+    int old;
+    CHECK(cudaGetDevice(&old));
+    auto *p = new (std::nothrow) PeerSync;
+    if (!p) return int(cudaErrorMemoryAllocation);
+    p->owner = owner; p->peer = peer;
+    auto rc = cudaSetDevice(owner);
+    if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&p->sent, cudaEventDisableTiming);
+    if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&p->saved, cudaEventDisableTiming);
+    if (rc == cudaSuccess) rc = cudaSetDevice(peer);
+    if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&p->reduced, cudaEventDisableTiming);
+    cudaSetDevice(old);
+    if (rc != cudaSuccess) { delete p; return int(rc); }
+    *out = p;
+    return 0;
+}
+
+extern "C" void ds_recipe_peer_sync_destroy(PeerSync *p) {
+    if (!p) return;
+    int old;
+    if (cudaGetDevice(&old) != cudaSuccess) return;
+    if (cudaSetDevice(p->owner) == cudaSuccess) {
+        cudaDeviceSynchronize();
+        if (p->sent) cudaEventDestroy(p->sent);
+        if (p->saved) cudaEventDestroy(p->saved);
+    }
+    if (cudaSetDevice(p->peer) == cudaSuccess) {
+        cudaDeviceSynchronize();
+        if (p->reduced) cudaEventDestroy(p->reduced);
+    }
+    cudaSetDevice(old);
+    delete p;
+}
+
+// Leaves the current device at the owner.
+extern "C" int ds_recipe_broadcast_async(PeerSync *p, const float *src, float *dst, half *send,
+                                         half *receive, size_t count) {
+    if (!p || !count || !src || !dst || !send || !receive) return int(cudaErrorInvalidValue);
+    CHECK(cudaSetDevice(p->owner));
+    pack_input<<<(count+255)/256,256>>>(src, send, count);
+    CHECK(cudaGetLastError());
+    CHECK(cudaMemcpyPeerAsync(receive, p->peer, send, p->owner, count * sizeof(half), nullptr));
+    CHECK(cudaEventRecord(p->sent, nullptr));
+    CHECK(cudaSetDevice(p->peer));
+    CHECK(cudaStreamWaitEvent(nullptr, p->sent, 0));
+    expand_input<<<(count+255)/256,256>>>(receive, dst, count);
+    auto launched = cudaGetLastError();
+    CHECK(cudaSetDevice(p->owner));
+    return int(launched);
+}
+
+// `reduced` is produced on the peer's null stream (sum_rank). Leaves the
+// current device at the owner.
+extern "C" int ds_recipe_collect_async(PeerSync *p, float *routed, float *shared, const float *reduced,
+                                       size_t count) {
+    if (!p || !count || !routed || !shared || !reduced) return int(cudaErrorInvalidValue);
+    CHECK(cudaSetDevice(p->owner));
+    save_owner<<<(count+255)/256,256>>>(routed, shared, count);
+    CHECK(cudaGetLastError());
+    CHECK(cudaEventRecord(p->saved, nullptr));
+    CHECK(cudaSetDevice(p->peer));
+    CHECK(cudaStreamWaitEvent(nullptr, p->saved, 0));
+    CHECK(cudaMemcpyPeerAsync(shared, p->owner, reduced, p->peer, count * sizeof(float), nullptr));
+    CHECK(cudaEventRecord(p->reduced, nullptr));
+    CHECK(cudaSetDevice(p->owner));
+    CHECK(cudaStreamWaitEvent(nullptr, p->reduced, 0));
+    finish_dma<<<(count+255)/256,256>>>(routed, shared, count);
+    return int(cudaGetLastError());
+}
+
 extern "C" int ds_recipe_collect_dma(float *routed, float *shared, int owner, const float *reduced,
                                      int peer, size_t count) {
     CHECK(cudaSetDevice(owner));

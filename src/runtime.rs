@@ -200,6 +200,45 @@ pub(crate) mod phase {
             NS[id].fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
         }
     }
+    unsafe extern "C" {
+        fn ds_nvtx_push(name: *const std::ffi::c_char);
+        fn ds_nvtx_pop();
+    }
+    /// `DS4_NVTX=1`: emit NVTX ranges for the prompt phases (Nsight only).
+    fn nvtx_on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var("DS4_NVTX").as_deref() == Ok("1"))
+    }
+    pub(crate) struct Range(bool);
+    pub(crate) fn range(name: &'static std::ffi::CStr) -> Range {
+        if nvtx_on() {
+            unsafe { ds_nvtx_push(name.as_ptr()) };
+            Range(true)
+        } else {
+            Range(false)
+        }
+    }
+    impl Drop for Range {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { ds_nvtx_pop() };
+            }
+        }
+    }
+    /// Host time between the previous prompt chunk's report and this chunk's
+    /// start (scheduler, DSpark observe, snapshots), reported as `gap_ms`.
+    static LAST_END: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    static GAP_NS: AtomicU64 = AtomicU64::new(0);
+    pub(crate) fn mark_chunk_start() {
+        if let Some(end) = LAST_END.lock().unwrap().take() {
+            GAP_NS.store(end.elapsed().as_nanos() as u64, Relaxed);
+        }
+    }
+    pub(crate) fn mark_chunk_end() {
+        if start().is_some() {
+            *LAST_END.lock().unwrap() = Some(Instant::now());
+        }
+    }
     /// Discard phase time accumulated since the last report (decode steps
     /// between prompt chunks add to the same counters).
     pub(crate) fn reset() {
@@ -217,8 +256,9 @@ pub(crate) mod phase {
             .map(|(name, ns)| format!("{name}_ms={:.1}", ns.swap(0, Relaxed) as f64 / 1e6))
             .collect();
         eprintln!(
-            "prefill-timing {label} total_ms={:.1} {}",
+            "prefill-timing {label} total_ms={:.1} gap_ms={:.1} {}",
             t.elapsed().as_secs_f64() * 1e3,
+            GAP_NS.swap(0, Relaxed) as f64 / 1e6,
             parts.join(" ")
         );
     }
