@@ -96,7 +96,7 @@ The vLLM comparison run on round 17 (C1/C4/C6 × 7 waves, the 28k warm-prefix de
 
 | Experiment | Config | Result | Verdict |
 |---|---|---|---|
-| All device frees stream-ordered: `ds_free`, `ds_moe_free` and the scratch reallocations use `cudaFreeAsync` on the device's null stream (falling back to `cudaFree` if the stream-ordered free is refused), so a free executes after the stream's waits on peer events | round 18 | Short reproducer (fresh, 11k, three six-client waves, cold 196k + 60k) did not trigger the fault on round 17 either (REP196); 196k cold 28.5–29.6 s vs 29.7–30.7 on round 17 (flat). Gate GATE18 | **Kept**, default, round 18 |
+| All device frees stream-ordered: `ds_free`, `ds_moe_free` and the scratch reallocations use `cudaFreeAsync` on the device's null stream (falling back to `cudaFree` if the stream-ordered free is refused), so a free executes after the stream's waits on peer events | round 18 | Short reproducer (fresh, 11k, three six-client waves, cold 196k + 60k) did not trigger the fault on round 17 either (3 of 3 clean on both images); 196k cold 28.5–29.6 s vs 29.7–30.7 on round 17 (flat). Fresh-process 196k gate 10/10 clean, first-request median 36.1 (n=10, 34.1–40.9) s; C4 / C6 605 / 571 tok/s, hashes identical to round 14 | **Kept**, default, round 18 |
 
 ## Round-17 soak (2026-11-29)
 
