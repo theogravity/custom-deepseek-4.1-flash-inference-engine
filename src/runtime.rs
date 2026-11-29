@@ -158,7 +158,14 @@ pub(crate) mod phase {
     pub(crate) const STAGE_PREAD: usize = 20;
     pub(crate) const SHARD_LOCAL: usize = 21;
     pub(crate) const SHARD_PEER: usize = 22;
-    const NAMES: [&str; 23] = [
+    pub(crate) const ACQ_HIT: usize = 23;
+    pub(crate) const ACQ_MISS: usize = 24;
+    pub(crate) const ACQ_DESC: usize = 25;
+    pub(crate) const CAP_FREE: usize = 26;
+    pub(crate) const CAP_RECLAIM: usize = 27;
+    pub(crate) const CAP_EVICT: usize = 28;
+    pub(crate) const CAP_RECLAIMED: usize = 29;
+    const NAMES: [&str; 30] = [
         "attention",
         "moe",
         "router_wait",
@@ -182,8 +189,15 @@ pub(crate) mod phase {
         "stage_pread_sum",
         "shard_local_x1000",
         "shard_peer_x1000",
+        "acq_hit_sum",
+        "acq_miss_sum",
+        "acq_desc_sum",
+        "cap_free_sum",
+        "cap_reclaim_sum",
+        "cap_evict_sum",
+        "cap_reclaimed_x1000",
     ];
-    static NS: [AtomicU64; 23] = [const { AtomicU64::new(0) }; 23];
+    static NS: [AtomicU64; 30] = [const { AtomicU64::new(0) }; 30];
     /// Counts appear in the report divided by 1000 (`uploads_x1000_ms` = count).
     pub(crate) fn count(id: usize) {
         if start().is_some() {

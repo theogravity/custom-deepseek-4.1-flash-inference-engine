@@ -393,16 +393,23 @@ fn run_rank(
         let _acq = crate::runtime::phase::range(c"acquire");
         let t = crate::runtime::phase::start();
         for expert in group.chunk_by(|a, b| a.expert == b.expert) {
-            let slot = cache.acquire(
-                weights,
-                Key(
-                    Layer::Backbone(layout.0),
-                    expert[0].expert,
-                    SlotFormat::Rank(layout.1),
-                ),
-                capacity,
-                group_start,
-            )?;
+            let key = Key(
+                Layer::Backbone(layout.0),
+                expert[0].expert,
+                SlotFormat::Rank(layout.1),
+            );
+            let hit = cache.slots.contains_key(&key);
+            let ta = crate::runtime::phase::start();
+            let slot = cache.acquire(weights, key, capacity, group_start)?;
+            crate::runtime::phase::add(
+                if hit {
+                    crate::runtime::phase::ACQ_HIT
+                } else {
+                    crate::runtime::phase::ACQ_MISS
+                },
+                ta,
+            );
+            let td = crate::runtime::phase::start();
             for job in expert.chunks(128) {
                 jobs.push(Job {
                     expert: slot,
@@ -418,6 +425,7 @@ fn run_rank(
                     });
                 }
             }
+            crate::runtime::phase::add(crate::runtime::phase::ACQ_DESC, td);
         }
         drop(_acq);
         crate::runtime::phase::add(crate::runtime::phase::RANK_ACQUIRE, t);

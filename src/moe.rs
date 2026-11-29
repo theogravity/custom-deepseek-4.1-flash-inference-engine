@@ -136,6 +136,13 @@ const CUDA_ERROR_MEMORY_ALLOCATION: i32 = 2;
 /// Free VRAM kept outside the expert cache for allocations that do not
 /// reclaim expert slots themselves (CUDA libraries, native scratch).
 /// `DS4_MOE_HEADROOM_MIB` overrides the 512 MiB default.
+/// `DS4_RANK_RECLAIM=1` restores pool reclaim in the prompt rank-shard path.
+#[cfg(feature = "recipe-prefill")]
+fn rank_reclaim() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_RANK_RECLAIM").as_deref() == Ok("1"))
+}
+
 pub(crate) fn expert_headroom() -> usize {
     static BYTES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *BYTES.get_or_init(|| {
@@ -657,8 +664,27 @@ impl DeviceCache {
 
     fn capacity(&mut self, slot_bytes: usize) -> Result<usize> {
         let mut free = 0;
+        let t = crate::runtime::phase::start();
         cuda(unsafe { ds_moe_free_bytes(self.device, &mut free) })?;
-        free = reclaim_rank_headroom(self.device, self.idle_pool.as_ref(), free, slot_bytes)?;
+        crate::runtime::phase::add(crate::runtime::phase::CAP_FREE, t);
+        let t = crate::runtime::phase::start();
+        let before = free;
+        // Prompt rank shards do not reclaim pooled transient buffers: the cache
+        // then grows into that memory, the pool re-allocates next layer, and
+        // the following check frees it again (one device sync per layer).
+        // Shortfalls evict a shard instead. Decode keeps the reclaim.
+        #[cfg(feature = "recipe-prefill")]
+        let reclaim = slot_bytes != RANK_SLOT_BYTES || rank_reclaim();
+        #[cfg(not(feature = "recipe-prefill"))]
+        let reclaim = true;
+        if reclaim {
+            free = reclaim_rank_headroom(self.device, self.idle_pool.as_ref(), free, slot_bytes)?;
+        }
+        if free != before {
+            crate::runtime::phase::count(crate::runtime::phase::CAP_RECLAIMED);
+        }
+        crate::runtime::phase::add(crate::runtime::phase::CAP_RECLAIM, t);
+        let t = crate::runtime::phase::start();
         // Leave room for scratch, dense projections and the CUDA context. If
         // another allocation consumes the reserve, later groups shrink again.
         let capacity = Self::available_slots(
@@ -671,6 +697,7 @@ impl DeviceCache {
             let (slot, _) = self.evict_slot(u64::MAX)?;
             unsafe { ds_slot_free(self.device, slot as *mut c_void) };
         }
+        crate::runtime::phase::add(crate::runtime::phase::CAP_EVICT, t);
         Ok(capacity)
     }
 
