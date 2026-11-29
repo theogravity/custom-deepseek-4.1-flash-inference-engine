@@ -1342,8 +1342,9 @@ fn report_pass(
             })
         };
         let (full, shards) = census(rt.device);
+        let (peer_full, peer_shards) = census(rt.peer_device());
         let m = &rt.moe_cache.metrics;
-        eprintln!("moe pass={kind} rows={batch} routes={} unique_layer_experts={} expert_uploads={} expert_h2d_bytes={} capacity_queries={} full_slots={full} rank_slots={shards}",
+        eprintln!("moe pass={kind} rows={batch} routes={} unique_layer_experts={} expert_uploads={} expert_h2d_bytes={} capacity_queries={} full_slots={full} rank_slots={shards} peer_full_slots={peer_full} peer_rank_slots={peer_shards}",
                   m.routes, m.unique, m.uploads, m.uploads * SLOT_BYTES, m.capacity_queries);
     }
 }
