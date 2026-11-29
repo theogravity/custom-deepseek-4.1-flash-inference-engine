@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round15-20261129}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round16-20261129}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.

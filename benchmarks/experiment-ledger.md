@@ -90,6 +90,18 @@ NVTX-attributed Nsight profile of steady 196k chunks (round 11): GPUs 17% busy d
 |---|---|---|---|
 | No pool reclaim in the prompt rank-shard capacity check (shortfalls evict a shard instead; decode keeps the reclaim) | `DS4_RANK_RECLAIM=0` (new default; 1 restores) | Parity hashes identical. Fresh-process pairs, on → off: 196k 27.17 / 27.11 → 24.87 / 23.74 s; 16k and 60k flat; steady chunk 1,045 → 957 ms (−8%), reclaim 214 → 0 ms, uploads 51 → 34 per chunk. Warm-server pair: 16k 4.40 → 4.74, 60k 13.2 / 10.5 → 12.0 / 9.7, 196k 29.3 → 27.8 s | **Kept**, default, round 12. Fresh-process 196k gate 3/3 clean |
 
+## TP2 collect: peer-side push raced with the owner's free (2026-11-29)
+
+Found by the new agent-turn benchmark (`/tmp/c46/tailq.sh`: fresh server, 11k warm-up, one six-client wave, then fresh prompts 1k–16k): TP2 prompts of 12.6k / 16.4k tokens right after a decode wave faulted in 4 of 5 runs on rounds 13, 14 and 15 alike (Xid 31 "MMU Fault: ENGINE CE5" on the second Blackwell, surfacing as `CUDA Engram unpack failed (719)`), while every fresh-process 196k gate and the warm-server protocol (two waves, then 15.8k / 60k / 196k) had passed. Reproducer `/tmp/c46/rep16.sh` (warm-up, one wave, 12.6k then 16.4k).
+
+| Experiment | Config | Result | Verdict |
+|---|---|---|---|
+| Bisect | round 13 / 14 / 15 images; `DS4_TP2_SHARD_FROM_FULL=0`; `DS4_TRANSIENT_POOL_MIB=4096` | All fault (4/5, 1/1, 1/1; 2/2; 2/3) | Not these |
+| Serialize | `DS4_DEBUG_SYNC=1`; `DS4_TP2_ASYNC_PEER=0` | 2/2 and 3/3 clean | A race in the event-ordered peer copies |
+| Collect as a pull on the owner's stream: the peer records `reduced`, the owner waits, copies `reduced → shared` with its own copy engine and records `pulled`, which the peer's next `expand_input` waits on before reusing its io region | round 16 (`ds_recipe_collect_async`) | Reproducer 5/5 clean; the destination (`shared`, an owner transient that the host may `cudaFree` once the pool is full after decode) is no longer written by the peer's engine, so a host free can no longer unmap it under a peer copy. Same data, same order: bit-exact by construction. Fresh-process 196k gate 10/10 clean, first-request median 37.7 (n=10, 36.0–44.6) s (round 14: 34.0); C4 / C6 607 / 572 tok/s, hashes identical to round 14 | **Kept**, default, round 16 |
+
+Lesson: a peer-pushed copy into another device's *transient* buffer is only safe while that buffer lives in a pool; the first time the pool is full (after a decode wave) the host frees it with `cudaFree`, which unmaps it from the peer without waiting for the peer's in-flight copy engine. Pull remote data onto the consumer's own stream, or push only into persistent buffers.
+
 ## Prompt tails on full-format expert slots (2026-11-29)
 
 Agents mostly prefill short tails after decode (a few hundred to a few thousand new tokens on a cached prefix). Every chunk of ≥128 rows took the TP2 rank-shard path, and after decode that path re-stages ~10k shards per chunk (first chunk after a C6 wave 2.5 s: 8.3k shards cut from VRAM full slots, 2.5k staged from the host at ~0.65 ms each), so a 1k-token tail cost 1.6–2.2 s. The full-format (decode) slots already hold ~79% of the experts after decode; the pre-TP2 wide prompt path (`recipe_group<intermediate>`, S8B on full slots, expert-parallel by parity) was still in the code but unreachable and, when reached, faulted: its direct peer reads/writes (`wide_prefill`) raced (CUDA 700/719, Xid 31, masked by `DS4_DEBUG_SYNC=1`). Staging the activation and the peer's compact outputs through the existing peer copies fixed it.

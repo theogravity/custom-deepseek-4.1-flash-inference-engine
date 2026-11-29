@@ -706,7 +706,9 @@ extern "C" int ds_recipe_finish_ranks(const float *routed, const float *peer, fl
 // `reduced`, so no copy is in flight across a free.
 struct PeerSync {
     int owner = -1, peer = -1;
-    cudaEvent_t sent{}, saved{}, reduced{};
+    // sent: owner pushed the packed input; reduced: the peer's reduction is
+    // complete; pulled: the owner has copied it out, so the peer may reuse io.
+    cudaEvent_t sent{}, saved{}, reduced{}, pulled{};
 };
 
 extern "C" int ds_recipe_peer_sync_create(int owner, int peer, PeerSync **out) {
@@ -718,6 +720,7 @@ extern "C" int ds_recipe_peer_sync_create(int owner, int peer, PeerSync **out) {
     auto rc = cudaSetDevice(owner);
     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&p->sent, cudaEventDisableTiming);
     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&p->saved, cudaEventDisableTiming);
+    if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&p->pulled, cudaEventDisableTiming);
     if (rc == cudaSuccess) rc = cudaSetDevice(peer);
     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&p->reduced, cudaEventDisableTiming);
     cudaSetDevice(old);
@@ -734,6 +737,7 @@ extern "C" void ds_recipe_peer_sync_destroy(PeerSync *p) {
         cudaDeviceSynchronize();
         if (p->sent) cudaEventDestroy(p->sent);
         if (p->saved) cudaEventDestroy(p->saved);
+        if (p->pulled) cudaEventDestroy(p->pulled);
     }
     if (cudaSetDevice(p->peer) == cudaSuccess) {
         cudaDeviceSynchronize();
@@ -754,27 +758,35 @@ extern "C" int ds_recipe_broadcast_async(PeerSync *p, const float *src, float *d
     CHECK(cudaEventRecord(p->sent, nullptr));
     CHECK(cudaSetDevice(p->peer));
     CHECK(cudaStreamWaitEvent(nullptr, p->sent, 0));
+    // The owner pulled the previous layer's reduction out of this io region
+    // on its own stream; do not overwrite it before that copy has landed.
+    CHECK(cudaStreamWaitEvent(nullptr, p->pulled, 0));
     expand_input<<<(count+255)/256,256>>>(receive, dst, count);
     auto launched = cudaGetLastError();
     CHECK(cudaSetDevice(p->owner));
     return int(launched);
 }
 
-// `reduced` is produced on the peer's null stream (sum_rank). Leaves the
-// current device at the owner.
+// `reduced` is produced on the peer's null stream (sum_rank). The owner pulls
+// it on its own stream after the peer's `reduced` event: the destination
+// (`shared`, a transient of the owner) is then only ever written by the
+// owner's copy engine, so a later host-side free of it cannot overtake a
+// peer-side copy (pushing from the peer raced with the owner freeing `shared`
+// after decode had filled the transient pool: Xid 31 on the peer's CE). The
+// `pulled` event keeps the peer from overwriting its io region (next layer's
+// expand_input) before the copy has landed. Leaves the current device at the
+// owner.
 extern "C" int ds_recipe_collect_async(PeerSync *p, float *routed, float *shared, const float *reduced,
                                        size_t count) {
     if (!p || !count || !routed || !shared || !reduced) return int(cudaErrorInvalidValue);
+    CHECK(cudaSetDevice(p->peer));
+    CHECK(cudaEventRecord(p->reduced, nullptr));
     CHECK(cudaSetDevice(p->owner));
     save_owner<<<(count+255)/256,256>>>(routed, shared, count);
     CHECK(cudaGetLastError());
-    CHECK(cudaEventRecord(p->saved, nullptr));
-    CHECK(cudaSetDevice(p->peer));
-    CHECK(cudaStreamWaitEvent(nullptr, p->saved, 0));
-    CHECK(cudaMemcpyPeerAsync(shared, p->owner, reduced, p->peer, count * sizeof(float), nullptr));
-    CHECK(cudaEventRecord(p->reduced, nullptr));
-    CHECK(cudaSetDevice(p->owner));
     CHECK(cudaStreamWaitEvent(nullptr, p->reduced, 0));
+    CHECK(cudaMemcpyPeerAsync(shared, p->owner, reduced, p->peer, count * sizeof(float), nullptr));
+    CHECK(cudaEventRecord(p->pulled, nullptr));
     finish_dma<<<(count+255)/256,256>>>(routed, shared, count);
     return int(cudaGetLastError());
 }
