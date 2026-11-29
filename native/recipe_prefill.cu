@@ -17,6 +17,7 @@
 // The engine owns allocation, routing, expert slots and the final reduction.
 namespace {
 constexpr int H = 5120, intermediate = 2304;
+extern "C" void ds_free(int device, void *ptr);
 template<int I> constexpr size_t trellis_bytes = size_t(H) * I * 3 / 8;
 // Physical projection order follows the checkpoint's contiguous w1, w2, w3.
 enum Projection { Gate = 0, Down = 1, Up = 2 };
@@ -168,7 +169,7 @@ template<int I> static int recipe_group(void **scratch, size_t *capacity, const 
     auto rowmeta_off = layout.take<int64_t>(8*r);
     auto jobmeta_off = layout.take<int>(2*nj), tr_off = layout.take<int64_t>(3*nj);
     if (*capacity < layout.bytes) {
-        CHECK(cudaFreeAsync(*scratch, nullptr));
+        { int dev = 0; CHECK(cudaGetDevice(&dev)); ds_free(dev, *scratch); }
         *scratch = nullptr; *capacity = 0;
         CHECK(cudaMalloc(scratch, layout.bytes));
         *capacity = layout.bytes;

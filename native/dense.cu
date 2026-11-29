@@ -101,19 +101,70 @@ extern "C" void ds_dense_destroy(Context *c) {
   cudaSetDevice(c->device);
   delete c;
 }
+// Deferred, stream-ordered frees. A plain cudaFree only waits for the legacy
+// null stream's issued work on this device; a peer device's copy engine that
+// was ordered before this stream's event waits can still be touching the
+// buffer (Xid 31 CE faults on long prompts after decode). cudaFreeAsync of
+// cudaMalloc memory returns it to the device's never-trimmed mempool instead
+// of the driver (cudaMalloc then runs out of memory). So: record an event on
+// the null stream at drop time and cudaFree the buffer once that event has
+// completed, which is checked on every later free and allocation.
+#include <mutex>
+#include <vector>
+namespace {
+struct DeferredFree { void *ptr; cudaEvent_t done; };
+std::mutex deferred_mutex;
+std::vector<DeferredFree> deferred[16];
+// Caller holds the lock and has set the device. force: wait for every event.
+void collect_deferred(int device, bool force) {
+  auto &q = deferred[device];
+  size_t kept = 0;
+  for (size_t i = 0; i < q.size(); ++i) {
+    auto status = force ? cudaEventSynchronize(q[i].done) : cudaEventQuery(q[i].done);
+    if (status == cudaSuccess) {
+      cudaFree(q[i].ptr);
+      cudaEventDestroy(q[i].done);
+    } else {
+      if (status != cudaErrorNotReady) cudaGetLastError();
+      q[kept++] = q[i];
+    }
+  }
+  q.resize(kept);
+}
+} // namespace
+
+extern "C" void ds_free_collect(int device, int force) {
+  if (device < 0 || device >= 16) return;
+  int current;
+  if (cudaGetDevice(&current) != cudaSuccess) return;
+  if (current != device) cudaSetDevice(device);
+  {
+    std::lock_guard<std::mutex> lock(deferred_mutex);
+    collect_deferred(device, force != 0);
+  }
+  if (current != device) cudaSetDevice(current);
+}
+
 extern "C" void ds_free(int device, void *ptr) {
+  if (!ptr) return;
   int current;
   if (cudaGetDevice(&current) != cudaSuccess)
     return;
   if (current != device)
     cudaSetDevice(device);
-  // Stream-ordered: the free executes after all earlier work on the device's
-  // null stream, including its waits on peer events, so a copy engine on the
-  // other device that was ordered before those waits can no longer be
-  // reading or writing this buffer when it is unmapped. A plain cudaFree only
-  // synchronizes with the legacy null stream's issued work, not with the
-  // peer's engine (Xid 31 CE faults on long prompts after decode).
-  if (cudaFreeAsync(ptr, nullptr) != cudaSuccess) {
+  cudaEvent_t done = nullptr;
+  bool deferred_ok = device >= 0 && device < 16 &&
+      cudaEventCreateWithFlags(&done, cudaEventDisableTiming) == cudaSuccess;
+  if (deferred_ok && cudaEventRecord(done, nullptr) != cudaSuccess) {
+    cudaGetLastError();
+    cudaEventDestroy(done);
+    deferred_ok = false;
+  }
+  if (deferred_ok) {
+    std::lock_guard<std::mutex> lock(deferred_mutex);
+    deferred[device].push_back({ptr, done});
+    collect_deferred(device, false);
+  } else {
     cudaGetLastError();
     cudaFree(ptr);
   }
@@ -209,7 +260,14 @@ __global__ void prepare(const float *x, __nv_bfloat16 *y, size_t n,
 }
 extern "C" int ds_alloc_f32(int device, float **out, size_t n) {
   CUDA(cudaSetDevice(device));
+  ds_free_collect(device, 0);
   auto rc = cudaMalloc(out, n * sizeof(float));
+  if (rc == cudaErrorMemoryAllocation) {
+    // Deferred frees may hold the bytes: wait for them and retry once.
+    cudaGetLastError();
+    ds_free_collect(device, 1);
+    rc = cudaMalloc(out, n * sizeof(float));
+  }
   if (rc != cudaSuccess) {
     // An out-of-memory restore can release its request and keep serving peers.
     if (rc == cudaErrorMemoryAllocation && cudaPeekAtLastError() == rc)

@@ -568,15 +568,11 @@ extern "C" int ds_moe_free_bytes(int device, size_t *free_bytes) {
     return int(cudaMemGetInfo(free_bytes, &total));
 }
 extern "C" int ds_moe_alloc(void **allocation) { return int(cudaMalloc(allocation, EXPERT)); }
+extern "C" void ds_free(int device, void *ptr);
 extern "C" void ds_moe_free(int device, void *allocation) {
     if (!allocation)
         return;
-    int old;
-    if (cudaGetDevice(&old) != cudaSuccess)
-        return;
-    if (cudaSetDevice(device) == cudaSuccess)
-        { if (cudaFreeAsync(allocation, nullptr) != cudaSuccess) { cudaGetLastError(); cudaFree(allocation); } }
-    cudaSetDevice(old);
+    ds_free(device, allocation);
 }
 
 // Expert slots can use the stream-ordered allocator (DS4_SLOT_ASYNC_ALLOC=1):
@@ -889,7 +885,7 @@ extern "C" int ds_moe_run_resident(void **scratch, size_t *scratch_bytes, const 
     if (*scratch_bytes < size) {
         if (*scratch) {
             ds_moe_graph_release(*scratch);
-            CHECK(cudaFreeAsync(*scratch, nullptr));
+            { int dev = 0; CHECK(cudaGetDevice(&dev)); ds_free(dev, *scratch); }
         }
         *scratch = nullptr;
         *scratch_bytes = 0;
@@ -1054,7 +1050,7 @@ extern "C" int ds_moe_run_dev(void **scratch, size_t *scratch_bytes, const Job *
     if (*scratch_bytes < size) {
         if (*scratch) {
             ds_moe_graph_release(*scratch);
-            CHECK(cudaFreeAsync(*scratch, nullptr));
+            { int dev = 0; CHECK(cudaGetDevice(&dev)); ds_free(dev, *scratch); }
         }
         *scratch = nullptr;
         *scratch_bytes = 0;
