@@ -2422,6 +2422,7 @@ impl Dispatch<'_> {
             }
             begin += count;
         }
+        let _cold_range = crate::runtime::phase::range(c"ep_cold");
         if !cold.is_empty() {
             if device.cold_stream.is_null() {
                 let mut stream = ptr::null_mut();
@@ -2477,6 +2478,8 @@ impl Dispatch<'_> {
                 return Ok(());
             }
         }
+        drop(_cold_range);
+        let _hot_range = crate::runtime::phase::range(c"ep_hot");
         let mut scratch = device.scratch as *mut c_void;
         let status = unsafe {
             ds_moe_run_dev(
@@ -2851,6 +2854,7 @@ fn forward<const E: usize, const K: usize>(
         begin += count;
     }
     let threaded = prompt_threads() && rt.target_prefill && batch >= 128 && peer.is_some();
+    let _ep_range = crate::runtime::phase::range(c"ep_groups");
     if threaded {
         // Wide prompt batches on full slots: each device stages its misses
         // and launches its groups on its own thread, so the two uploads
@@ -2925,6 +2929,7 @@ fn forward<const E: usize, const K: usize>(
         let staged_buffers = peer.as_ref().and_then(|p| p.staged);
         if reduce && !remote.is_empty() {
             if let Some(buffers) = staged_buffers {
+                let _r = crate::runtime::phase::range(c"ep_reduce_collect");
                 // Peer rows are in `remote` order; group them per token.
                 let mut offsets = vec![0i32; batch + 1];
                 for r in remote.iter() {
