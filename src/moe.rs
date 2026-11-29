@@ -50,6 +50,10 @@ unsafe extern "C" {
     fn cudaGetLastError() -> i32;
     fn cudaMalloc(slot: *mut *mut c_void, bytes: usize) -> i32;
     fn ds_moe_upload_parts(slot: *mut c_void, parts: *const *const c_void, coalesce: i32) -> i32;
+    fn ds_slot_table_alloc(device: i32, entries: i32, table: *mut *mut c_void) -> i32;
+    fn ds_slot_table_free(device: i32, table: *mut c_void);
+    fn ds_slot_table_set(table: *mut c_void, index: i32, value: u64) -> i32;
+    fn ds_slot_table_read(device: i32, table: *const c_void, entries: i32, host: *mut u64) -> i32;
     fn ds_moe_route_topk(
         logits: *const f32,
         bias: *const f32,
@@ -225,6 +229,14 @@ impl MoeCache {
         for cache in self.devices.values_mut() {
             cache.prompt_remaining = tokens;
         }
+    }
+
+    /// Verify every device's slot-table mirror (diagnostic).
+    pub(crate) fn verify_slot_tables(&self) -> Result<()> {
+        for cache in self.devices.values() {
+            cache.verify_slot_table()?;
+        }
+        Ok(())
     }
 
     fn device(&mut self, device: i32) -> Result<&mut DeviceCache> {
@@ -478,6 +490,8 @@ struct DeviceCache {
     protect_full_layer: Option<usize>,
     #[cfg(feature = "recipe-prefill")]
     shard_builder: *mut c_void,
+    // Device mirror of the full-slot pointers (`DS4_GPU_SLOT_TABLE=1`).
+    slot_table: *mut c_void,
     fused: bool,
     packed_decode: bool,
     parallel: bool,
@@ -531,6 +545,7 @@ impl DeviceCache {
             protect_full_layer: None,
             #[cfg(feature = "recipe-prefill")]
             shard_builder: ptr::null_mut(),
+            slot_table: ptr::null_mut(),
             device,
             limit_bytes,
             #[cfg(feature = "recipe-prefill")]
@@ -634,10 +649,9 @@ impl DeviceCache {
         if key.2 != SlotFormat::Full {
             self.rank_bytes = self.rank_bytes.saturating_sub(bytes);
         }
-        Ok((
-            self.slots.remove(&key).context("missing LRU slot")?.0,
-            bytes,
-        ))
+        let slot = self.slots.remove(&key).context("missing LRU slot")?.0;
+        self.mirror_slot(key, 0)?;
+        Ok((slot, bytes))
     }
 
     fn available_slots(
@@ -717,6 +731,50 @@ impl DeviceCache {
                 .all(|group| self.slots.contains_key(&layer.full(group[0].expert)))
     }
 
+    /// Mirror a full-slot insert or removal into the device slot table.
+    fn mirror_slot(&mut self, key: Key, slot: usize) -> Result<()> {
+        if key.2 != SlotFormat::Full || !gpu_slot_table() {
+            return Ok(());
+        }
+        if self.slot_table.is_null() {
+            let mut table = ptr::null_mut();
+            cuda(unsafe { ds_slot_table_alloc(self.device, EXPERT_KEYS as i32, &mut table) })?;
+            self.slot_table = table;
+        }
+        cuda(unsafe {
+            ds_slot_table_set(self.slot_table, frequency_index(key) as i32, slot as u64)
+        })
+    }
+
+    /// `DS4_SLOT_TABLE_VERIFY=1`: compare the device table with the host map.
+    pub(crate) fn verify_slot_table(&self) -> Result<()> {
+        if self.slot_table.is_null() {
+            return Ok(());
+        }
+        let mut host = vec![0u64; EXPERT_KEYS];
+        cuda(unsafe {
+            ds_slot_table_read(
+                self.device,
+                self.slot_table,
+                EXPERT_KEYS as i32,
+                host.as_mut_ptr(),
+            )
+        })?;
+        let mut expected = vec![0u64; EXPERT_KEYS];
+        for (key, (slot, _)) in &self.slots {
+            if key.2 == SlotFormat::Full {
+                expected[frequency_index(*key)] = *slot as u64;
+            }
+        }
+        let mismatched = host.iter().zip(&expected).filter(|(a, b)| a != b).count();
+        let resident = expected.iter().filter(|v| **v != 0).count();
+        eprintln!(
+            "slot table verify: device {} {resident} full slots, {mismatched} mismatched entries",
+            self.device
+        );
+        Ok(())
+    }
+
     fn touch(&mut self, key: Key, stamp: u64) -> Option<usize> {
         let (slot, age) = *self.slots.get(&key)?;
         self.record_access(key, Some(age), stamp);
@@ -768,6 +826,7 @@ impl DeviceCache {
         let slot = self.upload_slot(weights, key, capacity, group_start)?;
         self.record_access(key, None, stamp);
         self.slots.insert(key, (slot, stamp));
+        self.mirror_slot(key, slot)?;
         Ok(slot)
     }
 
@@ -862,6 +921,7 @@ impl Drop for DeviceCache {
             tp2::ds_recipe_free_uploads(self.device, self.upload_workspace);
             tp2::ds_shard_builder_destroy(self.shard_builder);
         }
+        unsafe { ds_slot_table_free(self.device, self.slot_table) };
 
         #[cfg(feature = "recipe-prefill")]
         self.rank_workspace.free(self.device);
@@ -1039,6 +1099,17 @@ fn route_rows<const E: usize, const K: usize>(
 fn gpu_router() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_GPU_ROUTER").as_deref() == Ok("1"))
+}
+
+/// `DS4_GPU_SLOT_TABLE=1`: keep a device-resident mirror of the full-slot pointers.
+fn gpu_slot_table() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_GPU_SLOT_TABLE").as_deref() == Ok("1"))
+}
+
+pub(crate) fn slot_table_verify() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_SLOT_TABLE_VERIFY").as_deref() == Ok("1"))
 }
 
 /// `DS4_ROUTER_VERIFY=1`: also run the CPU router and log how the GPU routes differ.

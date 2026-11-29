@@ -649,6 +649,47 @@ extern "C" int ds_moe_upload(char *slot, const void *const *parts) {
     return ds_moe_upload_parts(slot, parts, 1);
 }
 
+// Device-resident mirror of the full-slot table (expert key -> slot pointer),
+// kept in step with DeviceCache on the null stream so GPU-side dispatch can
+// resolve experts without the host. Updates are tiny kernels, not copies, so
+// they need no pinned memory and no host synchronization.
+__global__ void slot_table_set(unsigned long long *table, int index, unsigned long long value) {
+    table[index] = value;
+}
+
+extern "C" int ds_slot_table_alloc(int device, int entries, void **table) {
+    int old;
+    CHECK(cudaGetDevice(&old));
+    CHECK(cudaSetDevice(device));
+    auto rc = cudaMalloc(table, size_t(entries) * sizeof(unsigned long long));
+    if (rc == cudaSuccess) rc = cudaMemset(*table, 0, size_t(entries) * sizeof(unsigned long long));
+    cudaSetDevice(old);
+    return int(rc);
+}
+
+extern "C" void ds_slot_table_free(int device, void *table) {
+    if (!table) return;
+    int old;
+    if (cudaGetDevice(&old) != cudaSuccess) return;
+    if (cudaSetDevice(device) == cudaSuccess) cudaFree(table);
+    cudaSetDevice(old);
+}
+
+// Current device must be `device` (the cache's own thread sets it).
+extern "C" int ds_slot_table_set(void *table, int index, unsigned long long value) {
+    slot_table_set<<<1, 1>>>(static_cast<unsigned long long *>(table), index, value);
+    return int(cudaGetLastError());
+}
+
+extern "C" int ds_slot_table_read(int device, const void *table, int entries, unsigned long long *host) {
+    int old;
+    CHECK(cudaGetDevice(&old));
+    CHECK(cudaSetDevice(device));
+    auto rc = cudaMemcpy(host, table, size_t(entries) * sizeof(unsigned long long), cudaMemcpyDeviceToHost);
+    cudaSetDevice(old);
+    return int(rc);
+}
+
 // GPU router for prompt chunks: per token, the checkpoint's top-k over
 // score = sqrt(max(l,0) + log1p(exp(-|l|))) + bias with the CPU path's order
 // (strictly greater replaces; equal scores keep the lower expert first) and

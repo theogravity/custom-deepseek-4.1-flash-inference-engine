@@ -1099,6 +1099,11 @@ impl Model {
         let forward_started = std::time::Instant::now();
         let targets = self.forward_batch(&mut items);
         self.rt.verification = false;
+        if crate::moe::slot_table_verify() {
+            if let Err(e) = self.rt.moe_cache.verify_slot_tables() {
+                eprintln!("slot table verify failed: {e:#}");
+            }
+        }
         step_timing::add(step_timing::FORWARD, forward_started);
         let finish_started = std::time::Instant::now();
         let observed = matches!(&targets, Ok(targets) if targets.len() == work.len());
