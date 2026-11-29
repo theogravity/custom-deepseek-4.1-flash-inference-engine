@@ -90,6 +90,14 @@ NVTX-attributed Nsight profile of steady 196k chunks (round 11): GPUs 17% busy d
 |---|---|---|---|
 | No pool reclaim in the prompt rank-shard capacity check (shortfalls evict a shard instead; decode keeps the reclaim) | `DS4_RANK_RECLAIM=0` (new default; 1 restores) | Parity hashes identical. Fresh-process pairs, on → off: 196k 27.17 / 27.11 → 24.87 / 23.74 s; 16k and 60k flat; steady chunk 1,045 → 957 ms (−8%), reclaim 214 → 0 ms, uploads 51 → 34 per chunk. Warm-server pair: 16k 4.40 → 4.74, 60k 13.2 / 10.5 → 12.0 / 9.7, 196k 29.3 → 27.8 s | **Kept**, default, round 12. Fresh-process 196k gate 3/3 clean |
 
+## Static expert placement, phase 1 (2026-11-29) — [design](../docs/static-expert-placement.md)
+
+vLLM's cold set (5,296 experts, 65.7 GiB) is copied into pinned, portable host memory at startup (30–36 s with a warm page cache); wide prompt groups then read those experts from pinned memory over PCIe instead of uploading them into slots (`DS4_COLD_PLAN`, `DS4_COLD_PROMPT=1`, S8B kernels `DS4_RECIPE_PREFILL=1`).
+
+| Experiment | Config | Result | Verdict |
+|---|---|---|---|
+| Cold experts read over PCIe on the main stream (serialized behind the hot group) | `c46-cold1`, tails after a six-client wave; 32k–196k with the full-slot path for every length | Correct (needles found, no faults) but far slower: tails 1k / 2k / 4k / 8k / 12.7k / 16k = 1.96 / 2.54 / 4.10 / 6.68 / 8.18 / 9.02 s vs the same image with the pinned plan but uploads 1.58 / 1.84 / 3.03 / 4.69 / 5.31 / 5.64 (both worse than round 18c's ~0.6 / 0.8 / 1.3 / 2.5 / 3.4 / 4.2: pinning 70 GB shrinks the page cache the LFU churn still depends on); 32k / 64k / 128k / 196k 24.6 / 32.0 / 56.6 / 84.3 s. The S8B GEMM over PCIe-resident weights is latency-bound and must overlap with the hot group, as vLLM's SM-budgeted side stream does | Rejected as is; side stream next |
+
 ## Adopting what vLLM's prefill does (2026-11-29)
 
 The same-script comparison (report `vllm-comparison-20261129.md`) put the native engine 21% behind vLLM on a fresh 196k prompt (23.4 vs 18.6 s) and 42% behind after decode (32 s). vLLM keeps every expert in one resident TP2 layout (plus a planned host set), routes on the GPU without per-layer host syncs, and prefers 16k-token chunks.
