@@ -98,7 +98,9 @@ Phase timing of the full-slot tails after two six-client waves (`DS4_PREFILL_TIM
 |---|---|---|---|
 | Peer and primary placements on separate scoped threads (as the TP2 rank threads do), one `Dispatch` shared by pointer | `DS4_PROMPT_THREADS=1` | Tails after a six-client wave, off → on (2 alternating pairs): 1k 0.79 / 0.72 → 0.56 / 0.61 s; 2k 0.90 / 0.85 → 0.74 / 0.79; 4k 1.65 / 1.58 → 1.44 / 1.46; 8k 2.89 / 3.16 → 2.88 / 2.86; 12.7k 4.18 / 4.19 → 3.54 / 3.52; 16k 4.35 / 4.37 → 3.86 / 3.82; the six-client wave after the tails 441 / 460 → 467 / 474 tok/s; no faults | **Kept**, default, round 17 |
 
-Next on this path: the uploads themselves (pageable `cudaMemcpy` at ~12 GB/s per GPU; a pinned ring with `cudaMemcpyAsync` could roughly double it), and the S8B kernels at ~33 rows per expert (far from their 128-row tiles).
+| Pinned double buffer for the full-slot uploads (eight rayon tasks fill, one `cudaMemcpyAsync`), per device | `DS4_STAGE_FULL=1` | Tails after a six-client wave, off → on (2 pairs): 1k 0.58 / 0.70 → 0.63 / 0.66 s; 2k 0.82 / 0.82 → 0.83 / 0.79; 4k 1.51 / 1.46 → 1.58 / 1.54; 8k 2.80 / 2.82 → 2.81 / 2.75; 12.7k 3.46 / 3.73 → 3.67 / 3.59; 16k 3.85 / 4.12 → 3.97 / 4.09 — flat. The 400–1,000 uploads per tail are not what bounds it | Rejected; flag kept off |
+
+Next on this path: the S8B kernels at ~33 rows per expert (far from their 128-row tiles) and the per-layer activation / compact-output copies; profile a tail with Nsight first.
 
 ## TP2 collect: peer-side push raced with the owner's free (2026-11-29)
 

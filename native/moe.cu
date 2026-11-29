@@ -653,6 +653,77 @@ extern "C" int ds_moe_upload_parts(char *slot, const void *const *parts, int coa
     return 0;
 }
 
+// Pinned double buffer for full-slot uploads during prompts: the host fills one
+// slab from several threads while the DMA of the previous slab is in flight.
+// Slab bytes are identical to ds_moe_upload_parts' layout.
+struct FullUploads {
+    char *slab[2]{};
+    cudaEvent_t ready[2]{};
+    unsigned next = 0;
+    ~FullUploads() {
+        for (int i = 0; i < 2; ++i) {
+            if (ready[i]) { cudaEventSynchronize(ready[i]); cudaEventDestroy(ready[i]); }
+            if (slab[i]) cudaFreeHost(slab[i]);
+        }
+    }
+};
+
+extern "C" void ds_moe_free_full_uploads(int device, FullUploads *uploads) {
+    if (uploads) { cudaSetDevice(device); delete uploads; }
+}
+
+extern "C" int ds_moe_stage_full_begin(FullUploads **state, char **slab) {
+    if (!state || !slab) return int(cudaErrorInvalidValue);
+    if (!*state) {
+        auto *created = new (std::nothrow) FullUploads{};
+        if (!created) return int(cudaErrorMemoryAllocation);
+        for (int i = 0; i < 2; ++i) {
+            auto status = cudaMallocHost(&created->slab[i], EXPERT);
+            if (status == cudaSuccess) status = cudaEventCreateWithFlags(&created->ready[i], cudaEventDisableTiming);
+            if (status != cudaSuccess) { delete created; return int(status); }
+        }
+        *state = created;
+    }
+    auto &work = **state;
+    const int i = work.next % 2;
+    CHECK(cudaEventSynchronize(work.ready[i]));
+    *slab = work.slab[i];
+    return 0;
+}
+
+// Units: each trellis in 16 chunks, then the six scale vectors; piece p copies
+// the units congruent to p modulo pieces.
+extern "C" void ds_moe_stage_full_fill(char *slab, const void *const *parts, int piece, int pieces) {
+    constexpr int indices[] = {0, 2, 1, 3, 4, 7, 8, 5, 6};
+    constexpr size_t sizes[] = {TRELLIS, TRELLIS, TRELLIS, H*2, I*2, I*2, H*2, H*2, I*2};
+    constexpr int chunks = 16;
+    constexpr size_t chunk = (TRELLIS + chunks - 1) / chunks;
+    size_t offsets[9];
+    offsets[0] = 0;
+    for (int p = 1; p < 9; ++p) offsets[p] = offsets[p - 1] + sizes[p - 1];
+    const int units = 3 * chunks + 6;
+    for (int u = piece; u < units; u += pieces) {
+        if (u < 3 * chunks) {
+            int p = u / chunks, c = u % chunks;
+            size_t b = size_t(c) * chunk, n = std::min(chunk, TRELLIS - std::min(b, TRELLIS));
+            if (n) std::memcpy(slab + offsets[p] + b, static_cast<const char *>(parts[indices[p]]) + b, n);
+        } else {
+            int p = 3 + (u - 3 * chunks);
+            std::memcpy(slab + offsets[p], parts[indices[p]], sizes[p]);
+        }
+    }
+}
+
+extern "C" int ds_moe_stage_full_commit(FullUploads *state, void *slot) {
+    if (!state || !slot) return int(cudaErrorInvalidValue);
+    auto &work = *state;
+    const int i = work.next++ % 2;
+    CHECK(cudaMemcpyAsync(slot, work.slab[i], EXPERT, cudaMemcpyHostToDevice));
+    auto recorded = cudaEventRecord(work.ready[i], nullptr);
+    if (recorded != cudaSuccess) cudaStreamSynchronize(nullptr);
+    return int(recorded);
+}
+
 extern "C" int ds_moe_upload(char *slot, const void *const *parts) {
     return ds_moe_upload_parts(slot, parts, 1);
 }

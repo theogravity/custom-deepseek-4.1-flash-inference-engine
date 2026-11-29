@@ -50,6 +50,10 @@ unsafe extern "C" {
     fn cudaGetLastError() -> i32;
     fn cudaMalloc(slot: *mut *mut c_void, bytes: usize) -> i32;
     fn ds_moe_upload_parts(slot: *mut c_void, parts: *const *const c_void, coalesce: i32) -> i32;
+    fn ds_moe_free_full_uploads(device: i32, uploads: *mut c_void);
+    fn ds_moe_stage_full_begin(state: *mut *mut c_void, slab: *mut *mut u8) -> i32;
+    fn ds_moe_stage_full_fill(slab: *mut u8, parts: *const *const c_void, piece: i32, pieces: i32);
+    fn ds_moe_stage_full_commit(state: *mut c_void, slot: *mut c_void) -> i32;
     fn ds_slot_table_alloc(device: i32, entries: i32, table: *mut *mut c_void) -> i32;
     fn ds_slot_table_free(device: i32, table: *mut c_void);
     fn ds_slot_table_set(table: *mut c_void, index: i32, value: u64) -> i32;
@@ -533,6 +537,10 @@ struct DeviceCache {
     stage_rank_weights: bool,
     #[cfg(feature = "recipe-prefill")]
     upload_workspace: *mut c_void,
+    // Pinned double buffer for full-slot uploads during prompts and whether
+    // the current group may use it (`DS4_STAGE_FULL`, wide prompt batches).
+    full_uploads: *mut c_void,
+    stage_full: bool,
     #[cfg(feature = "recipe-prefill")]
     rank_workspace: tp2::Workspace,
     // Prompt rank shards cut from full slots: the layer's source pointers and
@@ -591,6 +599,8 @@ impl DeviceCache {
             stage_rank_weights: switch("DS4_TP2_STAGE_WEIGHTS", false)?,
             #[cfg(feature = "recipe-prefill")]
             upload_workspace: ptr::null_mut(),
+            full_uploads: ptr::null_mut(),
+            stage_full: false,
             #[cfg(feature = "recipe-prefill")]
             tp2_peer_dma: switch("DS4_TP2_PEER_DMA", false)?,
             #[cfg(feature = "recipe-prefill")]
@@ -974,6 +984,27 @@ impl DeviceCache {
                     tp2::ds_recipe_upload_rank(slot, slot_bytes, parts.as_ptr(), rank.into())
                 }
             },
+            SlotFormat::Full if self.stage_full && stage_full() => unsafe {
+                let mut slab = ptr::null_mut();
+                let t = crate::runtime::phase::start();
+                let status = ds_moe_stage_full_begin(&mut self.full_uploads, &mut slab);
+                crate::runtime::phase::add(crate::runtime::phase::STAGE_WAIT, t);
+                if status != 0 {
+                    status
+                } else {
+                    let t = crate::runtime::phase::start();
+                    let (slab_addr, parts_addr) = (slab as usize, parts.map(|p| p as usize));
+                    (0..8i32).into_par_iter().for_each(|piece| {
+                        let parts = parts_addr.map(|p| p as *const c_void);
+                        ds_moe_stage_full_fill(slab_addr as *mut u8, parts.as_ptr(), piece, 8);
+                    });
+                    crate::runtime::phase::add(crate::runtime::phase::STAGE_FILL, t);
+                    let t = crate::runtime::phase::start();
+                    let status = ds_moe_stage_full_commit(self.full_uploads, slot);
+                    crate::runtime::phase::add(crate::runtime::phase::STAGE_COMMIT, t);
+                    status
+                }
+            },
             SlotFormat::Full => unsafe {
                 ds_moe_upload_parts(slot, parts.as_ptr(), self.packed_upload.into())
             },
@@ -1006,6 +1037,7 @@ impl Drop for DeviceCache {
             tp2::ds_shard_builder_destroy(self.shard_builder);
         }
         unsafe { ds_slot_table_free(self.device, self.slot_table) };
+        unsafe { ds_moe_free_full_uploads(self.device, self.full_uploads) };
         if !self.desc.is_null() {
             unsafe { ds_free(self.device, self.desc) };
         }
@@ -1186,6 +1218,15 @@ fn route_rows<const E: usize, const K: usize>(
 fn gpu_router() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_GPU_ROUTER").as_deref() == Ok("1"))
+}
+
+/// `DS4_STAGE_FULL=1`: full-slot uploads of wide prompt batches go through a
+/// pinned double buffer filled by eight rayon tasks and one async DMA instead
+/// of a synchronous pageable `cudaMemcpy` per expert. Measured flat (the
+/// uploads are not the tail's limiter), so off by default.
+fn stage_full() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_STAGE_FULL").as_deref() == Ok("1"))
 }
 
 /// `DS4_PROMPT_THREADS` (default 1): run the two devices' full-slot prompt
@@ -1972,6 +2013,8 @@ impl Dispatch<'_> {
         let mut rows = Vec::with_capacity(routes.len());
         let recipe = self.recipe_eligible && device.recipe_prefill;
         let job_size = if recipe { 128 } else { 16 };
+        // Wide prompt groups upload their misses through the pinned stager.
+        device.stage_full = recipe;
         let group_start = device.clock;
         let mut begin = 0;
         while begin < routes.len() {
@@ -2026,6 +2069,7 @@ impl Dispatch<'_> {
             )
         };
         device.scratch = scratch as usize;
+        device.stage_full = false;
         cuda(status)
     }
 }
