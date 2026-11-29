@@ -3,6 +3,7 @@
 #include <cuda_fp16.h>
 #include <cuda_bf16.h>
 #include <algorithm>
+#include <vector>
 #include <atomic>
 #include <mutex>
 #include <cstdint>
@@ -269,6 +270,127 @@ extern "C" int ds_recipe_upload_rank(void *storage, size_t capacity, const void 
         CHECK(cudaMemcpy(dst, input, in_width * sizeof(half), cudaMemcpyHostToDevice));
         CHECK(cudaMemcpy(dst + in_width, output, out_width * sizeof(half), cudaMemcpyHostToDevice));
     }
+    return 0;
+}
+
+// Cut one rank shard out of a resident full-format expert slot on the GPU.
+// The full slot stores the three trellises as w1, w2, w3 followed by the six
+// scale vectors in w1 (suh, svh), w2 (suh, svh), w3 (suh, svh) order
+// (ds_moe_upload_parts). Same device: device copies on the null stream, so
+// they order after the slot allocation and before any later free. Peer: the
+// copies run on the source device's builder stream into a temporary shard,
+// one peer push lands it in the destination slot, and the destination null
+// stream waits for the recorded event. The builder stream is a blocking
+// stream, so a later cudaFreeAsync of the source slot on its null stream
+// cannot overtake the copies. Callers keep the source slot resident until
+// this layer's work is done (the cache protects the layer's full slots).
+struct ShardBuilder {
+    int device = -1;
+    cudaStream_t stream{};
+    cudaEvent_t ready{}, done{};
+    char *temp = nullptr;
+};
+
+extern "C" int ds_shard_builder_create(int device, ShardBuilder **out) {
+    int old;
+    CHECK(cudaGetDevice(&old));
+    CHECK(cudaSetDevice(device));
+    auto *b = new (std::nothrow) ShardBuilder;
+    if (!b) return int(cudaErrorMemoryAllocation);
+    b->device = device;
+    auto rc = cudaStreamCreate(&b->stream);
+    if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&b->ready, cudaEventDisableTiming);
+    if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&b->done, cudaEventDisableTiming);
+    if (rc == cudaSuccess) rc = cudaMalloc(&b->temp, ds_recipe_rank_slot_bytes());
+    cudaSetDevice(old);
+    if (rc != cudaSuccess) { delete b; return int(rc); }
+    *out = b;
+    return 0;
+}
+
+extern "C" void ds_shard_builder_destroy(ShardBuilder *b) {
+    if (!b) return;
+    int old;
+    if (cudaGetDevice(&old) != cudaSuccess) return;
+    if (cudaSetDevice(b->device) == cudaSuccess) {
+        if (b->stream) cudaStreamSynchronize(b->stream);
+        if (b->temp) cudaFree(b->temp);
+        if (b->ready) cudaEventDestroy(b->ready);
+        if (b->done) cudaEventDestroy(b->done);
+        if (b->stream) cudaStreamDestroy(b->stream);
+    }
+    cudaSetDevice(old);
+    delete b;
+}
+
+static cudaError_t cut_shard(char *dst, const char *full, int rank, cudaStream_t stream) {
+    constexpr int shard = intermediate / 2;
+    constexpr size_t packed = trellis_bytes<shard>;
+    constexpr size_t full_trellis = trellis_bytes<intermediate>;
+    constexpr size_t pitch = (intermediate / 16) * 48 * sizeof(uint16_t);
+    // Full slot: w1 @0, w2 @T, w3 @2T. Rank slot: Gate(w1) @0, Down(w2) @P, Up(w3) @2P.
+    const char *w1 = full, *w2 = full + full_trellis, *w3 = full + 2 * full_trellis;
+    auto e = cudaMemcpy2DAsync(dst + Gate * packed, pitch / 2, w1 + rank * (pitch / 2), pitch,
+                               pitch / 2, H / 16, cudaMemcpyDeviceToDevice, stream);
+    if (e != cudaSuccess) return e;
+    e = cudaMemcpy2DAsync(dst + Up * packed, pitch / 2, w3 + rank * (pitch / 2), pitch,
+                          pitch / 2, H / 16, cudaMemcpyDeviceToDevice, stream);
+    if (e != cudaSuccess) return e;
+    e = cudaMemcpyAsync(dst + Down * packed, w2 + rank * packed, packed, cudaMemcpyDeviceToDevice, stream);
+    if (e != cudaSuccess) return e;
+    // Full-slot scale order: w1 suh (H), w1 svh (I), w2 suh (I), w2 svh (H), w3 suh (H), w3 svh (I).
+    const auto *fs = reinterpret_cast<const half *>(full + 3 * full_trellis);
+    const half *w1_suh = fs, *w1_svh = fs + H, *w2_suh = w1_svh + intermediate,
+               *w2_svh = w2_suh + intermediate, *w3_suh = w2_svh + H, *w3_svh = w3_suh + H;
+    auto *scales = reinterpret_cast<half *>(dst + 3 * packed);
+    struct { Projection proj; const half *in; const half *out; int in_width, out_width; } rows[] = {
+        {Gate, w1_suh, w1_svh + rank * shard, H, shard},
+        {Down, w2_suh + rank * shard, w2_svh, shard, H},
+        {Up, w3_suh, w3_svh + rank * shard, H, shard},
+    };
+    for (auto &r : rows) {
+        auto *d = scales + r.proj * (H + shard);
+        e = cudaMemcpyAsync(d, r.in, r.in_width * sizeof(half), cudaMemcpyDeviceToDevice, stream);
+        if (e != cudaSuccess) return e;
+        e = cudaMemcpyAsync(d + r.in_width, r.out, r.out_width * sizeof(half), cudaMemcpyDeviceToDevice, stream);
+        if (e != cudaSuccess) return e;
+    }
+    return cudaSuccess;
+}
+
+// The current device must be dst_device and the destination slot must be
+// allocated on its null stream before this call.
+extern "C" int ds_shard_from_full(ShardBuilder *src, ShardBuilder *dst_builder, const char *full, int rank,
+                                  char *dst) {
+    if (!full || !dst || !dst_builder || rank < 0 || rank > 1) return int(cudaErrorInvalidValue);
+    const int dst_device = dst_builder->device;
+    if (!src || src->device == dst_device) return int(cut_shard(dst, full, rank, nullptr));
+    // The destination slot (and any previous consumer of a reused slot) is
+    // ordered on dst's null stream; the builder stream waits for that point.
+    // An event records only on its own device's stream, so the destination's
+    // builder owns `ready` and the source's owns `done`.
+    CHECK(cudaEventRecord(dst_builder->ready, nullptr));
+    CHECK(cudaSetDevice(src->device));
+    auto e = cudaStreamWaitEvent(src->stream, dst_builder->ready, 0);
+    if (e == cudaSuccess) e = cut_shard(src->temp, full, rank, src->stream);
+    if (e == cudaSuccess)
+        e = cudaMemcpyPeerAsync(dst, dst_device, src->temp, src->device, ds_recipe_rank_slot_bytes(), src->stream);
+    if (e == cudaSuccess) e = cudaEventRecord(src->done, src->stream);
+    auto back = cudaSetDevice(dst_device);
+    if (e != cudaSuccess) return int(e);
+    if (back != cudaSuccess) return int(back);
+    return int(cudaStreamWaitEvent(nullptr, src->done, 0));
+}
+
+// Diagnostics: bytes that differ between two device buffers on the current device.
+extern "C" int ds_compare_device(const void *a, const void *b, size_t bytes, size_t *mismatch) {
+    std::vector<unsigned char> ha(bytes), hb(bytes);
+    CHECK(cudaDeviceSynchronize());
+    CHECK(cudaMemcpy(ha.data(), a, bytes, cudaMemcpyDeviceToHost));
+    CHECK(cudaMemcpy(hb.data(), b, bytes, cudaMemcpyDeviceToHost));
+    size_t n = 0;
+    for (size_t i = 0; i < bytes; ++i) n += ha[i] != hb[i];
+    *mismatch = n;
     return 0;
 }
 

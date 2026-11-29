@@ -51,6 +51,14 @@ Cause: the page cache cannot hold the 322 GB pack in 246 GB of RAM. Measured wit
 
 Next idea: prompt shards are streamed from the page cache even for experts resident in GPU slots, so the host keeps a second copy of the ~176 GiB in VRAM. Deriving prompt shards from GPU-resident full slots (shard-from-full, −2% when the page cache was warm) would let those pages go and the rest of the pack would fit.
 
+## Prompt shards from GPU-resident experts (2026-11-29)
+
+Residency census (`DS4_RESIDENCY_CENSUS=1`, `fincore`): routed experts total 190.5 GiB; right after a C6 decode run the GPUs hold 12,168 of 15,360 experts as full slots (151 GiB, 108 GiB of it also in the page cache) while the 3,192 host-only experts (39.6 GiB) are 2.0 GiB cached and Engram 23–27 of 104 GiB. Prompt rank shards were staged from the host for every expert, including the 79% already in VRAM; both formats cannot coexist (full ≈ 95 GiB per GPU, rank ≈ 95 GiB per GPU), so each 8k chunk re-streams ~100 GB of shards per GPU. Measured peer bandwidth between the two cards: 54 GB/s one way, 105 GB/s both ways; a 6.9 MB peer push 129 µs; a 2.2 MB strided device cut 2.7 µs.
+
+| Experiment | Config | Result | Verdict |
+|---|---|---|---|
+| Cut rank shards from resident full slots: own GPU by device copies on the null stream; peer GPU via a builder stream (temp shard, one peer push, events both ways) with the layer's full slots protected from eviction while its rank threads run | `DS4_TP2_SHARD_FROM_FULL=1` | Parity hashes identical; 0 byte mismatches over ~14k GPU-built shards (`DS4_SHARD_VERIFY`); repro 6/6. Warm-server means of 3 pairs, off → on: 11k 13.3 → 12.9; **16k after decode 18.1 → 10.9 s (3/3)**; 60k 17.8 → 19.2, 11.6 → 11.1; 196k 30.2 → 30.5; sequence 77.7 → 71.7 s (−8%). First chunk after decode: ~9,100 of ~11,100 shards from VRAM, tp2_ranks 7.1–9.2 → 1.4–1.9 s, chunk 12.5–14.5 → 5.0–7.5 s; Engram (5 s, NVMe rows) now dominates it | **Kept**, default, live as `tp2-round9-20261129` |
+
 ## Cold expert reads after decode (2026-11-29)
 
 Warm-server protocol (C6 waves, then cold 16k / 60k / 60k / 196k in the same process), round-7 image plus sampled top-k. The first 8k chunk after decode spent 21.5 s, mostly `stage_fill` (35.5 s summed): the copy threads page-faulted cold experts through the mapping in 128 KiB readahead windows, and the disk delivered ~2 GB/s. The model drive was also on a Gen4 link; it now runs Gen5 x4 (single-thread direct sequential read 10 GB/s). All arms below follow one discarded arm that re-warmed the page cache after a reboot.

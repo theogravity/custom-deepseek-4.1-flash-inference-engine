@@ -455,6 +455,14 @@ struct DeviceCache {
     upload_workspace: *mut c_void,
     #[cfg(feature = "recipe-prefill")]
     rank_workspace: tp2::Workspace,
+    // Prompt rank shards cut from full slots: the layer's source pointers and
+    // the eviction guard that keeps them valid while the rank threads run.
+    #[cfg(feature = "recipe-prefill")]
+    shard_sources: Option<tp2::ShardSources>,
+    #[cfg(feature = "recipe-prefill")]
+    protect_full_layer: Option<usize>,
+    #[cfg(feature = "recipe-prefill")]
+    shard_builder: *mut c_void,
     fused: bool,
     packed_decode: bool,
     parallel: bool,
@@ -502,6 +510,12 @@ impl DeviceCache {
             tp2_peer_dma: switch("DS4_TP2_PEER_DMA", false)?,
             #[cfg(feature = "recipe-prefill")]
             rank_workspace: tp2::Workspace::default(),
+            #[cfg(feature = "recipe-prefill")]
+            shard_sources: None,
+            #[cfg(feature = "recipe-prefill")]
+            protect_full_layer: None,
+            #[cfg(feature = "recipe-prefill")]
+            shard_builder: ptr::null_mut(),
             device,
             limit_bytes,
             #[cfg(feature = "recipe-prefill")]
@@ -557,7 +571,17 @@ impl DeviceCache {
     fn evict_slot(&mut self, group_start: u64) -> Result<(usize, usize)> {
         // Most entries predate this CUDA group. Skip its pinned slots even
         // when their frequency is lower than every evictable slot.
-        let evictable = |&&(_, age, _): &&(u64, u64, Key)| age <= group_start;
+        #[cfg(feature = "recipe-prefill")]
+        let protected = self.protect_full_layer;
+        #[cfg(not(feature = "recipe-prefill"))]
+        let protected: Option<usize> = None;
+        // The layer's full slots may be shard sources for the other GPU's
+        // rank thread until this layer's rank work is done.
+        let evictable = |&&(_, age, key): &&(u64, u64, Key)| {
+            age <= group_start
+                && !(key.2 == SlotFormat::Full
+                    && matches!(key.0, Layer::Backbone(l) if Some(l) == protected))
+        };
         #[cfg(feature = "recipe-prefill")]
         let shard = (self.rank_first && self.decoding)
             .then(|| {
@@ -747,8 +771,11 @@ impl DeviceCache {
         let status = match key.2 {
             #[cfg(feature = "recipe-prefill")]
             SlotFormat::Rank(rank) => unsafe {
-                tp2::warm_expert(weights, &parts);
-                if self.stage_rank_weights && tp2::parallel_stage() {
+                if tp2::build_shard(self, key, slot)? {
+                    tp2::verify_shard(weights, key, slot, self.device)?;
+                    0
+                } else if self.stage_rank_weights && tp2::parallel_stage() {
+                    tp2::warm_expert(weights, &parts);
                     tp2::staged_rank_parallel(
                         &mut self.upload_workspace,
                         slot,
@@ -757,6 +784,7 @@ impl DeviceCache {
                         rank,
                     )
                 } else if self.stage_rank_weights {
+                    tp2::warm_expert(weights, &parts);
                     tp2::ds_recipe_staged_rank(
                         &mut self.upload_workspace,
                         slot,
@@ -776,6 +804,11 @@ impl DeviceCache {
             unsafe { ds_slot_free(self.device, slot) };
             return Err(e);
         }
+        #[cfg(feature = "recipe-prefill")]
+        if key.2 == SlotFormat::Full && matches!(key.0, Layer::Backbone(_)) {
+            // The synchronous upload above has finished reading the pages.
+            tp2::release_host_pages(weights, &parts);
+        }
         let slot = slot as usize;
         self.resident_bytes += slot_bytes;
         if key.2 != SlotFormat::Full {
@@ -792,6 +825,7 @@ impl Drop for DeviceCache {
         #[cfg(feature = "recipe-prefill")]
         unsafe {
             tp2::ds_recipe_free_uploads(self.device, self.upload_workspace);
+            tp2::ds_shard_builder_destroy(self.shard_builder);
         }
 
         #[cfg(feature = "recipe-prefill")]

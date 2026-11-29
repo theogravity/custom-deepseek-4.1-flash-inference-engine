@@ -49,6 +49,21 @@ unsafe extern "C" {
         count: usize,
     ) -> i32;
     fn ds_recipe_enable_peer_dma(owner: i32, peer: i32, available: *mut i32) -> i32;
+    fn ds_shard_builder_create(device: i32, out: *mut *mut c_void) -> i32;
+    pub(super) fn ds_shard_builder_destroy(builder: *mut c_void);
+    fn ds_shard_from_full(
+        src: *mut c_void,
+        dst_builder: *mut c_void,
+        full: *const c_void,
+        rank: i32,
+        dst: *mut c_void,
+    ) -> i32;
+    fn ds_compare_device(
+        a: *const c_void,
+        b: *const c_void,
+        bytes: usize,
+        mismatch: *mut usize,
+    ) -> i32;
     fn ds_recipe_collect_dma(
         routed: *mut f32,
         shared: *mut f32,
@@ -449,6 +464,242 @@ pub(super) fn warm_expert(weights: &Weights, parts: &[*const c_void; 9]) {
     crate::runtime::phase::add(crate::runtime::phase::STAGE_PREAD, t);
 }
 
+/// `DS4_RESIDENCY_CENSUS=1`: at layer 0 of each prompt chunk, log how much of
+/// the routed-expert checkpoint is in the host page cache, split by whether a
+/// GPU already holds the expert as a full slot or as both rank shards.
+fn residency_census(rt: &mut Runtime) -> Result<()> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("DS4_RESIDENCY_CENSUS").as_deref() == Ok("1")) {
+        return Ok(());
+    }
+    let started = std::time::Instant::now();
+    let devices = [rt.device, rt.peer_device()];
+    let mut held = Vec::with_capacity(40 * EXPERTS);
+    for layer in 0..40 {
+        for expert in 0..EXPERTS {
+            let mut full = false;
+            let mut ranks = [false; 2];
+            for &d in &devices {
+                let slots = &rt.moe_cache.device(d)?.slots;
+                full |= slots.contains_key(&Key(Layer::Backbone(layer), expert, SlotFormat::Full));
+                for r in 0..2u8 {
+                    ranks[r as usize] |= slots.contains_key(&Key(
+                        Layer::Backbone(layer),
+                        expert,
+                        SlotFormat::Rank(r),
+                    ));
+                }
+            }
+            held.push((
+                layer,
+                expert,
+                full,
+                ranks[0] && ranks[1],
+                ranks[0] || ranks[1],
+            ));
+        }
+    }
+    // [count, checkpoint bytes, page-cache bytes] per class.
+    let mut classes = [[0usize; 3]; 4];
+    for (layer, expert, full, both, any) in held {
+        let parts = checkpoint_parts(
+            &rt.weights,
+            Key(Layer::Backbone(layer), expert, SlotFormat::Full),
+        )?;
+        let class = if full {
+            0
+        } else if both {
+            1
+        } else if any {
+            2
+        } else {
+            3
+        };
+        classes[class][0] += 1;
+        for (addr, len) in expert_ranges(&parts) {
+            classes[class][1] += len;
+            classes[class][2] += rt.weights.resident_bytes(addr, len);
+        }
+    }
+    let gib = |b: usize| b as f64 / (1u64 << 30) as f64;
+    let names = ["gpu_full", "gpu_both_ranks", "gpu_one_rank", "host_only"];
+    let line = names
+        .iter()
+        .zip(classes)
+        .map(|(n, [c, total, cached])| {
+            format!("{n}={c} ({:.1}/{:.1} GiB cached)", gib(cached), gib(total))
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    eprintln!(
+        "residency {line} in {:.0} ms",
+        started.elapsed().as_secs_f64() * 1e3
+    );
+    Ok(())
+}
+
+/// `DS4_TP2_SHARD_FROM_FULL=1`: build prompt rank shards from resident
+/// full-format slots (own or peer GPU) instead of staging them from the host.
+pub(super) fn shard_from_full() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_TP2_SHARD_FROM_FULL").as_deref() == Ok("1"))
+}
+
+/// Full-slot pointers of one prompt layer, snapshotted before the rank threads
+/// start. The caches protect this layer's full slots from eviction while the
+/// snapshot is installed, so the peer pointers stay valid.
+pub(super) struct ShardSources {
+    pub(super) layer: usize,
+    pub(super) local: Vec<Option<usize>>,
+    pub(super) peer: Vec<Option<usize>>,
+    pub(super) peer_builder: usize,
+}
+
+fn full_pointers(cache: &DeviceCache, layer: usize) -> Vec<Option<usize>> {
+    (0..EXPERTS)
+        .map(|e| {
+            cache
+                .slots
+                .get(&Key(Layer::Backbone(layer), e, SlotFormat::Full))
+                .map(|&(slot, _)| slot)
+        })
+        .collect()
+}
+
+pub(super) fn ensure_builder(cache: &mut DeviceCache) -> Result<()> {
+    if cache.shard_builder.is_null() {
+        let mut b = ptr::null_mut();
+        cuda(unsafe { ds_shard_builder_create(cache.device, &mut b) })?;
+        cache.shard_builder = b;
+    }
+    Ok(())
+}
+
+/// Cut `key`'s rank shard into `slot` from a full slot. Returns false when no
+/// source is resident on either GPU.
+pub(super) fn build_shard(cache: &mut DeviceCache, key: Key, slot: *mut c_void) -> Result<bool> {
+    let Some(sources) = cache.shard_sources.as_ref() else {
+        return Ok(false);
+    };
+    let Key(Layer::Backbone(layer), expert, SlotFormat::Rank(rank)) = key else {
+        return Ok(false);
+    };
+    if layer != sources.layer {
+        return Ok(false);
+    }
+    let (src, full, counter) = if let Some(full) = sources.local[expert] {
+        (ptr::null_mut(), full, crate::runtime::phase::SHARD_LOCAL)
+    } else if let Some(full) = sources.peer[expert] {
+        (
+            sources.peer_builder as *mut c_void,
+            full,
+            crate::runtime::phase::SHARD_PEER,
+        )
+    } else {
+        return Ok(false);
+    };
+    cuda(unsafe {
+        ds_shard_from_full(
+            src,
+            cache.shard_builder,
+            full as *const c_void,
+            rank.into(),
+            slot,
+        )
+    })?;
+    crate::runtime::phase::count(counter);
+    Ok(true)
+}
+
+/// `DS4_SHARD_VERIFY=N`: compare the first N GPU-built shards with host-built ones.
+pub(super) fn verify_shard(
+    weights: &Weights,
+    key: Key,
+    slot: *mut c_void,
+    device: i32,
+) -> Result<()> {
+    static BUDGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+    static MISMATCHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    use std::sync::atomic::Ordering::Relaxed;
+    if BUDGET.load(Relaxed) == usize::MAX {
+        let n = std::env::var("DS4_SHARD_VERIFY")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        BUDGET.store(n, Relaxed);
+    }
+    let remaining = BUDGET.load(Relaxed);
+    if remaining == 0
+        || BUDGET
+            .compare_exchange(remaining, remaining - 1, Relaxed, Relaxed)
+            .is_err()
+    {
+        return Ok(());
+    }
+    let Key(Layer::Backbone(layer), expert, SlotFormat::Rank(rank)) = key else {
+        return Ok(());
+    };
+    let parts = checkpoint_parts(weights, key)?;
+    let mut reference = ptr::null_mut();
+    cuda(unsafe { ds_slot_alloc(device, &mut reference, RANK_SLOT_BYTES) })?;
+    let result = (|| {
+        cuda(unsafe {
+            ds_recipe_upload_rank(reference, RANK_SLOT_BYTES, parts.as_ptr(), rank.into())
+        })?;
+        let mut mismatch = 0;
+        cuda(unsafe { ds_compare_device(slot, reference, RANK_SLOT_BYTES, &mut mismatch) })?;
+        if mismatch != 0 {
+            MISMATCHED.fetch_add(1, Relaxed);
+        }
+        let checked = std::env::var("DS4_SHARD_VERIFY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+            - remaining
+            + 1;
+        if remaining == 1 || mismatch != 0 {
+            eprintln!(
+                "shard verify: {checked} GPU-built shards checked, {} mismatched (last: {mismatch} bytes, layer {layer} expert {expert} rank {rank})",
+                MISMATCHED.load(Relaxed)
+            );
+        }
+        Ok(())
+    })();
+    unsafe { ds_slot_free(device, reference) };
+    result
+}
+
+/// `DS4_HOST_PAGE_POLICY`: what happens to an expert's host pages once a GPU
+/// holds it as a full slot and prompt shards can be cut from that slot.
+/// `keep` (default) leaves them to the kernel; `cold` marks them first to
+/// reclaim; `drop` releases them so RAM holds Engram and host-only experts.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum HostPagePolicy {
+    Keep,
+    Cold,
+    Drop,
+}
+
+pub(super) fn host_page_policy() -> HostPagePolicy {
+    static POLICY: std::sync::OnceLock<HostPagePolicy> = std::sync::OnceLock::new();
+    *POLICY.get_or_init(|| match std::env::var("DS4_HOST_PAGE_POLICY").as_deref() {
+        Ok("cold") => HostPagePolicy::Cold,
+        Ok("drop") => HostPagePolicy::Drop,
+        _ => HostPagePolicy::Keep,
+    })
+}
+
+/// Apply the host page policy to an expert that now has a full GPU slot.
+pub(super) fn release_host_pages(weights: &Weights, parts: &[*const c_void; 9]) {
+    let policy = host_page_policy();
+    if policy == HostPagePolicy::Keep || !shard_from_full() {
+        return;
+    }
+    for (addr, len) in expert_ranges(parts) {
+        weights.release_range(addr, len, policy == HostPagePolicy::Drop);
+    }
+}
+
 pub(super) fn dispatch(
     rt: &mut Runtime,
     layer: usize,
@@ -457,6 +708,9 @@ pub(super) fn dispatch(
     shared: &mut Dev,
     routes: &[Route],
 ) -> Result<()> {
+    if layer == 0 {
+        residency_census(rt)?;
+    }
     let owner = rt.device;
     let peer = rt.peer_device();
     let len = x.len();
@@ -519,11 +773,32 @@ pub(super) fn dispatch(
         let peer_input = replica as usize;
         let peer_output = partials as usize;
         let before = [local_cache.uploads, peer_cache.uploads];
-        run_ranks(
+        if shard_from_full() {
+            ensure_builder(local_cache)?;
+            ensure_builder(peer_cache)?;
+            let local = full_pointers(local_cache, layer);
+            let remote = full_pointers(peer_cache, layer);
+            local_cache.shard_sources = Some(ShardSources {
+                layer,
+                local: local.clone(),
+                peer: remote.clone(),
+                peer_builder: peer_cache.shard_builder as usize,
+            });
+            peer_cache.shard_sources = Some(ShardSources {
+                layer,
+                local: remote,
+                peer: local,
+                peer_builder: local_cache.shard_builder as usize,
+            });
+            local_cache.protect_full_layer = Some(layer);
+            peer_cache.protect_full_layer = Some(layer);
+        }
+        let peer_worker = &mut *peer_cache;
+        let ranks = run_ranks(
             std::thread::Builder::new(),
             move || {
                 run_rank(
-                    peer_cache,
+                    peer_worker,
                     weights,
                     (layer, 1),
                     routes,
@@ -544,7 +819,12 @@ pub(super) fn dispatch(
                     weighted.as_mut_ptr() as usize,
                 )
             },
-        )?;
+        );
+        local_cache.shard_sources = None;
+        peer_cache.shard_sources = None;
+        local_cache.protect_full_layer = None;
+        peer_cache.protect_full_layer = None;
+        ranks?;
         crate::runtime::phase::add(crate::runtime::phase::TP2_RANKS, t);
         let t = crate::runtime::phase::start();
         if direct {

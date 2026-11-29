@@ -226,6 +226,62 @@ impl Weights {
             addr >= base && addr + len <= base + m.len()
         })
     }
+    /// Bytes of a mapped range that are in the page cache (page granular).
+    pub fn resident_bytes(&self, addr: usize, len: usize) -> usize {
+        unsafe extern "C" {
+            fn mincore(addr: *mut std::ffi::c_void, len: usize, vec: *mut u8) -> i32;
+        }
+        const PAGE: usize = 4096;
+        let first = addr & !(PAGE - 1);
+        let span = len + (addr - first);
+        let mut pages = vec![0u8; span.div_ceil(PAGE)];
+        if self.shard_of(addr, len).is_none()
+            || unsafe { mincore(first as *mut _, span, pages.as_mut_ptr()) } != 0
+        {
+            return 0;
+        }
+        pages.iter().filter(|p| *p & 1 != 0).count() * PAGE
+    }
+    /// Demote (`MADV_COLD`) or drop (`MADV_PAGEOUT` + `POSIX_FADV_DONTNEED`)
+    /// a mapped range's page-cache pages. madvise reaches pages this process
+    /// has mapped; fadvise reaches pages read through the file descriptor and
+    /// skips mapped ones, so dropping uses both.
+    pub fn release_range(&self, addr: usize, len: usize, drop: bool) {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
+            fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+        }
+        const MADV_COLD: i32 = 20;
+        const MADV_PAGEOUT: i32 = 21;
+        const POSIX_FADV_DONTNEED: i32 = 4;
+        const PAGE: usize = 4096;
+        let Some(shard) = self.shard_of(addr, len) else {
+            return;
+        };
+        let first = addr & !(PAGE - 1);
+        let span = len + (addr - first);
+        // Partial edge pages may be shared with the neighbouring tensor; the
+        // kernel handles them like any other page of the range.
+        unsafe {
+            madvise(
+                first as *mut _,
+                span,
+                if drop { MADV_PAGEOUT } else { MADV_COLD },
+            );
+        }
+        if drop {
+            let offset = first - self.maps[shard].as_ptr() as usize;
+            unsafe {
+                posix_fadvise(
+                    self.files[shard].as_raw_fd(),
+                    offset as i64,
+                    span as i64,
+                    POSIX_FADV_DONTNEED,
+                );
+            }
+        }
+    }
     /// Whether every page of a mapped range is in the page cache.
     pub fn resident(&self, addr: usize, len: usize) -> bool {
         unsafe extern "C" {

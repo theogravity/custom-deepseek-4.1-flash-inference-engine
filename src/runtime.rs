@@ -156,7 +156,9 @@ pub(crate) mod phase {
     pub(crate) const UPLOAD_COUNT: usize = 18;
     pub(crate) const HEAD_PARALLEL_LAYERS: usize = 19;
     pub(crate) const STAGE_PREAD: usize = 20;
-    const NAMES: [&str; 21] = [
+    pub(crate) const SHARD_LOCAL: usize = 21;
+    pub(crate) const SHARD_PEER: usize = 22;
+    const NAMES: [&str; 23] = [
         "attention",
         "moe",
         "router_wait",
@@ -178,8 +180,10 @@ pub(crate) mod phase {
         "uploads_x1000",
         "head_parallel_layers_x1000",
         "stage_pread_sum",
+        "shard_local_x1000",
+        "shard_peer_x1000",
     ];
-    static NS: [AtomicU64; 21] = [const { AtomicU64::new(0) }; 21];
+    static NS: [AtomicU64; 23] = [const { AtomicU64::new(0) }; 23];
     /// Counts appear in the report divided by 1000 (`uploads_x1000_ms` = count).
     pub(crate) fn count(id: usize) {
         if start().is_some() {
