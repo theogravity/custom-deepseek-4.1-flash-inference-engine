@@ -97,6 +97,10 @@ The same-script comparison (report `vllm-comparison-20261129.md`) put the native
 | Experiment | Config | Result | Verdict |
 |---|---|---|---|
 | 16,384-token prompt chunks, retried after the free fixes (the earlier CE fault was this race) | `DS4_PREFILL_CHUNK=16384` on round 18b, fresh-process, 2 pairs | No faults, but slower: 16k 4.9 / 4.7 vs 4.3 / 4.4 s; 60k 9.4 / 9.3 vs 8.3 / 8.1 and 8.2 / 8.3 vs 7.7 / 8.7; 196k 27.0 / 26.4 vs 25.1 / 25.3 | Rejected; 8,192 stays |
+| GPU router for prompt chunks (route on the GPU, read back only the compact routes) | `DS4_GPU_ROUTER=1`, fresh-process, 2 pairs | 16k 4.2 / 4.0 vs 4.3 / 3.9 s; 60k 8.0 / 7.7 and 8.0 / 8.5 vs 8.5 / 8.6 and 8.4 / 8.6 (−5%); 196k 25.5 / 24.4 vs 24.7 / 24.4 (flat). Deterministic, not bit-exact with the CPU router (rare near-ties), like decode since round 14 | Small gain; validated below before becoming default |
+| Full-slot prompt path for every prompt length (vLLM-style single layout for prompts after decode) | `DS4_FULL_TAIL_ROWS=524288` vs 24576, after a six-client wave, 2 pairs | 32k 9.9 / 10.0 vs 9.5 s (flat); 64k 15.3 / 15.6 vs 10.9; 128k 24.6 / 24.1 vs 18.0; 196k 36.2 / 36.0 vs 26.2 — the full path costs ~1.9 s per 8k chunk (NVMe-bound slot misses plus 16-row `project` jobs) against ~1.0 s for TP2 once its shards are warm, so TP2 wins above ~32k even in the decode-hot state; decode right after the prompt is better with the full path (505–512 vs 435 tok/s) | Rejected; 24,576 stays |
+
+The remaining warm-server gap at 64k–196k (ft24: 10.9 / 18.0 / 26.2 s after decode vs fresh 8.3 / — / 24.3) is the first chunks' shard re-staging, which only a cheaper full-slot chunk (S8B on full slots without the intermittent fault, fewer misses) or resident shards could remove.
 
 ## Stream-ordered device frees (2026-11-29)
 
