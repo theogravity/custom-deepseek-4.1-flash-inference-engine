@@ -1,0 +1,7 @@
+services:
+  dsv41-flash-exl3:
+    entrypoint: ["/opt/nsys/target-linux-x64/nsys", "launch", "--session-new=ds4", "-t", "cuda,osrt,nvtx", "--cuda-graph-trace=node", "--cudabacktrace=memory:1000,sync:1000", "/usr/local/bin/ds4-flash-rs"]
+    volumes:
+      - /opt/nvidia/nsight-systems/2026.5.2:/opt/nsys:ro
+      - /tmp/c46:/out
+    cap_add: [SYS_ADMIN]
