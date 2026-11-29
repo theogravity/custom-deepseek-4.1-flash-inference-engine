@@ -575,7 +575,7 @@ extern "C" void ds_moe_free(int device, void *allocation) {
     if (cudaGetDevice(&old) != cudaSuccess)
         return;
     if (cudaSetDevice(device) == cudaSuccess)
-        cudaFree(allocation);
+        { if (cudaFreeAsync(allocation, nullptr) != cudaSuccess) { cudaGetLastError(); cudaFree(allocation); } }
     cudaSetDevice(old);
 }
 
@@ -889,7 +889,7 @@ extern "C" int ds_moe_run_resident(void **scratch, size_t *scratch_bytes, const 
     if (*scratch_bytes < size) {
         if (*scratch) {
             ds_moe_graph_release(*scratch);
-            CHECK(cudaFree(*scratch));
+            CHECK(cudaFreeAsync(*scratch, nullptr));
         }
         *scratch = nullptr;
         *scratch_bytes = 0;
@@ -1054,7 +1054,7 @@ extern "C" int ds_moe_run_dev(void **scratch, size_t *scratch_bytes, const Job *
     if (*scratch_bytes < size) {
         if (*scratch) {
             ds_moe_graph_release(*scratch);
-            CHECK(cudaFree(*scratch));
+            CHECK(cudaFreeAsync(*scratch, nullptr));
         }
         *scratch = nullptr;
         *scratch_bytes = 0;

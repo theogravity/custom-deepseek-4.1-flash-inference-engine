@@ -90,6 +90,14 @@ NVTX-attributed Nsight profile of steady 196k chunks (round 11): GPUs 17% busy d
 |---|---|---|---|
 | No pool reclaim in the prompt rank-shard capacity check (shortfalls evict a shard instead; decode keeps the reclaim) | `DS4_RANK_RECLAIM=0` (new default; 1 restores) | Parity hashes identical. Fresh-process pairs, on → off: 196k 27.17 / 27.11 → 24.87 / 23.74 s; 16k and 60k flat; steady chunk 1,045 → 957 ms (−8%), reclaim 214 → 0 ms, uploads 51 → 34 per chunk. Warm-server pair: 16k 4.40 → 4.74, 60k 13.2 / 10.5 → 12.0 / 9.7, 196k 29.3 → 27.8 s | **Kept**, default, round 12. Fresh-process 196k gate 3/3 clean |
 
+## Stream-ordered device frees (2026-11-29)
+
+The vLLM comparison run on round 17 (C1/C4/C6 × 7 waves, the 28k warm-prefix decode bench, then cold 16k / 60k / 196k) faulted on the 196k prompt after ~26 s: Xid 31 "MMU Fault: ENGINE CE5" on the second Blackwell again, surfacing as `cudaMemcpy … unspecified launch failure`. Same class as round 16, a different buffer: after long decode the transient pool is full, every large prompt transient is `cudaMalloc`ed and `cudaFree`d per layer, and `cudaFree` does not wait for a peer device's copy engine that is still reading or writing the buffer under an event-ordered copy (head-parallel attention mirrors, peer staging, shard pushes all cross devices).
+
+| Experiment | Config | Result | Verdict |
+|---|---|---|---|
+| All device frees stream-ordered: `ds_free`, `ds_moe_free` and the scratch reallocations use `cudaFreeAsync` on the device's null stream (falling back to `cudaFree` if the stream-ordered free is refused), so a free executes after the stream's waits on peer events | round 18 | Short reproducer (fresh, 11k, three six-client waves, cold 196k + 60k) did not trigger the fault on round 17 either (REP196); 196k cold 28.5–29.6 s vs 29.7–30.7 on round 17 (flat). Gate GATE18 | **Kept**, default, round 18 |
+
 ## Round-17 soak (2026-11-29)
 
 Mixed workload on the live image (`tp2-round17-20261129`, shipped settings): 11k warm-up, then three rounds of two six-client waves + eight random 0.3k–8k tails + 12.6k / 16.4k / 60k prompts, then a 196k prompt and three six-client waves — 69 requests, 0 API errors, 0 Xids. The 196k prompt after the mix took 27.9 s; the six-client waves right after it ran 439 tok/s (the TP2 prompt displaced full slots with rank shards; decode reloads them over the following minute — see the shard-share experiment below).

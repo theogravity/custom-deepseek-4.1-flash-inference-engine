@@ -168,7 +168,7 @@ template<int I> static int recipe_group(void **scratch, size_t *capacity, const 
     auto rowmeta_off = layout.take<int64_t>(8*r);
     auto jobmeta_off = layout.take<int>(2*nj), tr_off = layout.take<int64_t>(3*nj);
     if (*capacity < layout.bytes) {
-        CHECK(cudaFree(*scratch));
+        CHECK(cudaFreeAsync(*scratch, nullptr));
         *scratch = nullptr; *capacity = 0;
         CHECK(cudaMalloc(scratch, layout.bytes));
         *capacity = layout.bytes;

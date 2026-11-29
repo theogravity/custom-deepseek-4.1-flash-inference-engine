@@ -107,7 +107,16 @@ extern "C" void ds_free(int device, void *ptr) {
     return;
   if (current != device)
     cudaSetDevice(device);
-  cudaFree(ptr);
+  // Stream-ordered: the free executes after all earlier work on the device's
+  // null stream, including its waits on peer events, so a copy engine on the
+  // other device that was ordered before those waits can no longer be
+  // reading or writing this buffer when it is unmapped. A plain cudaFree only
+  // synchronizes with the legacy null stream's issued work, not with the
+  // peer's engine (Xid 31 CE faults on long prompts after decode).
+  if (cudaFreeAsync(ptr, nullptr) != cudaSuccess) {
+    cudaGetLastError();
+    cudaFree(ptr);
+  }
   if (current != device)
     cudaSetDevice(current);
 }
