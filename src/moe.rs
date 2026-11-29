@@ -54,6 +54,25 @@ unsafe extern "C" {
     fn ds_moe_free_full_uploads(device: i32, uploads: *mut c_void);
     fn ds_cold_alloc(bytes: usize, ptr: *mut *mut c_void) -> i32;
     fn ds_moe_copy_h2d_async(dst: *mut c_void, src: *const c_void, bytes: usize) -> i32;
+    fn ds_moe_peer_reduce(
+        link: *mut c_void,
+        peer_rows: *const f32,
+        peer_sum: *mut f32,
+        tokens: i32,
+        offsets: *const i32,
+        ids: *const i32,
+        rows: i32,
+    ) -> i32;
+    fn ds_moe_peer_collect_reduced(
+        link: *mut c_void,
+        peer_sum: *const f32,
+        tokens: i32,
+        compact: *mut f32,
+        slot: *const i32,
+        zero: *const i32,
+        n_zero: i32,
+        weighted: *mut f32,
+    ) -> i32;
     fn ds_cold_stream_create(device: i32, out: *mut *mut c_void) -> i32;
     fn ds_cold_stream_destroy(stream: *mut c_void);
     fn ds_recipe_group_cold(
@@ -1505,6 +1524,15 @@ fn cold_experts() -> &'static HashMap<Key, usize> {
     COLD.get_or_init(HashMap::new)
 }
 
+/// `DS4_PEER_REDUCE` (default 1): on the full-slot prompt path the peer sums
+/// its expert outputs per token before the collect (batch x H floats cross
+/// instead of rows x H). Deterministic; the K-way sum order differs from the
+/// serial finish, so outputs are not bit-identical to the unreduced path.
+fn peer_reduce() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_PEER_REDUCE").as_deref() != Ok("0"))
+}
+
 /// `DS4_COLD_CTAS` (default 0 = no cap): CTA cap for the cold experts' S8B
 /// GEMMs on the side stream.
 fn cold_ctas() -> i32 {
@@ -2736,8 +2764,11 @@ fn forward<const E: usize, const K: usize>(
     } else {
         (&routes, &[])
     };
+    // Wide prompt batches: the peer sums its rows per token before the
+    // collect, so batch x H floats cross instead of rows x H (~3x fewer).
+    let reduce = stage_copy && rt.target_prefill && batch >= 128 && peer_reduce();
     let mut compact = if stage_copy && !remote.is_empty() {
-        Some(rt.buffer(remote.len() * HIDDEN)?)
+        Some(rt.buffer(if reduce { batch } else { remote.len() } * HIDDEN)?)
     } else {
         None
     };
@@ -2758,7 +2789,8 @@ fn forward<const E: usize, const K: usize>(
     let report = device.metrics;
     let mut peer = if let Some(work) = &peer_work {
         let buffers = if compact.is_some() {
-            let required = x.len() + remote.len() * HIDDEN;
+            let extra_rows = if reduce { batch } else { 0 };
+            let required = x.len() + (remote.len() + extra_rows) * HIDDEN;
             let allocated = unsafe { ds_moe_peer_capacity(work.0) };
             if required > allocated {
                 cuda(unsafe { cudaSetDevice(peer_id) })?;
@@ -2774,7 +2806,7 @@ fn forward<const E: usize, const K: usize>(
                     work.0,
                     x.as_ptr(),
                     x.len(),
-                    remote.len(),
+                    remote.len() + extra_rows,
                     &mut buffers.x,
                     &mut buffers.output,
                 )
@@ -2890,24 +2922,78 @@ fn forward<const E: usize, const K: usize>(
     }
     if let Some(work) = peer_work {
         let link = work.0;
-        work.finish()?;
-        if let (Some(compact), Some(buffers)) =
-            (compact.as_mut(), peer.as_ref().and_then(|p| p.staged))
-        {
-            let destinations: Vec<i32> = remote
-                .iter()
-                .map(|r| (r.token * K + r.rank) as i32)
-                .collect();
-            cuda(unsafe {
-                ds_moe_peer_collect(
-                    link,
-                    buffers.output,
-                    compact.as_mut_ptr(),
-                    destinations.as_ptr(),
-                    remote.len().try_into()?,
-                    weighted.as_mut_ptr(),
-                )
-            })?;
+        let staged_buffers = peer.as_ref().and_then(|p| p.staged);
+        if reduce && !remote.is_empty() {
+            if let Some(buffers) = staged_buffers {
+                // Peer rows are in `remote` order; group them per token.
+                let mut offsets = vec![0i32; batch + 1];
+                for r in remote.iter() {
+                    offsets[r.token + 1] += 1;
+                }
+                for t in 0..batch {
+                    offsets[t + 1] += offsets[t];
+                }
+                let mut fill = offsets.clone();
+                let mut ids = vec![0i32; remote.len()];
+                let mut slot = vec![-1i32; batch];
+                let mut zero = Vec::new();
+                for (i, r) in remote.iter().enumerate() {
+                    ids[fill[r.token] as usize] = i as i32;
+                    fill[r.token] += 1;
+                    let s = (r.token * K + r.rank) as i32;
+                    if slot[r.token] < 0 {
+                        slot[r.token] = s;
+                    } else {
+                        zero.push(s);
+                    }
+                }
+                let peer_sum = unsafe { buffers.output.add(remote.len() * HIDDEN) };
+                cuda(unsafe {
+                    ds_moe_peer_reduce(
+                        link,
+                        buffers.output,
+                        peer_sum,
+                        batch as i32,
+                        offsets.as_ptr(),
+                        ids.as_ptr(),
+                        remote.len() as i32,
+                    )
+                })?;
+                work.finish()?;
+                let compact = compact.as_mut().unwrap();
+                cuda(unsafe {
+                    ds_moe_peer_collect_reduced(
+                        link,
+                        peer_sum,
+                        batch as i32,
+                        compact.as_mut_ptr(),
+                        slot.as_ptr(),
+                        zero.as_ptr(),
+                        zero.len() as i32,
+                        weighted.as_mut_ptr(),
+                    )
+                })?;
+            } else {
+                work.finish()?;
+            }
+        } else {
+            work.finish()?;
+            if let (Some(compact), Some(buffers)) = (compact.as_mut(), staged_buffers) {
+                let destinations: Vec<i32> = remote
+                    .iter()
+                    .map(|r| (r.token * K + r.rank) as i32)
+                    .collect();
+                cuda(unsafe {
+                    ds_moe_peer_collect(
+                        link,
+                        buffers.output,
+                        compact.as_mut_ptr(),
+                        destinations.as_ptr(),
+                        remote.len().try_into()?,
+                        weighted.as_mut_ptr(),
+                    )
+                })?;
+            }
         }
     }
     if let Some(compact) = compact {

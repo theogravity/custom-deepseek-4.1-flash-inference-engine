@@ -1156,7 +1156,76 @@ struct PeerEvents {
     // Packed routes mirrored to the peer for the device-side descriptor build.
     float *routes = nullptr;
     size_t routes_capacity = 0;
+    // Per-token reduction metadata: on the peer (row offsets + ids), on the
+    // primary (destination slot per token + slots to zero).
+    int *peer_meta = nullptr; size_t peer_meta_capacity = 0;
+    int *primary_meta = nullptr; size_t primary_meta_capacity = 0;
 };
+
+namespace {
+int grow_meta(int device, int **buf, size_t *cap, size_t need) {
+    if (*cap >= need) return 0;
+    struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{0};
+    CHECK(cudaGetDevice(&restore.dev));
+    CHECK(cudaSetDevice(device));
+    if (*buf) { CHECK(cudaStreamSynchronize(nullptr)); CHECK(cudaFree(*buf)); }
+    *buf = nullptr; *cap = 0;
+    CHECK(cudaMalloc(reinterpret_cast<void **>(buf), need * sizeof(int)));
+    *cap = need;
+    return 0;
+}
+// sum[t] = sum of the peer's compact rows ids[offsets[t]..offsets[t+1]) in that order.
+__global__ void reduce_rows(const float *rows, const int *offsets, const int *ids, float *sum, int tokens) {
+    int t = blockIdx.y, h = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= tokens || h >= H) return;
+    float acc = 0.f;
+    for (int i = offsets[t]; i < offsets[t + 1]; ++i) acc += rows[size_t(ids[i]) * H + h];
+    sum[size_t(t) * H + h] = acc;
+}
+// weighted[slot[t]] = sum[t] for tokens with a peer slot (slot >= 0).
+__global__ void scatter_sum(const float *sum, const int *slot, float *weighted, int tokens) {
+    int t = blockIdx.y, h = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= tokens || h >= H || slot[t] < 0) return;
+    weighted[size_t(slot[t]) * H + h] = sum[size_t(t) * H + h];
+}
+__global__ void zero_slots(const int *slots, int n, float *weighted) {
+    int i = blockIdx.y, h = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n || h >= H) return;
+    weighted[size_t(slots[i]) * H + h] = 0.f;
+}
+} // namespace
+
+// Pre-reduce the peer's compact rows per token on the peer's null stream (after
+// its expert kernels, before ds_moe_peer_end). offsets: tokens+1, ids: rows.
+extern "C" int ds_moe_peer_reduce(PeerEvents *p, const float *peer_rows, float *peer_sum, int tokens,
+                                  const int *offsets, const int *ids, int rows) {
+    if (!p || !peer_rows || !peer_sum || tokens <= 0 || rows <= 0) return int(cudaErrorInvalidValue);
+    struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
+    if (int rc = grow_meta(p->peer, &p->peer_meta, &p->peer_meta_capacity, size_t(tokens) + 1 + size_t(rows))) return rc;
+    CHECK(cudaSetDevice(p->peer));
+    CHECK(cudaMemcpyAsync(p->peer_meta, offsets, (size_t(tokens) + 1) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
+    CHECK(cudaMemcpyAsync(p->peer_meta + tokens + 1, ids, size_t(rows) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
+    reduce_rows<<<dim3((H + 255) / 256, tokens), 256>>>(peer_rows, p->peer_meta, p->peer_meta + tokens + 1, peer_sum, tokens);
+    return int(cudaGetLastError());
+}
+
+// After ds_moe_peer_end: copy the per-token sums to the primary and place them
+// into one of each token's peer slots of `weighted`, zeroing the others.
+extern "C" int ds_moe_peer_collect_reduced(PeerEvents *p, const float *peer_sum, int tokens, float *compact,
+                                           const int *slot, const int *zero, int n_zero, float *weighted) {
+    if (!p || !peer_sum || !compact || tokens <= 0) return int(cudaErrorInvalidValue);
+    if (int rc = grow_meta(p->primary, &p->primary_meta, &p->primary_meta_capacity, size_t(tokens) + size_t(n_zero))) return rc;
+    CHECK(cudaSetDevice(p->primary));
+    CHECK(cudaMemcpyPeerAsync(compact, p->primary, peer_sum, p->peer, size_t(tokens) * H * sizeof(float)));
+    CHECK(cudaMemcpyAsync(p->primary_meta, slot, size_t(tokens) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
+    if (n_zero > 0) {
+        CHECK(cudaMemcpyAsync(p->primary_meta + tokens, zero, size_t(n_zero) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
+        zero_slots<<<dim3((H + 255) / 256, n_zero), 256>>>(p->primary_meta + tokens, n_zero, weighted);
+        CHECK(cudaGetLastError());
+    }
+    scatter_sum<<<dim3((H + 255) / 256, tokens), 256>>>(compact, p->primary_meta, weighted, tokens);
+    return int(cudaGetLastError());
+}
 
 extern "C" void ds_moe_peer_free(PeerEvents *p) {
     if (!p) return;
@@ -1169,6 +1238,10 @@ extern "C" void ds_moe_peer_free(PeerEvents *p) {
         if (p->done) cudaEventDestroy(p->done);
         if (p->staging) cudaFree(p->staging);
         if (p->routes) cudaFree(p->routes);
+        if (p->peer_meta) cudaFree(p->peer_meta);
+        cudaSetDevice(p->primary);
+        if (p->primary_meta) cudaFree(p->primary_meta);
+        cudaSetDevice(p->peer);
         cudaSetDevice(old);
     }
     delete p;
