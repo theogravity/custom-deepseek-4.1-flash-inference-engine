@@ -1887,6 +1887,7 @@ pub(crate) fn forward_group(
         "invalid grouped attention shape"
     );
     let prefix = format!("layers.{layer}.attn");
+    let _q_range = crate::runtime::phase::range(c"attn_q");
     let mut qr = project(rt, &prefix, "wq_a", x, batch, 1280, 1)?;
     let gamma = rt.vector_ptr(&format!("{prefix}.q_norm.weight"), 1280)?;
     cuda_ok(
@@ -2000,6 +2001,7 @@ fn forward_head_parallel(
 ) -> Result<Dev> {
     let batch = span.rows;
     let peer = rt.peer_device();
+    let _kv_range = crate::runtime::phase::range(c"attn_kv");
     let mut kv = project(rt, prefix, "wkv", x, batch, DIM, 1)?;
     let gamma = rt.vector_ptr(&format!("{prefix}.kv_norm.weight"), DIM)?;
     cuda_ok(
@@ -2009,6 +2011,8 @@ fn forward_head_parallel(
     let half = batch * (HEADS / 2) * DIM;
     let mut o_home = rt.buffer(half)?;
     let mut o_peer = rt.buffer_on(peer, half)?;
+    drop(_kv_range);
+    let core_range = crate::runtime::phase::range(c"attn_core");
     let result = apply_span(
         rt,
         span.state,
@@ -2044,6 +2048,8 @@ fn forward_head_parallel(
         )?;
     }
     drop((q_home, q_peer, kv));
+    drop(core_range);
+    let _out_range = crate::runtime::phase::range(c"attn_out");
     let wo_a = format!("{prefix}.wo_a.weight");
     let down_home = rt
         .linear_dev_group_range(&wo_a, &o_home, batch, 8, 0, 4)?

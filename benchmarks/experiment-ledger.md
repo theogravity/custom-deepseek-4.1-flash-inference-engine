@@ -59,6 +59,10 @@ Residency census (`DS4_RESIDENCY_CENSUS=1`, `fincore`): routed experts total 190
 |---|---|---|---|
 | Cut rank shards from resident full slots: own GPU by device copies on the null stream; peer GPU via a builder stream (temp shard, one peer push, events both ways) with the layer's full slots protected from eviction while its rank threads run | `DS4_TP2_SHARD_FROM_FULL=1` | Parity hashes identical; 0 byte mismatches over ~14k GPU-built shards (`DS4_SHARD_VERIFY`); repro 6/6. Warm-server means of 3 pairs, off → on: 11k 13.3 → 12.9; **16k after decode 18.1 → 10.9 s (3/3)**; 60k 17.8 → 19.2, 11.6 → 11.1; 196k 30.2 → 30.5; sequence 77.7 → 71.7 s (−8%). First chunk after decode: ~9,100 of ~11,100 shards from VRAM, tp2_ranks 7.1–9.2 → 1.4–1.9 s, chunk 12.5–14.5 → 5.0–7.5 s; Engram (5 s, NVMe rows) now dominates it | **Kept**, default, live as `tp2-round9-20261129` |
 
+## Prompt attention host time (2026-11-29)
+
+NVTX sub-ranges inside prompt attention (round 13, steady 196k chunks, 4.05 s window): `attn_core` (index selection, FlashInfer attention, peer mirrors) is 6.6 ms of the 7.1 ms per layer with the GPUs 84% / 72% busy; `attn_out` 0.28 ms, `attn_kv` 0.02 ms. The attention host time is launch work over GPU-bound kernels, not a blocked host; the idle share is ~1 ms per layer spread over many launches. No single lever; closed. In the same capture the rank threads' `acquire` phase (host-staged shard misses, ~34 per chunk at ~2.5 ms each) ran with the GPUs 24% busy, so prefetching the next layer's missing shards on a side stream remains the largest prompt-side item (~8%).
+
 ## Decode: two interleaved micro-batches (2026-11-29)
 
 C6 decode profile on round 12 (NVTX): GPUs 44% / 53% busy; the host spends 1.07 ms per layer waiting for the router logits and 0.28 ms routing, with ~30 rows per step. Design: [docs/decode-pipelining.md](../docs/decode-pipelining.md). Implemented as `forward_layers_lanes`: the decode batch is split into two lanes by session; per layer both lanes' attention is queued before either lane's MoE, so one lane's router read-back overlaps the other lane's kernels.
