@@ -349,7 +349,11 @@ impl MoeCache {
         };
         let mut evicted = 0usize;
         while released < missing && cache.has_evictable() {
-            let (slot, size) = cache.evict_slot(u64::MAX)?;
+            // With a pinned hot set the remaining slots may all be in use by
+            // the current group; then the allocation simply proceeds.
+            let Ok((slot, size)) = cache.evict_slot(u64::MAX) else {
+                break;
+            };
             released += size;
             evicted += 1;
             unsafe { ds_slot_free(device, slot as *mut c_void) };
@@ -816,7 +820,9 @@ impl DeviceCache {
             slot_bytes,
         );
         while self.resident_bytes > capacity * slot_bytes && self.has_evictable() {
-            let (slot, _) = self.evict_slot(u64::MAX)?;
+            let Ok((slot, _)) = self.evict_slot(u64::MAX) else {
+                break;
+            };
             unsafe { ds_slot_free(self.device, slot as *mut c_void) };
         }
         crate::runtime::phase::add(crate::runtime::phase::CAP_EVICT, t);
@@ -991,7 +997,9 @@ impl DeviceCache {
         let t = crate::runtime::phase::start();
         crate::runtime::phase::count(crate::runtime::phase::UPLOAD_COUNT);
         while self.resident_bytes + slot_bytes > capacity * slot_bytes && self.has_evictable() {
-            let (old, bytes) = self.evict_slot(group_start)?;
+            let Ok((old, bytes)) = self.evict_slot(group_start) else {
+                break;
+            };
             if bytes == slot_bytes && reuse.is_none() {
                 reuse = Some(old);
             } else {
