@@ -165,7 +165,8 @@ pub(crate) mod phase {
     pub(crate) const CAP_RECLAIM: usize = 27;
     pub(crate) const CAP_EVICT: usize = 28;
     pub(crate) const CAP_RECLAIMED: usize = 29;
-    const NAMES: [&str; 30] = [
+    pub(crate) const COLD_HITS: usize = 30;
+    const NAMES: [&str; 31] = [
         "attention",
         "moe",
         "router_wait",
@@ -196,8 +197,9 @@ pub(crate) mod phase {
         "cap_reclaim_sum",
         "cap_evict_sum",
         "cap_reclaimed_x1000",
+        "cold_hits_x1000",
     ];
-    static NS: [AtomicU64; 30] = [const { AtomicU64::new(0) }; 30];
+    static NS: [AtomicU64; 31] = [const { AtomicU64::new(0) }; 31];
     /// Counts appear in the report divided by 1000 (`uploads_x1000_ms` = count).
     pub(crate) fn count(id: usize) {
         if start().is_some() {
@@ -487,6 +489,11 @@ impl Runtime {
             upper_rows: HashMap::new(),
             contexts: HashMap::new(),
         };
+        if let Ok(path) = std::env::var("DS4_COLD_PLAN") {
+            if !path.is_empty() {
+                crate::moe::load_cold_plan(&rt.weights, &path)?;
+            }
+        }
         for dev in devices {
             let mut ctx = ptr::null_mut();
             checked(unsafe { ds_dense_create(dev, &mut ctx) })?;

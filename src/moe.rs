@@ -51,6 +51,7 @@ unsafe extern "C" {
     fn cudaMalloc(slot: *mut *mut c_void, bytes: usize) -> i32;
     fn ds_moe_upload_parts(slot: *mut c_void, parts: *const *const c_void, coalesce: i32) -> i32;
     fn ds_moe_free_full_uploads(device: i32, uploads: *mut c_void);
+    fn ds_cold_alloc(bytes: usize, ptr: *mut *mut c_void) -> i32;
     fn ds_moe_stage_full_begin(state: *mut *mut c_void, slab: *mut *mut u8) -> i32;
     fn ds_moe_stage_full_fill(slab: *mut u8, parts: *const *const c_void, piece: i32, pieces: i32);
     fn ds_moe_stage_full_commit(state: *mut c_void, slot: *mut c_void) -> i32;
@@ -919,6 +920,14 @@ impl DeviceCache {
         capacity: usize,
         group_start: u64,
     ) -> Result<usize> {
+        // Cold experts of the static plan: wide prompt groups read them from
+        // pinned host memory over PCIe instead of uploading them into a slot.
+        if key.2 == SlotFormat::Full && self.stage_full && cold_prompt() {
+            if let Some(&pinned) = cold_experts().get(&key) {
+                crate::runtime::phase::count(crate::runtime::phase::COLD_HITS);
+                return Ok(pinned);
+            }
+        }
         self.clock += 1;
         let stamp = self.clock;
         self.decoding = key.2 == SlotFormat::Full;
@@ -1436,6 +1445,86 @@ mod expert_stats {
             let _ = std::fs::rename(&tmp, path);
         }
     }
+}
+
+/// Static cold-expert plan (`docs/static-expert-placement.md`): the experts
+/// listed in `DS4_COLD_PLAN` (JSON `{"cold": {"<layer>": [expert ids]}}`) are
+/// copied once at startup into pinned, portable host memory in the full-slot
+/// layout. `DS4_COLD_PROMPT=1` lets wide prompt groups run them from there.
+static COLD: std::sync::OnceLock<HashMap<Key, usize>> = std::sync::OnceLock::new();
+
+fn cold_experts() -> &'static HashMap<Key, usize> {
+    COLD.get_or_init(HashMap::new)
+}
+
+fn cold_prompt() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_COLD_PROMPT").as_deref() == Ok("1"))
+}
+
+/// Load the cold plan into pinned host memory (one allocation per layer).
+pub(crate) fn load_cold_plan(weights: &Weights, path: &str) -> Result<()> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
+    let plan: serde_json::Value = serde_json::from_str(&text).context("parsing the cold plan")?;
+    let cold = plan
+        .get("cold")
+        .and_then(|c| c.as_object())
+        .context("cold plan: missing \"cold\" object")?;
+    let started = std::time::Instant::now();
+    let mut table = HashMap::new();
+    let mut total = 0usize;
+    for (layer_text, ids) in cold {
+        let layer: usize = layer_text.parse().context("cold plan: layer key")?;
+        let ids: Vec<usize> = ids
+            .as_array()
+            .context("cold plan: expert list")?
+            .iter()
+            .filter_map(|v| v.as_u64().map(|v| v as usize))
+            .filter(|&e| e < EXPERTS)
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let mut base = ptr::null_mut();
+        cuda(unsafe { ds_cold_alloc(ids.len() * SLOT_BYTES, &mut base) })
+            .with_context(|| format!("pinning {} cold experts of layer {layer}", ids.len()))?;
+        let keys: Vec<Key> = ids
+            .iter()
+            .map(|&e| Key(Layer::Backbone(layer), e, SlotFormat::Full))
+            .collect();
+        let parts: Vec<[usize; 9]> = keys
+            .iter()
+            .map(|&k| checkpoint_parts(weights, k).map(|p| p.map(|q| q as usize)))
+            .collect::<Result<_>>()?;
+        let base_addr = base as usize;
+        parts.par_iter().enumerate().for_each(|(i, p)| {
+            let parts = p.map(|q| q as *const c_void);
+            unsafe {
+                ds_moe_stage_full_fill(
+                    (base_addr + i * SLOT_BYTES) as *mut u8,
+                    parts.as_ptr(),
+                    0,
+                    1,
+                );
+            }
+        });
+        #[cfg(feature = "recipe-prefill")]
+        for p in &parts {
+            tp2::release_host_pages(weights, &p.map(|q| q as *const c_void));
+        }
+        for (i, &k) in keys.iter().enumerate() {
+            table.insert(k, base_addr + i * SLOT_BYTES);
+        }
+        total += ids.len();
+    }
+    eprintln!(
+        "cold plan: {total} experts ({:.1} GiB) pinned in {:.0} s from {path}",
+        (total * SLOT_BYTES) as f64 / (1u64 << 30) as f64,
+        started.elapsed().as_secs_f64()
+    );
+    COLD.set(table)
+        .map_err(|_| anyhow::anyhow!("cold plan loaded twice"))?;
+    Ok(())
 }
 
 /// Byte layout of one device's resident decode descriptors.

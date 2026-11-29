@@ -720,6 +720,15 @@ extern "C" int ds_moe_stage_full_commit(FullUploads *state, void *slot) {
     return int(recorded);
 }
 
+// Pinned, portable, mapped host memory for cold experts: kernels on either
+// GPU read it over PCIe through UVA; nothing is uploaded per chunk.
+extern "C" int ds_cold_alloc(size_t bytes, void **ptr) {
+    return int(cudaHostAlloc(ptr, bytes, cudaHostAllocPortable | cudaHostAllocMapped));
+}
+extern "C" void ds_cold_free(void *ptr) {
+    if (ptr) cudaFreeHost(ptr);
+}
+
 extern "C" int ds_moe_upload(char *slot, const void *const *parts) {
     return ds_moe_upload_parts(slot, parts, 1);
 }
