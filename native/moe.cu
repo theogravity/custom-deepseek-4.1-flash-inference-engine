@@ -690,6 +690,91 @@ extern "C" int ds_slot_table_read(int device, const void *table, int entries, un
     return int(rc);
 }
 
+// Device-side decode descriptor build: from per-token (expert, weight) pairs
+// and the slot table, produce the expert-major RoutedRow list and the Job
+// list exactly as the host path does (stable counting sort by expert, rank =
+// number of the token's experts with a lower index, jobs of `job_size` rows
+// per expert, weights rounded through f16). One block; thread e owns expert e.
+// `parity` -1 takes every expert, 0/1 only experts with that parity (the
+// expert-parallel split). `staged` numbers outputs sequentially (peer compact
+// buffer) instead of token*K+rank. counts[0] = rows, counts[1] = jobs,
+// counts[2] = routes whose expert has no slot.
+template <int E, int K>
+__global__ void build_decode_descriptors(const float *packed, int batch, const unsigned long long *slots,
+                                         int parity, int staged, int job_size, Job *jobs,
+                                         RoutedRow *rows, int *counts) {
+    __shared__ int count[E];
+    __shared__ int row_off[E];
+    __shared__ int job_off[E];
+    __shared__ int missing;
+    const int e = threadIdx.x;
+    if (e == 0) missing = 0;
+    int c = 0;
+    const bool mine = parity < 0 || (e & 1) == parity;
+    if (mine)
+        for (int t = 0; t < batch; ++t)
+            for (int k = 0; k < K; ++k)
+                if (__float_as_int(packed[(size_t(t) * K + k) * 2]) == e) ++c;
+    count[e] = c;
+    __syncthreads();
+    // Exclusive prefix sums (serial on thread 0; E is small).
+    if (e == 0) {
+        int r = 0, j = 0;
+        for (int i = 0; i < E; ++i) {
+            row_off[i] = r; job_off[i] = j;
+            r += count[i];
+            j += (count[i] + job_size - 1) / job_size;
+        }
+        counts[0] = r; counts[1] = j;
+    }
+    __syncthreads();
+    if (mine && c > 0) {
+        const char *slot = reinterpret_cast<const char *>(slots[e]);
+        if (!slot) atomicOr(&missing, 1);
+        int r = row_off[e];
+        for (int t = 0; t < batch; ++t) {
+            for (int k = 0; k < K; ++k) {
+                if (__float_as_int(packed[(size_t(t) * K + k) * 2]) != e) continue;
+                // rank: this token's experts with a lower index.
+                int rank = 0;
+                for (int k2 = 0; k2 < K; ++k2) {
+                    int e2 = __float_as_int(packed[(size_t(t) * K + k2) * 2]);
+                    if (e2 < e) ++rank;
+                }
+                RoutedRow row;
+                row.expert = slot;
+                row.token = t;
+                row.output = staged ? r : t * K + rank;
+                row.weight = __half2float(__float2half(packed[(size_t(t) * K + k) * 2 + 1]));
+                rows[r++] = row;
+            }
+        }
+        int j = job_off[e];
+        for (int start = row_off[e]; start < row_off[e] + c; start += job_size) {
+            Job job;
+            job.expert = slot;
+            job.begin = start;
+            job.count = min(job_size, row_off[e] + c - start);
+            jobs[j++] = job;
+        }
+    }
+    __syncthreads();
+    if (e == 0) counts[2] = missing;
+}
+
+extern "C" int ds_moe_build_decode(const float *packed, int batch, int experts, int top_k,
+                                   const void *slots, int parity, int staged, int job_size,
+                                   void *jobs, void *rows, int *counts) {
+    if (!packed || !slots || !jobs || !rows || !counts || batch <= 0) return int(cudaErrorInvalidValue);
+    if (experts == 384 && top_k == 6)
+        build_decode_descriptors<384, 6><<<1, 384>>>(packed, batch,
+            static_cast<const unsigned long long *>(slots), parity, staged, job_size,
+            static_cast<Job *>(jobs), static_cast<RoutedRow *>(rows), counts);
+    else
+        return int(cudaErrorInvalidValue);
+    return int(cudaGetLastError());
+}
+
 // GPU router for prompt chunks: per token, the checkpoint's top-k over
 // score = sqrt(max(l,0) + log1p(exp(-|l|))) + bias with the CPU path's order
 // (strictly greater replaces; equal scores keep the lower expert first) and

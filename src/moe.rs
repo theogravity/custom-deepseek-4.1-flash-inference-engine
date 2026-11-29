@@ -54,6 +54,19 @@ unsafe extern "C" {
     fn ds_slot_table_free(device: i32, table: *mut c_void);
     fn ds_slot_table_set(table: *mut c_void, index: i32, value: u64) -> i32;
     fn ds_slot_table_read(device: i32, table: *const c_void, entries: i32, host: *mut u64) -> i32;
+    fn ds_moe_build_decode(
+        packed: *const f32,
+        batch: i32,
+        experts: i32,
+        top_k: i32,
+        slots: *const c_void,
+        parity: i32,
+        staged: i32,
+        job_size: i32,
+        jobs: *mut c_void,
+        rows: *mut c_void,
+        counts: *mut i32,
+    ) -> i32;
     fn ds_moe_route_topk(
         logits: *const f32,
         bias: *const f32,
@@ -1112,6 +1125,154 @@ pub(crate) fn slot_table_verify() -> bool {
     *ON.get_or_init(|| std::env::var("DS4_SLOT_TABLE_VERIFY").as_deref() == Ok("1"))
 }
 
+/// `DS4_GPU_DISPATCH_VERIFY=1`: build the decode descriptors on the GPU from
+/// the host routes and the slot table, and compare them with the host build.
+pub(crate) fn gpu_dispatch_verify() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_GPU_DISPATCH_VERIFY").as_deref() == Ok("1"))
+}
+
+/// Upload the host routes as (expert bits, weight) pairs in token order, run
+/// the device build for one device's partition and compare it with what the
+/// host dispatch would build for the same routes.
+fn verify_device_build<const E: usize, const K: usize>(
+    rt: &mut Runtime,
+    layer: Layer,
+    routes: &[Route],
+    batch: usize,
+    parity: i32,
+    staged: bool,
+) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CHECKS: AtomicU64 = AtomicU64::new(0);
+    static BAD: AtomicU64 = AtomicU64::new(0);
+    let device = rt.device;
+    let cache = rt.moe_cache.device(device)?;
+    if cache.slot_table.is_null() {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED
+            .call_once(|| eprintln!("gpu dispatch verify: device {device} has no slot table yet"));
+        return Ok(());
+    }
+    // The kernel indexes the table by expert within this layer.
+    let table = unsafe {
+        (cache.slot_table as *const u64).add(frequency_index(Key(layer, 0, SlotFormat::Full)))
+    } as *const c_void;
+    // Packed host routes, token-major with the token's K experts in ascending order.
+    let mut packed = vec![0f32; batch * K * 2];
+    let mut per_token: Vec<Vec<&Route>> = vec![Vec::new(); batch];
+    for r in routes {
+        per_token[r.token].push(r);
+    }
+    for (t, list) in per_token.iter_mut().enumerate() {
+        list.sort_by_key(|r| r.expert);
+        for (k, r) in list.iter().enumerate() {
+            packed[(t * K + k) * 2] = f32::from_bits(r.expert as u32);
+            packed[(t * K + k) * 2 + 1] = r.weight;
+        }
+    }
+    let packed_dev = rt.to_device(&packed)?;
+    let max_rows = batch * K;
+    let job_size = 16;
+    let jobs_dev = rt.buffer((max_rows * size_of::<Job>()).div_ceil(4))?;
+    let rows_dev = rt.buffer((max_rows * size_of::<RoutedRow>()).div_ceil(4))?;
+    let mut counts_dev = rt.buffer(4)?;
+    cuda(unsafe {
+        ds_moe_build_decode(
+            packed_dev.as_ptr(),
+            batch as i32,
+            E as i32,
+            K as i32,
+            table,
+            parity,
+            staged.into(),
+            job_size,
+            jobs_dev.as_ptr() as *mut c_void,
+            rows_dev.as_ptr() as *mut c_void,
+            counts_dev.as_mut_ptr() as *mut i32,
+        )
+    })?;
+    let counts = rt.to_host(&counts_dev)?;
+    let (n_rows, n_jobs, missing) = (
+        counts[0].to_bits() as i32,
+        counts[1].to_bits() as i32,
+        counts[2].to_bits() as i32,
+    );
+    // Expected rows: the host's partition in expert-major, token-ascending order.
+    let mut expected: Vec<&Route> = routes
+        .iter()
+        .filter(|r| parity < 0 || (r.expert & 1) as i32 == parity)
+        .collect();
+    expected.sort_by_key(|r| (r.expert, r.token));
+    let rows_host = rt.to_host(&rows_dev)?;
+    let rows_bytes: &[u8] =
+        unsafe { std::slice::from_raw_parts(rows_host.as_ptr().cast(), rows_host.len() * 4) };
+    let mut bad = 0u64;
+    if n_rows as usize != expected.len() {
+        bad += 1;
+    } else {
+        let cache = rt.moe_cache.device(device)?;
+        for (i, r) in expected.iter().enumerate() {
+            let off = i * size_of::<RoutedRow>();
+            let rec = &rows_bytes[off..off + size_of::<RoutedRow>()];
+            let expert_ptr = u64::from_ne_bytes(rec[0..8].try_into().unwrap());
+            let token = i32::from_ne_bytes(rec[8..12].try_into().unwrap());
+            let output = i32::from_ne_bytes(rec[12..16].try_into().unwrap());
+            let weight = f32::from_ne_bytes(rec[16..20].try_into().unwrap());
+            let slot = cache
+                .slots
+                .get(&layer.full(r.expert))
+                .map_or(0, |(s, _)| *s as u64);
+            let want_output = if staged {
+                i as i32
+            } else {
+                (r.token * K + r.rank) as i32
+            };
+            let want_weight = half::f16::from_f32(r.weight).to_f32();
+            if expert_ptr != slot
+                || token != r.token as i32
+                || output != want_output
+                || weight.to_bits() != want_weight.to_bits()
+            {
+                if bad == 0 {
+                    eprintln!(
+                        "gpu dispatch verify mismatch: row {i} expert {} got ptr {expert_ptr:#x} token {token} output {output} weight {weight:e}; want ptr {slot:#x} token {} output {want_output} weight {want_weight:e}",
+                        r.expert, r.token
+                    );
+                }
+                bad += 1;
+            }
+        }
+    }
+    let expected_jobs: usize = {
+        let mut n = 0;
+        let mut i = 0;
+        while i < expected.len() {
+            let e = expected[i].expert;
+            let mut j = i;
+            while j < expected.len() && expected[j].expert == e {
+                j += 1;
+            }
+            n += (j - i).div_ceil(job_size as usize);
+            i = j;
+        }
+        n
+    };
+    if n_jobs as usize != expected_jobs {
+        bad += 1;
+    }
+    let checks = CHECKS.fetch_add(1, Relaxed) + 1;
+    let total_bad = BAD.fetch_add(bad, Relaxed) + bad;
+    if bad > 0 || checks == 1 || checks % 400 == 0 {
+        eprintln!(
+            "gpu dispatch verify: layer {:?} parity {parity} rows {n_rows}/{} jobs {n_jobs}/{expected_jobs} missing {missing} bad {bad}; cumulative checks {checks} bad {total_bad}",
+            frequency_index(Key(layer, 0, SlotFormat::Full)) / EXPERTS,
+            expected.len()
+        );
+    }
+    Ok(())
+}
+
 /// `DS4_ROUTER_VERIFY=1`: also run the CPU router and log how the GPU routes differ.
 fn router_verify() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1549,6 +1710,17 @@ fn forward<const E: usize, const K: usize>(
     } else {
         None
     };
+    if gpu_dispatch_verify() && !rt.target_prefill && E == EXPERTS && K == TOP_K && gpu_slot_table()
+    {
+        verify_device_build::<E, K>(
+            rt,
+            layer,
+            &routes,
+            batch,
+            if parallel { 0 } else { -1 },
+            false,
+        )?;
+    }
     let device = rt.moe_cache.device(rt.device)?;
     let cuda_graph = !rt.target_prefill && device.cuda_graph;
     let mut primary = Placement::prepare(device, layer, local, false)?;
