@@ -324,10 +324,18 @@ impl MoeCache {
         let Some(cache) = cache else {
             return Ok(());
         };
+        let mut evicted = 0usize;
         while released < missing && !cache.slots.is_empty() {
             let (slot, size) = cache.evict_slot(u64::MAX)?;
             released += size;
+            evicted += 1;
             unsafe { ds_slot_free(device, slot as *mut c_void) };
+        }
+        if evicted > 0 && reserve_log() {
+            eprintln!(
+                "reserve device={device} bytes={bytes} free={free} missing={missing} released={released} evicted={evicted} slots_left={}",
+                cache.slots.len()
+            );
         }
         Ok(())
     }
@@ -1224,6 +1232,13 @@ fn route_rows<const E: usize, const K: usize>(
 fn gpu_router() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_GPU_ROUTER").as_deref() == Ok("1"))
+}
+
+/// `DS4_RESERVE_LOG=1`: log every expert-cache eviction made to reserve VRAM
+/// for a transient allocation (diagnostic).
+fn reserve_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_RESERVE_LOG").as_deref() == Ok("1"))
 }
 
 /// `DS4_FULL_PREAD=1`: before a full-slot upload in a wide prompt group, read
