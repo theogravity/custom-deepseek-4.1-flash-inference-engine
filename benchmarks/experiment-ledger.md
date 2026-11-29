@@ -90,6 +90,16 @@ NVTX-attributed Nsight profile of steady 196k chunks (round 11): GPUs 17% busy d
 |---|---|---|---|
 | No pool reclaim in the prompt rank-shard capacity check (shortfalls evict a shard instead; decode keeps the reclaim) | `DS4_RANK_RECLAIM=0` (new default; 1 restores) | Parity hashes identical. Fresh-process pairs, on → off: 196k 27.17 / 27.11 → 24.87 / 23.74 s; 16k and 60k flat; steady chunk 1,045 → 957 ms (−8%), reclaim 214 → 0 ms, uploads 51 → 34 per chunk. Warm-server pair: 16k 4.40 → 4.74, 60k 13.2 / 10.5 → 12.0 / 9.7, 196k 29.3 → 27.8 s | **Kept**, default, round 12. Fresh-process 196k gate 3/3 clean |
 
+## Full-slot prompt path: per-device host threads (2026-11-29)
+
+Phase timing of the full-slot tails after two six-client waves (`DS4_PREFILL_TIMING=1`, `DS4_MOE_STATS=1`): a 2,112-row chunk took 1,176 ms, 933 of it in the MoE phase with 436 full-slot uploads (5.8 GB, synchronous `cudaMemcpy` from the page cache); 4,160 rows 1,788 / 1,470 ms / 606 uploads; 8,192 rows 3,259 / 2,644 ms / 1,012 uploads. The two devices' placements ran back to back on one host thread, so each GPU idled while the other's misses uploaded.
+
+| Experiment | Config | Result | Verdict |
+|---|---|---|---|
+| Peer and primary placements on separate scoped threads (as the TP2 rank threads do), one `Dispatch` shared by pointer | `DS4_PROMPT_THREADS=1` | Tails after a six-client wave, off → on (2 alternating pairs): 1k 0.79 / 0.72 → 0.56 / 0.61 s; 2k 0.90 / 0.85 → 0.74 / 0.79; 4k 1.65 / 1.58 → 1.44 / 1.46; 8k 2.89 / 3.16 → 2.88 / 2.86; 12.7k 4.18 / 4.19 → 3.54 / 3.52; 16k 4.35 / 4.37 → 3.86 / 3.82; the six-client wave after the tails 441 / 460 → 467 / 474 tok/s; no faults | **Kept**, default, round 17 |
+
+Next on this path: the uploads themselves (pageable `cudaMemcpy` at ~12 GB/s per GPU; a pinned ring with `cudaMemcpyAsync` could roughly double it), and the S8B kernels at ~33 rows per expert (far from their 128-row tiles).
+
 ## TP2 collect: peer-side push raced with the owner's free (2026-11-29)
 
 Found by the new agent-turn benchmark (`/tmp/c46/tailq.sh`: fresh server, 11k warm-up, one six-client wave, then fresh prompts 1k–16k): TP2 prompts of 12.6k / 16.4k tokens right after a decode wave faulted in 4 of 5 runs on rounds 13, 14 and 15 alike (Xid 31 "MMU Fault: ENGINE CE5" on the second Blackwell, surfacing as `CUDA Engram unpack failed (719)`), while every fresh-process 196k gate and the warm-server protocol (two waves, then 15.8k / 60k / 196k) had passed. Reproducer `/tmp/c46/rep16.sh` (warm-up, one wave, 12.6k then 16.4k).

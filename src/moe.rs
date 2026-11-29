@@ -1188,6 +1188,13 @@ fn gpu_router() -> bool {
     *ON.get_or_init(|| std::env::var("DS4_GPU_ROUTER").as_deref() == Ok("1"))
 }
 
+/// `DS4_PROMPT_THREADS` (default 1): run the two devices' full-slot prompt
+/// placements (acquires and launches) on separate host threads.
+fn prompt_threads() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_PROMPT_THREADS").as_deref() != Ok("0"))
+}
+
 /// `DS4_WIDE_STAGE` (default 1): stage wide prompt batches (>128 rows) of
 /// backbone layers through the peer's compact buffers instead of direct peer
 /// reads and writes (the direct path faulted on the full-slot prompt tails).
@@ -1941,16 +1948,20 @@ struct PeerBuffers {
 struct Dispatch<'a> {
     weights: &'a Weights,
     layer: Layer,
-    x: &'a Dev,
-    weighted: &'a mut Dev,
+    x: *const f32,
+    weighted: *mut f32,
     top_k: usize,
     recipe_eligible: bool,
     cuda_graph: bool,
 }
+// The pointers address buffers that outlive the dispatch; the two device
+// placements only read them (kernel arguments), so one dispatch can drive
+// both devices' threads.
+unsafe impl Sync for Dispatch<'_> {}
 
 impl Dispatch<'_> {
     fn run_group(
-        &mut self,
+        &self,
         device: &mut DeviceCache,
         routes: &[Route],
         capacity: usize,
@@ -1999,8 +2010,8 @@ impl Dispatch<'_> {
                 jobs.len() as i32,
                 rows.as_ptr(),
                 rows.len() as i32,
-                staged.map_or(self.x.as_ptr(), |p| p.x.cast_const()),
-                staged.map_or_else(|| self.weighted.as_mut_ptr(), |p| p.output),
+                staged.map_or(self.x, |p| p.x.cast_const()),
+                staged.map_or(self.weighted, |p| p.output),
                 i32::from(matches!(self.layer, Layer::Draft(_))),
                 splits,
                 device.inline_metadata.into(),
@@ -2036,6 +2047,10 @@ fn logical_plan(routes: &[Route], verification: bool) -> (usize, i32) {
     let splits = if verification || jobs < 32 { 8 } else { 2 };
     (rows, splits)
 }
+
+// The staged peer buffers are device pointers owned by the peer link; a
+// placement is driven by exactly one thread at a time.
+unsafe impl Send for Placement {}
 
 struct Placement {
     device: i32,
@@ -2073,8 +2088,8 @@ impl Placement {
 
     fn run(
         &mut self,
-        cache: &mut MoeCache,
-        dispatch: &mut Dispatch<'_>,
+        device: &mut DeviceCache,
+        dispatch: &Dispatch<'_>,
         mut rows: &[Route],
         splits: i32,
         select: bool,
@@ -2085,7 +2100,6 @@ impl Placement {
         if select {
             cuda(unsafe { cudaSetDevice(self.device) })?;
         }
-        let device = cache.device(self.device)?;
         while !rows.is_empty() {
             let (n, _) = group_shape(rows, self.capacity);
             let staged = self.staged.map(|p| PeerBuffers {
@@ -2321,48 +2335,103 @@ fn forward<const E: usize, const K: usize>(
     } else {
         None
     };
-    let mut dispatch = Dispatch {
+    let dispatch = Dispatch {
         weights: &rt.weights,
         layer,
-        x,
-        weighted: &mut weighted,
+        x: x.as_ptr(),
+        weighted: weighted.as_mut_ptr(),
         top_k: K,
         recipe_eligible: rt.target_prefill && batch >= 128 && matches!(layer, Layer::Backbone(_)),
         cuda_graph,
     };
+    // Logical groups (fixed arithmetic boundaries) with each device's share.
+    let verify = rt.verification && matches!(layer, Layer::Backbone(_));
+    let mut plan: Vec<(usize, usize, usize, usize, i32)> = Vec::new();
     let (mut begin, mut ni, mut pi) = (0, 0, 0);
     while begin < routes.len() {
-        let (count, splits) = logical_plan(
-            &routes[begin..],
-            rt.verification && matches!(layer, Layer::Backbone(_)),
-        );
-        let nr = if let Some(peer) = &mut peer {
-            let n = routes[begin..begin + count]
+        let (count, splits) = logical_plan(&routes[begin..], verify);
+        let nr = if peer.is_some() {
+            routes[begin..begin + count]
                 .iter()
                 .filter(|r| r.expert % 2 != 0)
-                .count();
-            peer.run(
-                &mut rt.moe_cache,
-                &mut dispatch,
-                &remote[pi..pi + n],
-                splits,
-                true,
-            )?;
-            pi += n;
-            n
+                .count()
         } else {
             0
         };
-        let n = count - nr;
-        primary.run(
-            &mut rt.moe_cache,
-            &mut dispatch,
-            &local[ni..ni + n],
-            splits,
-            parallel,
-        )?;
-        ni += n;
+        plan.push((ni, count - nr, pi, nr, splits));
+        ni += count - nr;
+        pi += nr;
         begin += count;
+    }
+    let threaded = prompt_threads() && rt.target_prefill && batch >= 128 && peer.is_some();
+    if threaded {
+        // Wide prompt batches on full slots: each device stages its misses
+        // and launches its groups on its own thread, so the two uploads
+        // streams overlap instead of alternating on one host thread.
+        let primary_id = rt.device;
+        let [Some(primary_cache), Some(peer_cache)] = rt
+            .moe_cache
+            .devices
+            .get_disjoint_mut([&primary_id, &peer_id])
+        else {
+            bail!("missing MoE device cache");
+        };
+        let peer_place = peer.as_mut().unwrap();
+        let dispatch_ref = &dispatch;
+        let plan_ref = &plan;
+        let result = std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .spawn_scoped(scope, move || -> Result<()> {
+                    for &(_, _, pi, nr, splits) in plan_ref {
+                        peer_place.run(
+                            peer_cache,
+                            dispatch_ref,
+                            &remote[pi..pi + nr],
+                            splits,
+                            true,
+                        )?;
+                    }
+                    Ok(())
+                })
+                .context("starting the peer expert worker")?;
+            let local_result = (|| -> Result<()> {
+                for &(ni, nl, _, _, splits) in plan_ref {
+                    primary.run(
+                        primary_cache,
+                        dispatch_ref,
+                        &local[ni..ni + nl],
+                        splits,
+                        true,
+                    )?;
+                }
+                Ok(())
+            })();
+            let peer_result = worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("peer expert worker panicked"))?;
+            local_result.and(peer_result)
+        });
+        cuda(unsafe { cudaSetDevice(primary_id) })?;
+        result?;
+    } else {
+        for &(ni, nl, pi, nr, splits) in &plan {
+            if let Some(peer) = &mut peer {
+                peer.run(
+                    rt.moe_cache.device(peer_id)?,
+                    &dispatch,
+                    &remote[pi..pi + nr],
+                    splits,
+                    true,
+                )?;
+            }
+            primary.run(
+                rt.moe_cache.device(rt.device)?,
+                &dispatch,
+                &local[ni..ni + nl],
+                splits,
+                parallel,
+            )?;
+        }
     }
     if let Some(work) = peer_work {
         let link = work.0;
