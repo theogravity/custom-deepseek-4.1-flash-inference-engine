@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round9-20261129}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round10-20261129}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -48,5 +48,5 @@ services:
       DS4_EXPERT_PREAD: "${DS4_EXPERT_PREAD:-1}"
       # Cut prompt rank shards from resident full slots on either GPU (bit-exact; first chunk after decode 13 -> 6 s).
       DS4_TP2_SHARD_FROM_FULL: "${DS4_TP2_SHARD_FROM_FULL:-1}"
-      DS4_HOST_PAGE_POLICY: "${DS4_HOST_PAGE_POLICY:-keep}"
+      DS4_HOST_PAGE_POLICY: "${DS4_HOST_PAGE_POLICY:-cold}"
     command: ["serve", "--host", "0.0.0.0", "--port", "8001", "--served-model-name", "DeepSeek V4.1 Flash", "--max-model-len", "524288", "--chunk-size", "${DS4_PREFILL_CHUNK:-8192}"]

@@ -963,6 +963,7 @@ impl Model {
             && !skip_replay
             && (interruptible || pos + n > horizon.saturating_sub(128));
         self.rt.moe_cache.set_prompt_remaining(prompt.len() - pos);
+        crate::runtime::phase::reset();
         let chunk_timer = crate::runtime::phase::start();
         self.rt.target_prefill = true;
         let skip_decoder = skip_replay

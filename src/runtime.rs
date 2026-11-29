@@ -200,6 +200,15 @@ pub(crate) mod phase {
             NS[id].fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
         }
     }
+    /// Discard phase time accumulated since the last report (decode steps
+    /// between prompt chunks add to the same counters).
+    pub(crate) fn reset() {
+        if start().is_some() {
+            for ns in &NS {
+                ns.store(0, Relaxed);
+            }
+        }
+    }
     pub(crate) fn report(started: Option<Instant>, label: &str) {
         let Some(t) = started else { return };
         let parts: Vec<String> = NAMES

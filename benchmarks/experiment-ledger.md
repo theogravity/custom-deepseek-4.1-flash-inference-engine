@@ -59,6 +59,16 @@ Residency census (`DS4_RESIDENCY_CENSUS=1`, `fincore`): routed experts total 190
 |---|---|---|---|
 | Cut rank shards from resident full slots: own GPU by device copies on the null stream; peer GPU via a builder stream (temp shard, one peer push, events both ways) with the layer's full slots protected from eviction while its rank threads run | `DS4_TP2_SHARD_FROM_FULL=1` | Parity hashes identical; 0 byte mismatches over ~14k GPU-built shards (`DS4_SHARD_VERIFY`); repro 6/6. Warm-server means of 3 pairs, off → on: 11k 13.3 → 12.9; **16k after decode 18.1 → 10.9 s (3/3)**; 60k 17.8 → 19.2, 11.6 → 11.1; 196k 30.2 → 30.5; sequence 77.7 → 71.7 s (−8%). First chunk after decode: ~9,100 of ~11,100 shards from VRAM, tp2_ranks 7.1–9.2 → 1.4–1.9 s, chunk 12.5–14.5 → 5.0–7.5 s; Engram (5 s, NVMe rows) now dominates it | **Kept**, default, live as `tp2-round9-20261129` |
 
+## Host page policy and shard share under shard-from-full (2026-11-29)
+
+Warm-server arms on round 9 (`DS4_TP2_SHARD_FROM_FULL=1`). **Measurement trap:** these arms ran with `DS4_RESIDENCY_CENSUS=1`, which scans ~46M pages with `mincore` at layer 0 of every prompt chunk, ~0.5 s per chunk (~12 s over a 196k prompt, ~3.5 s over 60k). The 60k/196k figures below carry that cost; round 9's own arms did not. The clean keep-vs-cold A/B (census off) follows.
+
+| Experiment | Config | Result | Verdict |
+|---|---|---|---|
+| `MADV_PAGEOUT` + `FADV_DONTNEED` of an expert's host pages when it gets a full GPU slot | `DS4_HOST_PAGE_POLICY=drop` | 16k after decode 7.4 / 7.5 s (round 9: 10.9); 60k 20.7 / 21.3, 16.8 / 18.4; 196k 45.8 / 45.9 (census on). Experts in RAM 50 GiB after the run, Engram 101–103 GiB | Rejected: harsher than `cold`, no advantage |
+| `MADV_COLD` of those pages | `DS4_HOST_PAGE_POLICY=cold` | Census on: 16k after decode 5.5 / 7.1 s, 196k 41.4 / 44.7 (~12 s of census). **Census off, means of 3 pairs vs `keep`:** 11k 14.2 vs 12.3; 16k after decode **4.9 vs 12.3** (4.8 / 4.9 / 4.9 vs 11.9 / 11.7 / 13.3); 60k 12.9 vs 19.4 and 10.2 vs 14.2; 196k 28.6 vs 30.6; sequence **56.6 vs 76.5 s (−26%)**. First chunk after decode 2.5 vs 7.3 s, Engram 0.07 vs 4.1 s. Engram 102 GiB resident after each run | **Kept**, default, round 10 |
+| Prompt shard share 0.3 and 0 under `cold` | `DS4_PREFILL_SHARD_SHARE=0.3` / `0` | Share 0.3: 16k 6.6, 60k 20.1 / 18.3, 196k 55.4 s; the 196k prompt streamed 84,841 shards over its 24 chunks vs 8,778 at share 0.7 (rank capacity too small, every chunk re-streams); share 0: 196k 59.4 s | Rejected: 0.7 stays |
+
 ## Cold expert reads after decode (2026-11-29)
 
 Warm-server protocol (C6 waves, then cold 16k / 60k / 60k / 196k in the same process), round-7 image plus sampled top-k. The first 8k chunk after decode spent 21.5 s, mostly `stage_fill` (35.5 s summed): the copy threads page-faulted cold experts through the mapping in 128 KiB readahead windows, and the disk delivered ~2 GB/s. The model drive was also on a Gen4 link; it now runs Gen5 x4 (single-thread direct sequential read 10 GB/s). All arms below follow one discarded arm that re-warmed the page cache after a reboot.
