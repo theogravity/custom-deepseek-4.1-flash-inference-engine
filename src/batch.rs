@@ -25,6 +25,14 @@ pub(crate) fn target_batch_stats() -> (u64, usize) {
     )
 }
 
+/// `DS4_DECODE_PIPELINE=1`: decode batches of two or more sessions run as two
+/// interleaved micro-batches so one lane's router read-back overlaps the
+/// other lane's kernels.
+fn decode_pipeline() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_DECODE_PIPELINE").as_deref() == Ok("1"))
+}
+
 fn history<'a>(item: &ForwardItem<'a>) -> Result<&'a [u32]> {
     ensure!(
         item.rows > 0 && item.logit_rows <= item.rows,
@@ -139,7 +147,246 @@ impl Model {
                 );
             }
         }
+        if decode_pipeline() && !self.rt.target_prefill && !skip_decoder && items.len() >= 2 {
+            return self.forward_layers_lanes(items, ids);
+        }
         self.forward_layers(items, ids, skip_decoder, None)
+    }
+
+    /// Decode with two interleaved micro-batches (lanes). Per layer, both
+    /// lanes' attention is queued before either lane's MoE, so one lane's
+    /// router read-back and CPU routing overlap the other lane's kernels. Per
+    /// token the arithmetic is the same as the single batch; only the row
+    /// count of each dense GEMM changes.
+    fn forward_layers_lanes(
+        &mut self,
+        items: &mut [&mut ForwardItem<'_>],
+        ids: &[u32],
+    ) -> Result<Vec<Result<Target>>> {
+        struct Lane<'i, 'b, 'a> {
+            items: &'i mut [&'b mut ForwardItem<'a>],
+            ids_start: usize,
+            rows: usize,
+            errors: Vec<Option<anyhow::Error>>,
+            h: Dev,
+            mix: Dev,
+            gathered: Option<EngramRows>,
+            features: Option<Dev>,
+            capture: bool,
+            dead: bool,
+        }
+        let split = items.len().div_ceil(2);
+        let (first, second) = items.split_at_mut(split);
+        let rows_first: usize = first.iter().map(|s| s.rows).sum();
+        ensure!(rows_first <= ids.len(), "lane rows exceed ids");
+        self.rt.layer(0)?;
+        let mut lanes = Vec::with_capacity(2);
+        for (lane_items, ids_start) in [(first, 0), (second, rows_first)] {
+            let rows: usize = lane_items.iter().map(|s| s.rows).sum();
+            let lane_ids = &ids[ids_start..ids_start + rows];
+            let h = residual::embed(&mut self.rt, lane_ids)?;
+            let mix = residual::initial_mix(&mut self.rt, rows)?;
+            lanes.push(Lane {
+                errors: (0..lane_items.len()).map(|_| None).collect(),
+                capture: lane_items.iter().any(|s| s.capture_features),
+                items: lane_items,
+                ids_start,
+                rows,
+                h,
+                mix,
+                gathered: None,
+                features: None,
+                dead: false,
+            });
+        }
+        let _ = ids;
+        for layer in 0..40 {
+            let stem = format!("layers.{layer}");
+            if layer == 20 {
+                self.rt.layer(layer)?;
+                for lane in lanes.iter_mut().filter(|l| !l.dead) {
+                    let h = std::mem::replace(&mut lane.h, self.rt.buffer(1)?);
+                    let mix = std::mem::replace(&mut lane.mix, self.rt.buffer(1)?);
+                    lane.h = self.rt.move_activation(h)?;
+                    lane.mix = self.rt.move_activation(mix)?;
+                    self.rt.debug_sync("lane layer-20 activation move")?;
+                }
+            }
+            // Attention for both lanes first.
+            for lane in lanes.iter_mut().filter(|l| !l.dead) {
+                if let Some(engram) = lane.gathered.take() {
+                    engram.apply(&mut self.rt, &mut lane.h)?;
+                }
+                if lane.capture && layer >= 37 {
+                    if layer == 37 {
+                        lane.features = Some(self.rt.buffer(lane.rows * 3 * DIM)?);
+                    }
+                    residual::capture(
+                        &self.rt,
+                        &lane.h,
+                        lane.features.as_mut().unwrap(),
+                        layer - 37,
+                        lane.rows,
+                    )?;
+                }
+                let x = residual::prepare(
+                    &mut self.rt,
+                    &stem,
+                    "attn",
+                    &lane.h,
+                    &mut lane.mix,
+                    lane.rows,
+                )?;
+                let t = crate::runtime::phase::start();
+                let y = attend(&mut self.rt, lane.items, &mut lane.errors, layer, &x)?;
+                crate::runtime::phase::add(crate::runtime::phase::ATTENTION, t);
+                self.rt.debug_sync(&format!(
+                    "lane attention layer {layer} rows {} items {}",
+                    lane.rows,
+                    lane.items.len()
+                ))?;
+                if lane.errors.iter().all(Option::is_some) {
+                    lane.dead = true;
+                    continue;
+                }
+                residual::expand(&self.rt, &mut lane.h, &y, &lane.mix, lane.rows)?;
+                if matches!(layer, 0 | 13) {
+                    for s in lane.items.iter() {
+                        let next = self.engram.gather(
+                            &self.rt.weights,
+                            layer + 1,
+                            s.ids,
+                            s.pos,
+                            s.rows,
+                        )?;
+                        if let Some(all) = &mut lane.gathered {
+                            all.append(next);
+                        } else {
+                            lane.gathered = Some(next);
+                        }
+                    }
+                }
+            }
+            // Then both lanes' MoE: lane B's kernels are queued while lane A
+            // waits for its router scores, and vice versa for the experts.
+            for lane in lanes.iter_mut().filter(|l| !l.dead) {
+                let x = residual::prepare(
+                    &mut self.rt,
+                    &stem,
+                    "ffn",
+                    &lane.h,
+                    &mut lane.mix,
+                    lane.rows,
+                )?;
+                let t = crate::runtime::phase::start();
+                let y = moe::forward_dev(&mut self.rt, layer, &x, lane.rows)?;
+                crate::runtime::phase::add(crate::runtime::phase::MOE, t);
+                self.rt
+                    .debug_sync(&format!("lane moe layer {layer} rows {}", lane.rows))?;
+                residual::expand(&self.rt, &mut lane.h, &y, &lane.mix, lane.rows)?;
+                self.rt.debug_sync(&format!("lane expand layer {layer}"))?;
+            }
+            if lanes.iter().all(|l| l.dead) {
+                break;
+            }
+        }
+        let total_items: usize = lanes.iter().map(|l| l.items.len()).sum();
+        let mut out = Vec::with_capacity(total_items);
+        for lane in lanes.iter_mut() {
+            if lane.dead {
+                for e in lane.errors.iter_mut() {
+                    out.push(Err(e
+                        .take()
+                        .unwrap_or_else(|| anyhow::anyhow!("lane failed"))));
+                }
+                continue;
+            }
+            for (s, error) in lane.items.iter_mut().zip(&lane.errors) {
+                if error.is_some() {
+                    s.logit_rows = 0;
+                    s.capture_features = false;
+                }
+            }
+            let logits_to_return: usize = lane.items.iter().map(|s| s.logit_rows).sum();
+            let mut logits = None;
+            if logits_to_return > 0 {
+                let inputs = if logits_to_return == lane.rows || lane.items.len() == 1 {
+                    residual::readout(
+                        &mut self.rt,
+                        &lane.h,
+                        &mut lane.mix,
+                        "norm.weight",
+                        lane.rows - logits_to_return,
+                        logits_to_return,
+                    )?
+                } else {
+                    let mut selected = self.rt.buffer(logits_to_return * DIM)?;
+                    let (mut end, mut dst) = (0, 0);
+                    for s in lane.items.iter() {
+                        end += s.rows;
+                        if s.logit_rows == 0 {
+                            continue;
+                        }
+                        let input = residual::readout(
+                            &mut self.rt,
+                            &lane.h,
+                            &mut lane.mix,
+                            "norm.weight",
+                            end - s.logit_rows,
+                            s.logit_rows,
+                        )?;
+                        self.rt.copy_into(&mut selected, dst, &input)?;
+                        dst += input.len();
+                    }
+                    selected
+                };
+                logits = Some(
+                    self.rt
+                        .linear_dev("head.weight", &inputs, logits_to_return, 1)?,
+                );
+            }
+            let mut feature_offset = 0;
+            let mut logit_offset = 0;
+            for (s, error) in lane.items.iter().zip(lane.errors.iter_mut()) {
+                let feature_len = s.rows * 3 * DIM;
+                let logit_len = s.logit_rows * 129280;
+                if let Some(e) = error.take() {
+                    out.push(Err(e));
+                    feature_offset += feature_len;
+                    continue;
+                }
+                out.push(Ok(Target {
+                    logits: if logit_len > 0 {
+                        Some(
+                            self.rt
+                                .slice(logits.as_ref().unwrap(), logit_offset, logit_len)?,
+                        )
+                    } else {
+                        None
+                    },
+                    features: if s.capture_features {
+                        Some(self.rt.slice(
+                            lane.features.as_ref().unwrap(),
+                            feature_offset,
+                            feature_len,
+                        )?)
+                    } else {
+                        None
+                    },
+                }));
+                feature_offset += feature_len;
+                logit_offset += logit_len;
+            }
+        }
+        let completed = out.iter().filter(|r| r.is_ok()).count();
+        PEAK_BATCH.fetch_max(completed, Ordering::Relaxed);
+        if completed == 6 {
+            SIX_PASSES.fetch_add(1, Ordering::Relaxed);
+        }
+        if completed > 1 {
+            MULTI_PASSES.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(out)
     }
 
     fn forward_layers(

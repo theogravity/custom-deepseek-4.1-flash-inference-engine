@@ -1,6 +1,6 @@
 # Design: two-micro-batch decode pipelining
 
-Status: proposal (2026-11-29). Not implemented.
+Status: implemented behind `DS4_DECODE_PIPELINE=1` and **rejected** (2026-11-29): bit-exact but C6 479.6 vs 556 tok/s. Two half batches double the per-layer fixed costs (expert groups, router syncs, peer begin/end, launches), which outweighs the overlap at ~30 rows per step. The staging-buffer race it exposed in `ds_moe_peer_stage` is fixed. Next direction: GPU-resident routing and expert dispatch for decode so the host leaves the per-layer loop except on cache misses.
 
 ## Why
 

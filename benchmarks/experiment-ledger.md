@@ -59,6 +59,16 @@ Residency census (`DS4_RESIDENCY_CENSUS=1`, `fincore`): routed experts total 190
 |---|---|---|---|
 | Cut rank shards from resident full slots: own GPU by device copies on the null stream; peer GPU via a builder stream (temp shard, one peer push, events both ways) with the layer's full slots protected from eviction while its rank threads run | `DS4_TP2_SHARD_FROM_FULL=1` | Parity hashes identical; 0 byte mismatches over ~14k GPU-built shards (`DS4_SHARD_VERIFY`); repro 6/6. Warm-server means of 3 pairs, off → on: 11k 13.3 → 12.9; **16k after decode 18.1 → 10.9 s (3/3)**; 60k 17.8 → 19.2, 11.6 → 11.1; 196k 30.2 → 30.5; sequence 77.7 → 71.7 s (−8%). First chunk after decode: ~9,100 of ~11,100 shards from VRAM, tp2_ranks 7.1–9.2 → 1.4–1.9 s, chunk 12.5–14.5 → 5.0–7.5 s; Engram (5 s, NVMe rows) now dominates it | **Kept**, default, live as `tp2-round9-20261129` |
 
+## Decode: two interleaved micro-batches (2026-11-29)
+
+C6 decode profile on round 12 (NVTX): GPUs 44% / 53% busy; the host spends 1.07 ms per layer waiting for the router logits and 0.28 ms routing, with ~30 rows per step. Design: [docs/decode-pipelining.md](../docs/decode-pipelining.md). Implemented as `forward_layers_lanes`: the decode batch is split into two lanes by session; per layer both lanes' attention is queued before either lane's MoE, so one lane's router read-back overlaps the other lane's kernels.
+
+| Experiment | Config | Result | Verdict |
+|---|---|---|---|
+| Two-lane decode | `DS4_DECODE_PIPELINE=1` (code kept, default 0) | First run faulted (`error 719`): the peer expert staging buffer was freed after syncing only the peer stream while the other lane's collect copy on the primary stream could still read it (single-batch decode always had a step boundary in between). Fixed in `ds_moe_peer_stage` by draining both null streams before the free (kept). With the fix: no fault, **content hashes identical to the single batch (6/6 prompts)**, but **C6 479.6 tok/s vs 556** (waves 474–486 vs 550–560) | Rejected: two half batches double the per-layer fixed costs (expert groups, router syncs, peer begin/end, launches) and that outweighs the overlap at ~30 rows per step |
+
+Reading: decode is bound by per-layer host work that scales with the number of batches, not rows. The lever is to take the host out of the per-layer loop (GPU-resident routing and expert dispatch with a host fallback only on cache misses), not to add batches.
+
 ## Prompt chunk size (2026-11-29)
 
 Fresh-process arms on round 12 (`--chunk-size`), two per size. Larger chunks need ~1.5–2× the activation and S8B scratch memory, which comes out of the expert-shard cache: the 12k arms re-streamed ~1,000 halves on their first chunk.

@@ -948,8 +948,13 @@ extern "C" int ds_moe_peer_stage(PeerEvents *p, const float *input, size_t nx,
     size_t size = nx + rows * H;
     if (p->capacity < size) {
         if (p->staging) {
-            // The ready event also follows the previous return DMA on primary.
+            // The previous collect copies out of this buffer on the primary's
+            // stream; with two interleaved decode lanes that copy can still be
+            // in flight here. Drain both devices' null streams before freeing.
             CHECK(cudaStreamSynchronize(nullptr));
+            CHECK(cudaSetDevice(p->primary));
+            CHECK(cudaStreamSynchronize(nullptr));
+            CHECK(cudaSetDevice(p->peer));
             CHECK(cudaFree(p->staging));
         }
         p->staging = nullptr;
