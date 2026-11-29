@@ -1415,13 +1415,16 @@ fn forward_resident<const E: usize, const K: usize>(
     // 3. Host side: compact routes for LFU touches and misses; the builds
     //    follow the acquires so no descriptor can hold an evicted slot.
     let t = crate::runtime::phase::start();
+    let wait_range = crate::runtime::phase::range(c"res_wait");
     let packed_host = rt
         .moe_cache
         .device(primary_id)?
         .router
         .scores(batch * K * 2)?
         .to_vec();
+    drop(wait_range);
     crate::runtime::phase::add(crate::runtime::phase::ROUTER_WAIT, t);
+    let acquire_range = crate::runtime::phase::range(c"res_acquire");
     let t = crate::runtime::phase::start();
     let routes = routes_from_gpu::<E, K>(&packed_host, batch)?;
     crate::runtime::phase::add(crate::runtime::phase::ROUTES, t);
@@ -1482,7 +1485,9 @@ fn forward_resident<const E: usize, const K: usize>(
         build(rt, device, packed_ptr, parity, staged, jb, rw, ct)?;
         dispatch_sync(rt, &format!("resident: build on device {device}"))?;
     }
+    drop(acquire_range);
     // 4. Expert kernels over the device descriptors.
+    let launch_range = crate::runtime::phase::range(c"res_launch");
     {
         let cache = rt.moe_cache.device(primary_id)?;
         let mut scratch = cache.scratch as *mut c_void;
@@ -1554,6 +1559,8 @@ fn forward_resident<const E: usize, const K: usize>(
         rt.moe_cache.device(primary_id)?.retired_collect = Some(compact);
         dispatch_sync(rt, "resident: peer collect")?;
     }
+    drop(launch_range);
+    let _finish_range = crate::runtime::phase::range(c"res_finish");
     drop(peer_work);
     dispatch_sync(rt, "resident: peer end")?;
     cuda(unsafe {
