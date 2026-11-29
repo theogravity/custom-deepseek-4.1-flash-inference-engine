@@ -1247,6 +1247,43 @@ fn dispatch_sync(rt: &Runtime, stage: &str) -> Result<()> {
     result
 }
 
+/// `DS4_MOE_STATS=1`: accumulate one pass's routing and upload counts and
+/// print them after the last layer.
+fn report_pass(
+    rt: &mut Runtime,
+    layer: Layer,
+    batch: usize,
+    routes: &[Route],
+    uploads: usize,
+    queries: usize,
+) {
+    let m = &mut rt.moe_cache.metrics;
+    if matches!(layer, Layer::Backbone(0) | Layer::Draft(0)) {
+        *m = Metrics::default();
+    }
+    m.routes += routes.len();
+    m.unique += routes.chunk_by(|a, b| a.expert == b.expert).count();
+    m.uploads += uploads;
+    m.capacity_queries += queries;
+    if matches!(layer, Layer::Backbone(39) | Layer::Draft(2)) {
+        let kind = match layer {
+            Layer::Backbone(_) if rt.verification => "verify",
+            Layer::Backbone(_) => "target",
+            Layer::Draft(_) => "draft",
+        };
+        let census = |device: i32| {
+            rt.moe_cache.devices.get(&device).map_or((0, 0), |c| {
+                let full = c.slots.keys().filter(|k| k.2 == SlotFormat::Full).count();
+                (full, c.slots.len() - full)
+            })
+        };
+        let (full, shards) = census(rt.device);
+        let m = &rt.moe_cache.metrics;
+        eprintln!("moe pass={kind} rows={batch} routes={} unique_layer_experts={} expert_uploads={} expert_h2d_bytes={} capacity_queries={} full_slots={full} rank_slots={shards}",
+                  m.routes, m.unique, m.uploads, m.uploads * SLOT_BYTES, m.capacity_queries);
+    }
+}
+
 /// Byte layout of one device's resident decode descriptors.
 struct DescLayout {
     packed: usize,
@@ -1463,6 +1500,10 @@ fn forward_resident<const E: usize, const K: usize>(
     let routes = routes_from_gpu::<E, K>(&packed_host, batch)?;
     crate::runtime::phase::add(crate::runtime::phase::ROUTES, t);
     drop(rt.moe_cache.device(primary_id)?.retired_collect.take());
+    let report = rt.moe_cache.device(primary_id)?.metrics;
+    let uploads_before =
+        rt.moe_cache.device(primary_id)?.uploads + rt.moe_cache.device(peer_id)?.uploads;
+    let mut queries = 0;
     let (local, remote): (Vec<&Route>, Vec<&Route>) =
         routes.iter().partition(|r| !parallel || r.expert % 2 == 0);
     for (device, part, parity, staged, jb, rw, ct) in [(
@@ -1492,6 +1533,7 @@ fn forward_resident<const E: usize, const K: usize>(
         cuda(unsafe { cudaSetDevice(device) })?;
         let cache = rt.moe_cache.device(device)?;
         let capacity = cache.capacity(SLOT_BYTES)?;
+        queries += 1;
         if unique.len() > capacity {
             cuda(unsafe { cudaSetDevice(primary_id) })?;
             return Err(anyhow::anyhow!(
@@ -1520,6 +1562,12 @@ fn forward_resident<const E: usize, const K: usize>(
         dispatch_sync(rt, &format!("resident: build on device {device}"))?;
     }
     drop(acquire_range);
+    if report {
+        let uploads = rt.moe_cache.device(primary_id)?.uploads
+            + rt.moe_cache.device(peer_id)?.uploads
+            - uploads_before;
+        report_pass(rt, layer, batch, &routes, uploads, queries);
+    }
     // 4. Expert kernels over the device descriptors.
     let launch_range = crate::runtime::phase::range(c"res_launch");
     {
@@ -2356,30 +2404,7 @@ fn forward<const E: usize, const K: usize>(
             uploads += rt.moe_cache.device(peer.device)?.uploads - peer.uploads_before;
             queries += peer.queried;
         }
-        let m = &mut rt.moe_cache.metrics;
-        if matches!(layer, Layer::Backbone(0) | Layer::Draft(0)) {
-            *m = Metrics::default();
-        }
-        m.routes += routes.len();
-        m.unique += routes.chunk_by(|a, b| a.expert == b.expert).count();
-        m.uploads += uploads;
-        m.capacity_queries += queries;
-        if matches!(layer, Layer::Backbone(39) | Layer::Draft(2)) {
-            let kind = match layer {
-                Layer::Backbone(_) if rt.verification => "verify",
-                Layer::Backbone(_) => "target",
-                Layer::Draft(_) => "draft",
-            };
-            let census = |device: i32| {
-                rt.moe_cache.devices.get(&device).map_or((0, 0), |c| {
-                    let full = c.slots.keys().filter(|k| k.2 == SlotFormat::Full).count();
-                    (full, c.slots.len() - full)
-                })
-            };
-            let (full, shards) = census(primary.device);
-            eprintln!("moe pass={kind} rows={batch} routes={} unique_layer_experts={} expert_uploads={} expert_h2d_bytes={} capacity_queries={} full_slots={full} rank_slots={shards}",
-                      m.routes, m.unique, m.uploads, m.uploads * SLOT_BYTES, m.capacity_queries);
-        }
+        report_pass(rt, layer, batch, &routes, uploads, queries);
     }
     Ok(shared_out)
 }
