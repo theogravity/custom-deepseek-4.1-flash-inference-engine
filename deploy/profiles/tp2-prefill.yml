@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round12-20261129}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round13-20261129}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -49,8 +49,8 @@ services:
       # Cut prompt rank shards from resident full slots on either GPU (bit-exact; first chunk after decode 13 -> 6 s).
       DS4_TP2_SHARD_FROM_FULL: "${DS4_TP2_SHARD_FROM_FULL:-1}"
       DS4_HOST_PAGE_POLICY: "${DS4_HOST_PAGE_POLICY:-cold}"
-      # Event-ordered TP2 broadcast/collect: faster but faulted (Xid 31) on a 196k prompt; keep 0.
-      DS4_TP2_ASYNC_PEER: "${DS4_TP2_ASYNC_PEER:-0}"
+      # Event-ordered TP2 broadcast/collect (pushes from the source stream): no host drains per layer. Safe only with DS4_RANK_RECLAIM=0 (30/30 fresh 196k gate).
+      DS4_TP2_ASYNC_PEER: "${DS4_TP2_ASYNC_PEER:-1}"
       DS4_TP2_GROUP_ROWS: "${DS4_TP2_GROUP_ROWS:-2048}"
       # Prompt rank shards do not reclaim pooled buffers (a per-layer device sync); shortfalls evict a shard.
       DS4_RANK_RECLAIM: "${DS4_RANK_RECLAIM:-0}"
