@@ -90,6 +90,14 @@ NVTX-attributed Nsight profile of steady 196k chunks (round 11): GPUs 17% busy d
 |---|---|---|---|
 | No pool reclaim in the prompt rank-shard capacity check (shortfalls evict a shard instead; decode keeps the reclaim) | `DS4_RANK_RECLAIM=0` (new default; 1 restores) | Parity hashes identical. Fresh-process pairs, on → off: 196k 27.17 / 27.11 → 24.87 / 23.74 s; 16k and 60k flat; steady chunk 1,045 → 957 ms (−8%), reclaim 214 → 0 ms, uploads 51 → 34 per chunk. Warm-server pair: 16k 4.40 → 4.74, 60k 13.2 / 10.5 → 12.0 / 9.7, 196k 29.3 → 27.8 s | **Kept**, default, round 12. Fresh-process 196k gate 3/3 clean |
 
+## Prompt layers: resident expert groups first (2026-11-29)
+
+The round-13 NVTX capture showed the TP2 rank threads' `acquire` phase (host-staged shard misses, ~34 per chunk at ~2.5 ms) running with the GPUs 24% busy. Reordering each layer's expert groups so the resident shards launch first (a deep GPU queue) and the misses are staged afterwards is bit-exact (rows keep their output slots).
+
+| Experiment | Config | Result | Verdict |
+|---|---|---|---|
+| Hits-first expert group order in TP2 prompt layers | `DS4_TP2_HITS_FIRST=1` | Fresh-process, 5 alternating pairs, off → on: 196k 23.58 / 23.36 / 23.95 / 23.35 / 24.16 → 23.56 / 23.67 / 23.73 / 23.35 / 24.07 s (flat); 60k flat (7.4–8.3 both); 16k 2.58 / 2.40 / 2.40 / 2.93 / 2.53 → 2.73 / 3.26 / 2.75 / 2.71 / 2.94 (+0.3 s, 4 of 5 pairs). The acquire phase is not a GPU-starvation problem that a deeper queue fixes; the misses' cost sits on the device side (stream-ordered slot allocation and the upload copies on the null stream) | Rejected; flag kept off |
+
 ## Decode: GPU-resident routing and expert dispatch (2026-11-29) — [design and outcome](../docs/decode-gpu-routing.md)
 
 C6 decode profile (round 12): GPUs 44% / 53% busy, the host blocked ~1.07 ms per layer on the router logits read-back plus ~0.28 ms of CPU top-k and descriptor work, and two-lane pipelining had shown that the per-layer host cost is the lever. Decode layers now run the router top-k, the expert grouping and the descriptor build on the GPU (`route_topk_kernel`, `build_decode_descriptors`, `ds_moe_run_resident`); the host reads back only the compact (expert, weight) pairs for LFU touches and misses and launches the fused kernels over device descriptors padded to the batch × K upper bound. The peer gets the packed routes by a peer copy and builds its own parity. Steps 1–2 (device slot table, device build verified byte for byte against the host build) preceded it.
