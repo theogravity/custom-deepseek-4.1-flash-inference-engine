@@ -36,6 +36,7 @@ struct Job {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct RoutedRow {
     expert: usize,
     token: i32,
@@ -64,6 +65,14 @@ unsafe extern "C" {
         x: *const f32,
         weighted: *mut f32,
         max_ctas: i32,
+        staged: i32,
+    ) -> i32;
+    fn ds_cold_ring_init(stream: *mut c_void, slots: i32) -> i32;
+    fn ds_cold_stage(
+        stream: *mut c_void,
+        pinned: *const *const c_void,
+        n: i32,
+        slots_out: *mut *mut c_void,
     ) -> i32;
     fn ds_moe_stage_full_begin(state: *mut *mut c_void, slab: *mut *mut u8) -> i32;
     fn ds_moe_stage_full_fill(slab: *mut u8, parts: *const *const c_void, piece: i32, pieces: i32);
@@ -1488,15 +1497,28 @@ fn cold_experts() -> &'static HashMap<Key, usize> {
     COLD.get_or_init(HashMap::new)
 }
 
-/// `DS4_COLD_CTAS` (default 64): CTA cap for the cold experts' S8B GEMMs on the
-/// side stream, leaving the rest of the SMs to the hot group.
+/// `DS4_COLD_CTAS` (default 0 = no cap): CTA cap for the cold experts' S8B
+/// GEMMs on the side stream.
 fn cold_ctas() -> i32 {
     static N: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
         std::env::var("DS4_COLD_CTAS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(64)
+            .unwrap_or(0)
+    })
+}
+
+/// `DS4_COLD_RING` (default 256): VRAM staging slots per device for cold
+/// experts (256 × 13.3 MB = 3.3 GiB).
+fn cold_ring() -> i32 {
+    static N: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("DS4_COLD_RING")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&n: &i32| n > 0)
+            .unwrap_or(256)
     })
 }
 
@@ -2315,8 +2337,8 @@ impl Dispatch<'_> {
         let mut rows = Vec::with_capacity(routes.len());
         // Pinned cold experts of a wide prompt group get their own descriptor
         // lists and run on the device's side stream next to the hot group.
-        let mut cold_jobs = Vec::new();
-        let mut cold_rows = Vec::new();
+        // (pinned source, jobs with begins relative to the expert's rows, rows)
+        let mut cold: Vec<(usize, Vec<Job>, Vec<RoutedRow>)> = Vec::new();
         let recipe = self.recipe_eligible && device.recipe_prefill;
         let job_size = if recipe { 128 } else { 16 };
         // Wide prompt groups upload their misses through the pinned stager.
@@ -2330,9 +2352,13 @@ impl Dispatch<'_> {
             let count = routes[begin..].partition_point(|r| r.expert == expert);
             let key = self.layer.full(expert);
             let slot = device.acquire(self.weights, key, capacity, group_start)?;
-            let cold = split_cold && cold_experts().contains_key(&key);
-            let (jobs_out, rows_out) = if cold {
-                (&mut cold_jobs, &mut cold_rows)
+            let is_cold = split_cold && cold_experts().contains_key(&key);
+            if is_cold {
+                cold.push((slot, Vec::new(), Vec::new()));
+            }
+            let (jobs_out, rows_out) = if is_cold {
+                let last = cold.last_mut().unwrap();
+                (&mut last.1, &mut last.2)
             } else {
                 (&mut jobs, &mut rows)
             };
@@ -2360,24 +2386,56 @@ impl Dispatch<'_> {
             }
             begin += count;
         }
-        if !cold_jobs.is_empty() {
+        if !cold.is_empty() {
             if device.cold_stream.is_null() {
                 let mut stream = ptr::null_mut();
                 cuda(unsafe { ds_cold_stream_create(device.device, &mut stream) })?;
+                cuda(unsafe { ds_cold_ring_init(stream, cold_ring()) })?;
                 device.cold_stream = stream;
             }
-            cuda(unsafe {
-                ds_recipe_group_cold(
-                    device.cold_stream,
-                    cold_jobs.as_ptr(),
-                    cold_jobs.len() as i32,
-                    cold_rows.as_ptr(),
-                    cold_rows.len() as i32,
-                    staged.map_or(self.x, |p| p.x.cast_const()),
-                    staged.map_or(self.weighted, |p| p.output),
-                    cold_ctas(),
-                )
-            })?;
+            let x_ptr = staged.map_or(self.x, |p| p.x.cast_const());
+            let out_ptr = staged.map_or(self.weighted, |p| p.output);
+            // Batches of at most a ring's worth of experts: DMA them into the
+            // ring on the copy stream, then run their S8B group from VRAM on
+            // the side stream; the next batch's copies overlap this batch's kernels.
+            for batch in cold.chunks(cold_ring() as usize) {
+                let pinned: Vec<*const c_void> =
+                    batch.iter().map(|(p, _, _)| *p as *const c_void).collect();
+                let mut slots: Vec<*mut c_void> = vec![ptr::null_mut(); batch.len()];
+                cuda(unsafe {
+                    ds_cold_stage(
+                        device.cold_stream,
+                        pinned.as_ptr(),
+                        batch.len() as i32,
+                        slots.as_mut_ptr(),
+                    )
+                })?;
+                let mut bjobs = Vec::new();
+                let mut brows = Vec::new();
+                for ((_, ejobs, erows), slot) in batch.iter().zip(&slots) {
+                    let base = brows.len() as i32;
+                    let slot = *slot as usize;
+                    bjobs.extend(ejobs.iter().map(|j| Job {
+                        expert: slot,
+                        begin: j.begin + base,
+                        count: j.count,
+                    }));
+                    brows.extend(erows.iter().map(|r| RoutedRow { expert: slot, ..*r }));
+                }
+                cuda(unsafe {
+                    ds_recipe_group_cold(
+                        device.cold_stream,
+                        bjobs.as_ptr(),
+                        bjobs.len() as i32,
+                        brows.as_ptr(),
+                        brows.len() as i32,
+                        x_ptr,
+                        out_ptr,
+                        cold_ctas(),
+                        batch.len() as i32,
+                    )
+                })?;
+            }
             if jobs.is_empty() {
                 device.stage_full = false;
                 return Ok(());

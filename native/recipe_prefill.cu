@@ -249,7 +249,18 @@ struct ColdStream {
     cudaEvent_t ready{}, done{};
     void *scratch = nullptr;
     size_t capacity = 0;
+    // Staging ring: cold experts are DMA'd from pinned host memory into VRAM
+    // slots on `copy` (the copy engine streams at PCIe rate, unlike GEMM loads
+    // over PCIe), then the S8B kernels run from VRAM on `stream`.
+    cudaStream_t copy{};
+    cudaEvent_t copied{};
+    char *ring = nullptr;
+    int ring_slots = 0;
+    std::vector<cudaEvent_t> slot_free;   // recorded on `stream` after the slot's kernels
+    std::vector<char> slot_used;
+    unsigned next = 0;
 };
+constexpr size_t FULL_SLOT_BYTES = 3 * (trellis_bytes<intermediate> + (H + intermediate) * sizeof(half));
 
 extern "C" int ds_cold_stream_create(int device, ColdStream **out) {
     int old;
@@ -259,8 +270,10 @@ extern "C" int ds_cold_stream_create(int device, ColdStream **out) {
     if (!c) return int(cudaErrorMemoryAllocation);
     c->device = device;
     auto rc = cudaStreamCreateWithFlags(&c->stream, cudaStreamNonBlocking);
+    if (rc == cudaSuccess) rc = cudaStreamCreateWithFlags(&c->copy, cudaStreamNonBlocking);
     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&c->ready, cudaEventDisableTiming);
     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&c->done, cudaEventDisableTiming);
+    if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&c->copied, cudaEventDisableTiming);
     cudaSetDevice(old);
     if (rc != cudaSuccess) { delete c; return int(rc); }
     *out = c;
@@ -273,6 +286,10 @@ extern "C" void ds_cold_stream_destroy(ColdStream *c) {
     if (cudaGetDevice(&old) != cudaSuccess) return;
     if (cudaSetDevice(c->device) == cudaSuccess) {
         cudaStreamSynchronize(c->stream);
+        if (c->copy) { cudaStreamSynchronize(c->copy); cudaStreamDestroy(c->copy); }
+        for (auto e : c->slot_free) if (e) cudaEventDestroy(e);
+        if (c->copied) cudaEventDestroy(c->copied);
+        if (c->ring) cudaFree(c->ring);
         if (c->scratch) cudaFree(c->scratch);
         if (c->done) cudaEventDestroy(c->done);
         if (c->ready) cudaEventDestroy(c->ready);
@@ -282,9 +299,41 @@ extern "C" void ds_cold_stream_destroy(ColdStream *c) {
     delete c;
 }
 
-// Current device must be c->device.
+extern "C" int ds_cold_ring_init(ColdStream *c, int slots) {
+    if (!c || slots <= 0) return int(cudaErrorInvalidValue);
+    if (c->ring) return 0;
+    CHECK(cudaMalloc(reinterpret_cast<void **>(&c->ring), size_t(slots) * FULL_SLOT_BYTES));
+    c->ring_slots = slots;
+    c->slot_free.assign(slots, nullptr);
+    c->slot_used.assign(slots, 0);
+    for (int i = 0; i < slots; ++i) CHECK(cudaEventCreateWithFlags(&c->slot_free[i], cudaEventDisableTiming));
+    return 0;
+}
+
+extern "C" int ds_cold_ring_slots(const ColdStream *c) { return c ? c->ring_slots : 0; }
+
+// Stage n cold experts (n <= ring slots) from pinned host memory into ring
+// slots on the copy stream; returns the slot pointers. The group's kernels
+// (ds_recipe_group_cold) wait on `copied`; the slots are recycled once their
+// kernels have finished (slot_free events). Current device must be c->device.
+extern "C" int ds_cold_stage(ColdStream *c, const void *const *pinned, int n, void **slots_out) {
+    if (!c || !c->ring || n <= 0 || n > c->ring_slots) return int(cudaErrorInvalidValue);
+    for (int i = 0; i < n; ++i) {
+        int slot = int(c->next++ % unsigned(c->ring_slots));
+        if (c->slot_used[slot]) CHECK(cudaStreamWaitEvent(c->copy, c->slot_free[slot], 0));
+        char *dst = c->ring + size_t(slot) * FULL_SLOT_BYTES;
+        CHECK(cudaMemcpyAsync(dst, pinned[i], FULL_SLOT_BYTES, cudaMemcpyHostToDevice, c->copy));
+        slots_out[i] = dst;
+        c->slot_used[slot] = 1;
+    }
+    CHECK(cudaEventRecord(c->copied, c->copy));
+    return 0;
+}
+
+// Current device must be c->device. `staged` > 0: the group's experts were
+// staged by ds_cold_stage, so wait for the copies and release their slots after.
 extern "C" int ds_recipe_group_cold(ColdStream *c, const Job *jobs, int nj, const RoutedRow *routes, int rows,
-                                    const float *x, float *weighted, int max_ctas) {
+                                    const float *x, float *weighted, int max_ctas, int staged) {
     if (!c || !jobs || !routes || nj <= 0 || rows <= 0) return int(cudaErrorInvalidValue);
     // Growing the cold scratch frees the old one through the null-stream
     // deferred free, which does not order after this non-blocking stream:
@@ -292,9 +341,17 @@ extern "C" int ds_recipe_group_cold(ColdStream *c, const Job *jobs, int nj, cons
     if (c->capacity < recipe_bytes<intermediate>(nj, rows)) CHECK(cudaStreamSynchronize(c->stream));
     CHECK(cudaEventRecord(c->ready, nullptr));
     CHECK(cudaStreamWaitEvent(c->stream, c->ready, 0));
+    if (staged > 0) CHECK(cudaStreamWaitEvent(c->stream, c->copied, 0));
     int status = recipe_group<intermediate>(&c->scratch, &c->capacity, jobs, nj, routes, rows, x, weighted,
                                             c->stream, max_ctas);
     if (status) return status;
+    if (staged > 0) {
+        // The last `staged` ring slots handed out belong to this group.
+        for (int i = 0; i < staged && i < c->ring_slots; ++i) {
+            int slot = int((c->next - 1 - unsigned(i)) % unsigned(c->ring_slots));
+            CHECK(cudaEventRecord(c->slot_free[slot], c->stream));
+        }
+    }
     CHECK(cudaEventRecord(c->done, c->stream));
     CHECK(cudaStreamWaitEvent(nullptr, c->done, 0));
     return 0;
