@@ -155,7 +155,8 @@ pub(crate) mod phase {
     pub(crate) const STAGE_COMMIT: usize = 17;
     pub(crate) const UPLOAD_COUNT: usize = 18;
     pub(crate) const HEAD_PARALLEL_LAYERS: usize = 19;
-    const NAMES: [&str; 20] = [
+    pub(crate) const STAGE_PREAD: usize = 20;
+    const NAMES: [&str; 21] = [
         "attention",
         "moe",
         "router_wait",
@@ -176,8 +177,9 @@ pub(crate) mod phase {
         "stage_commit_sum",
         "uploads_x1000",
         "head_parallel_layers_x1000",
+        "stage_pread_sum",
     ];
-    static NS: [AtomicU64; 20] = [const { AtomicU64::new(0) }; 20];
+    static NS: [AtomicU64; 21] = [const { AtomicU64::new(0) }; 21];
     /// Counts appear in the report divided by 1000 (`uploads_x1000_ms` = count).
     pub(crate) fn count(id: usize) {
         if start().is_some() {
@@ -355,6 +357,7 @@ impl Runtime {
             Ok("released" | "none") | Err(_) => (),
             Ok(name) => anyhow::bail!("unknown DS4_DRAFTER {name}"),
         }
+        weights.lock_engram()?;
         let configured_tiles = |name: &str| -> Result<i32> {
             match std::env::var(name).as_deref() {
                 Ok("4") => Ok(4),

@@ -12,7 +12,7 @@ Warm 25.6k-token coding-edit decode throughput. Concurrent rates are aggregate a
 | 4 | **543 tok/s** | 518 tok/s |
 | 6 | **563 tok/s** | 557 tok/s |
 
-The native rates are medians of six waves at 375 W per GPU. C4/C6 are the round-six image (`ds4-flash-rs:tp2-round6-20261128`; round 7 measured 534 / 554 in a later, slower session): wide inline MoE descriptors, an 88 GiB expert cache with a 4 GiB VRAM reserve and the stream-ordered expert-slot allocator; C1 predates them and was not remeasured. Decode returns to these rates right after long cold prompts ([shard eviction](benchmarks/reports/expert-shard-eviction-20261127.md)). Cold first output on a fresh process (round 7, head-parallel prompt attention): 2.8–3.1 s at 16k, 8.1–10.0 s at 60k and 31.6–33.8 s at 196k tokens (vLLM on this host: 2.9 / 8.1 / 20.6 s). On a server that has been decoding, the first prompt re-streams expert shards and is slower (16k 10–52 s, 196k 41–46 s); see the [experiment ledger](benchmarks/experiment-ledger.md). vLLM reference rates were published at 600 W per GPU. Six independent ~404k-token sessions measured 304.5 aggregate tok/s in a separate run. See the reports for methods and raw data.
+The native rates are medians of six waves at 375 W per GPU. C4/C6 are the round-six image (`ds4-flash-rs:tp2-round6-20261128`; round 7 measured 534 / 554 in a later, slower session): wide inline MoE descriptors, an 88 GiB expert cache with a 4 GiB VRAM reserve and the stream-ordered expert-slot allocator; C1 predates them and was not remeasured. Decode returns to these rates right after long cold prompts ([shard eviction](benchmarks/reports/expert-shard-eviction-20261127.md)). Cold first output on a fresh process (round 8: head-parallel prompt attention, sampled top-512 selection): ~2.5 s at 16k, ~8.5 s at 60k and 28–31 s at 196k tokens (vLLM on this host: 2.9 / 8.1 / 20.6 s). On a server that has been decoding, part of the 322 GB checkpoint has left the 246 GB page cache and prompts read it back from NVMe: 16k 10–20 s, 60k 15–27 s, 196k 29–36 s with round 8 ([round 8](benchmarks/reports/round8-20261129.md), [experiment ledger](benchmarks/experiment-ledger.md)). vLLM reference rates were published at 600 W per GPU. Six independent ~404k-token sessions measured 304.5 aggregate tok/s in a separate run. See the reports for methods and raw data.
 
 - [Round three C4/C6: host stalls and expert residency](benchmarks/reports/c46-round3-20261127.md)
 - [Prefix-fix C4/C6 comparison and run data](benchmarks/reports/prefix-fix-benchmark-20261127.md)
@@ -31,7 +31,7 @@ From this repository:
 git clone https://github.com/flashinfer-ai/flashinfer.git /tmp/flashinfer
 git -C /tmp/flashinfer checkout 946200de1ae94fc93fdd0926f0a13afd1fa7f0f1
 DS4_FLASHINFER_DIR=/tmp/flashinfer cargo build --release --locked --features recipe-prefill,flashinfer-prefill
-docker build -t ds4-flash-rs:tp2-round7-20261128 .
+docker build -t ds4-flash-rs:tp2-round8-20261129 .
 export LITELLM_MASTER_KEY='your-local-litellm-key'
 export DS4_RUN_UID="$(id -u)" DS4_RUN_GID="$(id -g)"
 install -d -m 700 "$HOME/.cache/ds4-flash-rs/prefix"

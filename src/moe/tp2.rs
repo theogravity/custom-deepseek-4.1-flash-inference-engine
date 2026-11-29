@@ -405,6 +405,50 @@ fn run_ranks(
     })
 }
 
+fn expert_pread() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_EXPERT_PREAD").as_deref() == Ok("1"))
+}
+
+/// Byte ranges of one expert's nine checkpoint parts.
+fn expert_ranges(parts: &[*const c_void; 9]) -> [(usize, usize); 9] {
+    let mut out = [(0, 0); 9];
+    for (p, (k, n)) in [(HIDDEN, INTER), (HIDDEN, INTER), (INTER, HIDDEN)]
+        .into_iter()
+        .enumerate()
+    {
+        out[p] = (parts[p] as usize, k * n * 3 / 8);
+        out[3 + p * 2] = (parts[3 + p * 2] as usize, 2 * k);
+        out[4 + p * 2] = (parts[4 + p * 2] as usize, 2 * n);
+    }
+    out
+}
+
+/// Bring a cold expert into the page cache with large parallel reads before
+/// the staging threads copy it. Faults through the mapping fetch 128 KiB at a
+/// time; after a decode run evicted prompt experts they ran at ~2 GB/s.
+pub(super) fn warm_expert(weights: &Weights, parts: &[*const c_void; 9]) {
+    if !expert_pread() {
+        return;
+    }
+    const CHUNK: usize = 2 << 20;
+    let mut pieces = Vec::with_capacity(16);
+    for (addr, len) in expert_ranges(parts) {
+        for at in (0..len).step_by(CHUNK) {
+            pieces.push((addr + at, CHUNK.min(len - at)));
+        }
+    }
+    if pieces.iter().all(|&(a, l)| weights.resident(a, l)) {
+        return;
+    }
+    let t = crate::runtime::phase::start();
+    pieces.par_iter().for_each(|&(a, l)| {
+        // Read errors leave the bytes to the mapping's own fault path.
+        let _ = weights.read_through(a, l);
+    });
+    crate::runtime::phase::add(crate::runtime::phase::STAGE_PREAD, t);
+}
+
 pub(super) fn dispatch(
     rt: &mut Runtime,
     layer: usize,

@@ -747,6 +747,7 @@ impl DeviceCache {
         let status = match key.2 {
             #[cfg(feature = "recipe-prefill")]
             SlotFormat::Rank(rank) => unsafe {
+                tp2::warm_expert(weights, &parts);
                 if self.stage_rank_weights && tp2::parallel_stage() {
                     tp2::staged_rank_parallel(
                         &mut self.upload_workspace,

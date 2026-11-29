@@ -31,6 +31,41 @@ Protocol notes: (1) page-cache state carries over between arms and dominates TTF
 
 Profile that motivated these (60k cold, mid-prompt, 3.7 s window): neither GPU ran a kernel 55% of the time; GPU 2 was busy 16% (decoder pruning skips layers 21–39 on most chunks). Main-thread CPU with both GPUs idle 772 ms; per-layer router waits 1.24 s; host bounce of the layer-20 activation ~470 ms; TP dense peer traffic 25.9 GB / 479 ms; TP2 descriptor copies 6,350 sync calls / 708 ms.
 
+## Prompt index selection (2026-11-28)
+
+A late-window Nsight capture of a cold 196k prompt (round 7) put index score/select at 46–55% of GPU kernel time, dominated by cub `DeviceSegmentedRadixSortKernel` (~1.17 s of a 3.67 s window per GPU; scoring ~125 ms). Both candidates below already existed with fixture coverage but had never been qualified end to end. Fresh process per arm, random cold seeds, round-7 image. Cold columns are 16k / 60k / 60k / 196k TTFT in seconds.
+
+| Experiment | Config | Result | Verdict |
+|---|---|---|---|
+| Sampled-threshold exact top-512 | `DS4_PREFILL_SAMPLED_TOPK=1` | Parity hashes identical (60k, 16k, prefix tiers off). Cold 2.97 / 8.86 / 7.91 / **27.87** vs controls 2.62 / 8.71 / 7.90 / 34.24 and 2.53 / 8.50 / 7.94 / 31.74. After a C6 run: 196k 32.17, 30.29 vs 36.72, 34.81. C6 556.3 vs 552.6–554.6; C4 536.2 vs 533.0–535.6. Repro (11k fresh) 6/6 clean | **Kept**, live 2026-11-28 |
+| Batched 4-query MQA index scorer | `DS4_PREFILL_BATCHED_MQA=1` | Alone: 196k 33.10 (inside control range). With sampled: 196k 26.59 / 29.21, 16k ×4 means 2.41 / 2.45 vs 2.54 / 2.46, C6 554.8. Parity identical, but it changes the prefix namespace (invalidates every stored snapshot on deploy) | Not deployed: gain over sampled alone is within noise; revisit with more 196k samples |
+
+Finding, not caused by either flag: **cold prompts after a C6 edit run are slow**. 16k takes 7.5–9 s instead of ~2.5 s, 60k 14–17 s, and the 11k warm-up 14–54 s instead of ~9 s. Reproduced with control settings 2/2 and with the candidates 5/5. Cold A/Bs must not follow a C6 arm unless every arm does.
+
+Cause: the page cache cannot hold the 322 GB pack in 246 GB of RAM. Measured with `fincore`: after cold prompts, Engram is 99–101 of its 104 GiB resident and experts ~125 GiB. After one C6 run, Engram drops to 23–27 GiB and ~70 GiB of the cache ends up free. The next prompts read Engram rows back as random NVMe reads. With free RAM at the start (87 GiB) a C6 run evicted nothing. The slowdown is the warm-server first-prompt slowdown below: production decodes between long prompts.
+
+| Experiment | Config | Result | Verdict |
+|---|---|---|---|
+| Re-charge cached pack pages to the live container's cgroup at startup (drop and re-read every resident run). After a restart, `system.slice` held 230 GiB of file pages charged to dead cgroups and 0 to the running container | `DS4_PAGECACHE_ADOPT=1` (prototype, code removed) | Ownership moved (container 227–230 GiB, ~20 s at startup, synchronous). C6 still dropped Engram 101 → 27 GiB; 16k after C6 8.4 / 9.0 s, 60k 15.6 s. A background variant lost ~60 GiB while it ran | Rejected: the dead cgroup was not the cause |
+| Lock the Engram tables (103 GiB) with `mlock` from a background thread | `DS4_ENGRAM_MLOCK=1` + `ulimits: memlock: -1` | Engram stays at 103 GiB; C6 drops experts 120 → 81 GiB instead. After C6 (×4): 16k 5.2–6.4 s, 60k 12.2–12.9 s, 196k 30.3–31.7 s vs 7.5–9.0 / 15.3–16.3 / 30.9–34.7 s unlocked. Fresh state (after a cold run): 3.52 / 10.29 / 9.88 / 31.6 s vs ~2.5 / 8.5 / 7.9 / 28–31 s. First prompt after C6 is still 39–47 s either way. C6 553.6 / 552.4, repro 6/6 clean. Available RAM 233 → 128 GiB | Trade-off: helps after decode, costs ~1–2 s fresh; not deployed (decision pending) |
+
+Next idea: prompt shards are streamed from the page cache even for experts resident in GPU slots, so the host keeps a second copy of the ~176 GiB in VRAM. Deriving prompt shards from GPU-resident full slots (shard-from-full, −2% when the page cache was warm) would let those pages go and the rest of the pack would fit.
+
+## Cold expert reads after decode (2026-11-29)
+
+Warm-server protocol (C6 waves, then cold 16k / 60k / 60k / 196k in the same process), round-7 image plus sampled top-k. The first 8k chunk after decode spent 21.5 s, mostly `stage_fill` (35.5 s summed): the copy threads page-faulted cold experts through the mapping in 128 KiB readahead windows, and the disk delivered ~2 GB/s. The model drive was also on a Gen4 link; it now runs Gen5 x4 (single-thread direct sequential read 10 GB/s). All arms below follow one discarded arm that re-warmed the page cache after a reboot.
+
+| Experiment | Config | Result | Verdict |
+|---|---|---|---|
+| `madvise(WILLNEED)` the layer's routed experts (1) or also all of the next layer (2) before staging | `DS4_PREFETCH_EXPERTS=1/2` (code removed) | Mode 1 16k 33.8 vs controls 38.5 / 18.6 s; mode 2 196k 44.1 vs 33.8 / 35.9 s (reads layers that decoder pruning skips) | Rejected: mode 1 inside noise, mode 2 worse |
+| Parallel 2 MiB `pread` of any expert not fully resident (`mincore`) before staging | `DS4_EXPERT_PREAD=1` | Means of three pairs, off → on: 11k first prompt 13.3 → 17.2 s; 16k 13.1 → 13.2; 60k 28.6 → 21.1 and 19.5 → 14.1; 196k 32.8 → 32.6. Cold sequence after decode 94.0 → 81.0 s (−14%). Copy time 46–65 s → 41–51 s. Peak disk read 3.6–5.8 GB/s either way. Repro 6/6 clean | **Kept**, live as `tp2-round8-20261129` |
+
+| Read-ahead: while layer L runs, a dedicated 16-thread pool reads layer L+1's experts that neither GPU holds as rank shards (pruned layers excluded) | `DS4_EXPERT_READAHEAD=1` (code removed) | First arm: 16k 22.6 vs 13.3 s; disk read 808 GB in one arm (2.5× the pack): reading ahead evicts pages the current layer still needs | Rejected (stopped after one arm) |
+| Dedicated 16-thread I/O pool, 8 MiB reads, one read per cold expert (the second rank skips and faults through the mapping) | code removed | Means of 3 pairs vs round 8: 11k 13.2 vs 17.0, 16k 12.1 vs 17.4, 60k **24.3 vs 15.9** (worse in all three), 16.6 vs 14.1, 196k 29.9 vs 31.1; sequence 82.9 vs 78.5 s | Rejected |
+| Same, but the second rank waits for the first read | code removed | Means of 3 pairs vs round 8: 11k 17.0 vs 15.3, 16k 15.6 vs 15.0, 60k 21.9 vs 22.9, 14.8 vs 14.4, 196k 34.8 vs 32.1; sequence 87.1 vs 84.4 s | Rejected: wash |
+
+Still open: the engine reads at 4–6 GB/s against 10+ GB/s available, but the three attempts above show the after-decode prompts are not read-bound in a way more parallel reads fix. Single warm-server arms vary 5–10 s on the same prompt (round 8's first 60k: 15.0–27.2 s across six runs), so smaller effects need more pairs. The first prompt after a restart regressed ~4 s with pread on.
+
 ## Head-parallel prompt attention (2026-11-28)
 
 `DS4_HEAD_PARALLEL_PREFILL=1`. For prompt chunks over 128 rows of a single request, `wq_b` keeps its tensor-parallel output halves where they were computed (no q gather), so heads 32–63 attend on the peer GPU. The owner builds the FlashInfer window/compressed pages once and copies them and the selected indices into a persistent peer workspace; both GPUs launch a 32-head FlashInfer kernel. `wo_a` runs groups 0–3 on the owner (group-range GEMM on the full matrix) and 4–7 on the peer (upper rows uploaded once); `wo_b` assembles its input halves over a bf16 wire (exact: `wo_a` outputs are bf16-rounded). **Bit-exact**: fixed 60k/16k prompts with prefix tiers off give identical reasoning and content hashes to the gathered path. Raw: `results/prefill/head-parallel-20261128/`.

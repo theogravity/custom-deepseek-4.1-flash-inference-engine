@@ -28,6 +28,7 @@ pub struct Tensor<'a> {
 }
 pub struct Weights {
     maps: Vec<Mmap>,
+    files: Vec<File>,
     entries: HashMap<String, Entry>,
 }
 
@@ -56,6 +57,7 @@ impl Weights {
         let shards: BTreeSet<_> = index.weight_map.values().collect();
         let mut w = Self {
             maps: vec![],
+            files: vec![],
             entries: HashMap::new(),
         };
         for shard in shards {
@@ -118,6 +120,7 @@ impl Weights {
                 );
             }
             w.maps.push(map);
+            w.files.push(file);
         }
         ensure!(
             w.entries.len() == index.weight_map.len(),
@@ -151,11 +154,106 @@ impl Weights {
         }
         let offset = self.maps.len();
         self.maps.extend(overlay.maps);
+        self.files.extend(overlay.files);
         self.entries
             .extend(overlay.entries.into_iter().map(|(key, mut e)| {
                 e.shard += offset;
                 (key, e)
             }));
+        Ok(())
+    }
+    /// Pin the Engram tables in the page cache from a background thread.
+    ///
+    /// The 322 GB pack does not fit in host RAM. A decode run reads expert
+    /// pages and the kernel evicts the Engram rows it has not touched, so the
+    /// next long prompt reads them back as random 128-byte NVMe reads (a cold
+    /// 16k prompt after a C6 run took 7.5-9 s instead of 2.5 s). Locked pages
+    /// are unevictable; experts compete for the rest of the page cache, and
+    /// their misses are sequential reads. Re-locking cached pages is cheap.
+    pub fn lock_engram(&self) -> Result<()> {
+        match std::env::var("DS4_ENGRAM_MLOCK").as_deref() {
+            Ok("1") => (),
+            Ok("0") | Err(std::env::VarError::NotPresent) => return Ok(()),
+            _ => bail!("DS4_ENGRAM_MLOCK must be 0 or 1"),
+        }
+        unsafe extern "C" {
+            fn mlock(addr: *const std::ffi::c_void, len: usize) -> i32;
+        }
+        const PAGE: usize = 4096;
+        let mut ranges: Vec<(usize, usize)> = self
+            .entries
+            .iter()
+            .filter(|(k, _)| {
+                k.ends_with(".engram.embed.weight") || k.ends_with(".engram.embed.scale")
+            })
+            .map(|(_, e)| {
+                let base = self.maps[e.shard].as_ptr() as usize;
+                let first = (base + e.start) & !(PAGE - 1);
+                (first, base + e.end - first)
+            })
+            .collect();
+        ranges.sort_unstable();
+        // The maps live for the whole process. mlock never dereferences, and an
+        // unmapped range only fails with ENOMEM.
+        std::thread::Builder::new()
+            .name("engram-mlock".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let mut locked = 0usize;
+                for (addr, len) in ranges {
+                    if unsafe { mlock(addr as *const _, len) } == 0 {
+                        locked += len;
+                    } else {
+                        eprintln!(
+                            "Engram mlock failed after {:.1} GiB: {}",
+                            locked as f64 / (1u64 << 30) as f64,
+                            std::io::Error::last_os_error()
+                        );
+                        return;
+                    }
+                }
+                eprintln!(
+                    "Engram tables locked in RAM: {:.1} GiB in {:.1}s",
+                    locked as f64 / (1u64 << 30) as f64,
+                    started.elapsed().as_secs_f64()
+                );
+            })?;
+        Ok(())
+    }
+    fn shard_of(&self, addr: usize, len: usize) -> Option<usize> {
+        self.maps.iter().position(|m| {
+            let base = m.as_ptr() as usize;
+            addr >= base && addr + len <= base + m.len()
+        })
+    }
+    /// Whether every page of a mapped range is in the page cache.
+    pub fn resident(&self, addr: usize, len: usize) -> bool {
+        unsafe extern "C" {
+            fn mincore(addr: *mut std::ffi::c_void, len: usize, vec: *mut u8) -> i32;
+        }
+        const PAGE: usize = 4096;
+        let first = addr & !(PAGE - 1);
+        let span = len + (addr - first);
+        let mut pages = vec![0u8; span.div_ceil(PAGE)];
+        self.shard_of(addr, len).is_some()
+            && unsafe { mincore(first as *mut _, span, pages.as_mut_ptr()) } == 0
+            && pages.iter().all(|p| p & 1 != 0)
+    }
+    /// Read a mapped range through its file so the kernel issues one large
+    /// request instead of readahead-window faults.
+    pub fn read_through(&self, addr: usize, len: usize) -> Result<()> {
+        use std::os::unix::fs::FileExt;
+        thread_local! {
+            static BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let shard = self
+            .shard_of(addr, len)
+            .context("range outside the checkpoint")?;
+        let offset = addr - self.maps[shard].as_ptr() as usize;
+        BUF.with_borrow_mut(|buf| {
+            buf.resize(buf.len().max(len), 0);
+            self.files[shard].read_exact_at(&mut buf[..len], offset as u64)
+        })?;
         Ok(())
     }
     pub fn tensor(&self, name: &str) -> Result<Tensor<'_>> {

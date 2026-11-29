@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round7-20261128}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round8-20261129}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -42,4 +42,8 @@ services:
       DS4_IDLE_TOOL_PREFILL_MAX_TOKENS: "${DS4_IDLE_TOOL_PREFILL_MAX_TOKENS:-32768}"
       # Peer-index improves the measured TP2 index stage; callers can disable it if needed.
       DS4_TP2_INDEX: "${DS4_TP2_INDEX:-1}"
+      # Exact sampled top-512 prompt selection (bit-exact; 196k cold -12..-20%).
+      DS4_PREFILL_SAMPLED_TOPK: "${DS4_PREFILL_SAMPLED_TOPK:-1}"
+      # Read cold prompt experts with parallel pread before staging (mmap faults ran at ~2 GB/s after decode).
+      DS4_EXPERT_PREAD: "${DS4_EXPERT_PREAD:-1}"
     command: ["serve", "--host", "0.0.0.0", "--port", "8001", "--served-model-name", "DeepSeek V4.1 Flash", "--max-model-len", "524288", "--chunk-size", "${DS4_PREFILL_CHUNK:-8192}"]

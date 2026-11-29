@@ -49,7 +49,10 @@ The deployed profile uses the code-tuned DSpark drafter with up to seven proposa
 | `DS4_RECIPE_ASYNC_META` | 1 | Upload TP2 prompt-expert group descriptors through pinned buffers instead of synchronous copies |
 | `DS4_TP2_PARALLEL_STAGE` | 1 | Fill prompt rank-shard staging buffers from the rayon pool |
 | `RAYON_NUM_THREADS` | 24 in Compose | CPU pool for prompt routing and Engram gathers |
-| `DS4_PREFILL_TIMING` | 0 | Set 1 to log a host time split of each prompt chunk (attention, router wait, routing, TP2 expert phases, uploads, Engram) |
+| `DS4_PREFILL_SAMPLED_TOPK` | 1 in Compose (0 if unset) | Exact sampled-threshold top-512 selection for prompt index rows instead of a full segmented radix sort. Bit-exact; 196k cold prompts 12–20% faster. [Results](../benchmarks/reports/round8-20261129.md) |
+| `DS4_EXPERT_PREAD` | 1 in Compose (0 if unset) | Before staging a prompt rank shard, read any of the expert's pages that are not in the page cache with parallel 2 MiB `pread`s instead of mapping faults. After decode: cold prompt sequence 14% faster; first prompt after a restart ~4 s slower. [Results](../benchmarks/reports/round8-20261129.md) |
+| `DS4_ENGRAM_MLOCK` | 0 | Lock the 103 GiB Engram tables in RAM (needs `ulimits: memlock: -1`). Helps prompts after decode, costs 1–2 s on a fresh server and 103 GiB of RAM; not recommended. [Results](../benchmarks/reports/round8-20261129.md) |
+| `DS4_PREFILL_TIMING` | 0 | Set 1 to log a host time split of each prompt chunk (attention, router wait, routing, TP2 expert phases, uploads, expert preads, Engram) |
 | `DS4_DEBUG_SYNC` | 0 | Set 1 to synchronize both GPUs after each prompt stage and name the stage whose queued work faulted. Very slow; diagnostic only |
 | `DS4_MOE_STATS` | 0 | Set 1 to log expert routes, uploads and the full-slot/rank-shard census once per target, verification and draft pass |
 | `DS4_STEP_TIMING` | 0 | Set 1 to log the host time split (draft, target forward, scoring) averaged over 256 concurrent decode steps; diagnostic only |
