@@ -1592,12 +1592,16 @@ pub(crate) fn load_hot_set(rt: &mut Runtime) -> Result<()> {
                 cache.pinned.insert(key);
                 continue;
             }
+            let parts = checkpoint_parts(&weights, key)?;
             #[cfg(feature = "recipe-prefill")]
-            tp2::warm_expert(&weights, &checkpoint_parts(&weights, key)?);
+            tp2::warm_expert(&weights, &parts);
             let capacity = cache.capacity(SLOT_BYTES)?;
             let group_start = cache.clock;
             cache.acquire(&weights, key, capacity, group_start)?;
             cache.pinned.insert(key);
+            // The upload above is synchronous; these pages are never read again.
+            #[cfg(feature = "recipe-prefill")]
+            tp2::drop_host_pages(&weights, &parts);
             loaded += 1;
         }
     }
@@ -1672,7 +1676,7 @@ pub(crate) fn load_cold_plan(weights: &Weights, path: &str) -> Result<()> {
         });
         #[cfg(feature = "recipe-prefill")]
         for p in &parts {
-            tp2::release_host_pages(weights, &p.map(|q| q as *const c_void));
+            tp2::drop_host_pages(weights, &p.map(|q| q as *const c_void));
         }
         for (i, &k) in keys.iter().enumerate() {
             table.insert(k, base_addr + i * SLOT_BYTES);

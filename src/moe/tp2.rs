@@ -802,6 +802,15 @@ pub(super) fn release_host_pages(weights: &Weights, parts: &[*const c_void; 9]) 
     }
 }
 
+/// Drop an expert's host pages outright: used for the one-time startup loads
+/// of the static placement (pinned cold copies, pinned hot slots), whose
+/// checkpoint pages are never read again and would otherwise evict Engram.
+pub(super) fn drop_host_pages(weights: &Weights, parts: &[*const c_void; 9]) {
+    for (addr, len) in expert_ranges(parts) {
+        weights.release_range(addr, len, true);
+    }
+}
+
 /// `DS4_TP2_ASYNC_PEER=1`: event-ordered direct-peer broadcast and collect
 /// (pushes from the source stream) instead of host-synchronized copies.
 fn async_peer() -> bool {
