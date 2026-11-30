@@ -137,3 +137,27 @@ and launching the groups before the counts (padded to upper bounds) costs more i
 kernels than the wait it removes. The remaining idea is a first group at a lower-bound row count
 launched immediately and a remainder group after the counts.
 
+## Where the remaining time goes (2026-11-29, end of day)
+
+Decode (C6 profile on round 20d): kernels 66–67 % busy per GPU, copies 7 %, both idle 4 %, and
+**one GPU idle while the other computes 42 %** — per layer the owner runs attention and dense
+while the peer waits, then both run their experts. Everything cheaper has been tried: two-lane
+interleaving (396 / 432 vs 480 / 502), speculative width, GPU-resident routing (in), the
+empty-side fix (in). Splitting decode attention across GPUs needs the KV on both (35 GB per
+GPU at full load — not available next to the pinned hot set); splitting the decode dense GEMVs
+would pay more in synchronization than it saves at ~30 rows. Prompts: the per-layer chain
+router → experts is GPU-bound; host descriptor work is already hidden (device-built descriptors
+changed nothing), the peer branch is the critical path (moving experts to it was slower).
+
+The one change that removes the alternation and balances both prompt and decode is the layout
+vLLM uses: every hot expert stored as **two rank shards, one per GPU** (same 65 GiB per GPU as
+today's full slots split by parity), with both GPUs working on every expert of every layer and a
+small all-reduce per layer. The TP2 rank-shard prompt path exists (rounds 9–13) and would run on
+pinned shards instead of re-cut uploads; decode would need a TP expert path (each GPU runs its
+half of each routed expert, then the halves are summed) in place of expert-parallel decode. Both
+GPUs then see the same kernel sequence per layer, so attention/dense/router on the owner no
+longer leave the peer idle. Expected: decode toward vLLM's 547 at C6 and above it at C1/C4
+(we keep the drafter and the GPU-resident routing), prompts toward 15 s at 196k. Cost: a
+multi-day change (shard layout for the pinned hot set and cold plan, TP decode kernels and
+collectives, new gates). Not started.
+
