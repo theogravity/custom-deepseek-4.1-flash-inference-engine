@@ -1069,7 +1069,7 @@ impl DeviceCache {
                     tp2::ds_recipe_upload_rank(slot, slot_bytes, parts.as_ptr(), rank.into())
                 }
             },
-            SlotFormat::Full if cold_experts().contains_key(&key) => unsafe {
+            SlotFormat::Full if cold_upload_pinned() && cold_experts().contains_key(&key) => unsafe {
                 let src = cold_experts()[&key] as *const c_void;
                 ds_moe_copy_h2d_async(slot, src, slot_bytes)
             },
@@ -1652,6 +1652,13 @@ pub(crate) fn load_hot_set(rt: &mut Runtime) -> Result<()> {
 fn whole_groups() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_WHOLE_GROUPS").as_deref() != Ok("0"))
+}
+
+/// `DS4_COLD_UPLOAD_PINNED` (default 1): cold-expert slot uploads copy from the
+/// pinned plan copies instead of the checkpoint mapping (0 = diagnostic).
+fn cold_upload_pinned() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_COLD_UPLOAD_PINNED").as_deref() != Ok("0"))
 }
 
 fn cold_prompt() -> bool {
