@@ -44,3 +44,19 @@ agent-turn tails (1k–4k new tokens on a cached prefix, 0.28–0.67 s vs 0.40�
 Scripts: `tools/edit_scaling.py`, `tools/cold_prefill.py`, `~/llm/patches/dsv41-bench/{decode_bench2,long_prefill,six400}.py`;
 driver `/tmp/c46/vfull.sh` (snapshot in `benchmarks/scripts/`), table `/tmp/c46/vtable.py`.
 Raw files: `/tmp/c46/n19b-*`, `/tmp/c46/vllm-*`.
+
+## Same-state control: round 18d vs round 19 against the persistent prefix tier (appended)
+
+Same GPU state, `~/.cache/ds4-flash-rs/prefix` as in production, 7 waves, medians of waves 2–7:
+
+| | C4 tok/s | C6 tok/s | reasoning / code bytes per C4 edit |
+|---|---:|---:|---:|
+| Round 18d (restores the stored prefixes) | 573 | 544 | 1,262 / 3,738 |
+| Round 19 (own prefix namespace, computes them) | 493 | 512 | 2,044 / 3,036 |
+| Round 18d with an empty tier (`dab18d`, earlier GPU state) | 484 | 475 | 2,044 / 3,036-class outputs |
+| vLLM recipe | 497 | 547 | 1,737 / 3,280 |
+
+The stored entries (written by older builds) make the model answer these edits with less reasoning
+and more code, which the drafter accepts far more often: that is the whole 573-vs-493 gap. When
+both engines compute the prefixes themselves, 18d is at 484 / 475 and round 19 at 503 / 545
+(earlier GPU state). Removing the clock lock cost 18d about 5 % (601 → 573 on the stored prefixes).
