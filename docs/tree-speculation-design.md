@@ -46,3 +46,31 @@ Three to five days: drafter top-k output and tree layout, the ancestor-mask vari
 validity in the decode attention kernels (and the flash prefill path is untouched), ring
 compaction on commit, the acceptance walk, gates (needles, GSM8K/HumanEval, C1/C2/C4/C6). Risk is
 in the attention mask and ring bookkeeping; both have unit tests nearby (`attention_flash_tests.rs`).
+
+## Progress and constraints found (2026-11-30, 03:00)
+
+Done: `ds4_attn_sparse_fast_tree` — the decode sparse-attention pipeline with node-indexed tentative
+rows, per-node depth (window of 128 ending at the node's position) and ancestor bitmasks; verified
+against the host mean oracle at pos 90 / 313 / 5000 with 0 / 65 / 448 picks
+(`cuda_sparse_fast_tree_matches_host_mean`). RoPE positions are already per row (the host builds a
+`freqs` table per row), so depth-based positions need no kernel change.
+
+Found while reading the rest of the path:
+- The drafter is a **Markov-head chain** (`ds4_markov`: each step's choice conditions the next through
+  `mtp.2.markov_head`), not per-position argmax. Branches need a top-2 finisher at the branch step
+  and a second chain continued from the runner-up (two extra `markov_parts` launches per branch
+  step); cheap, not written yet.
+- **CSA2 pair compression during verification.** `finish_verify` shows tentative rows are appended to
+  the compressed sources in position pairs (`ratio == 2`, `pending_kv/gate` for an odd boundary) and
+  truncated to the accepted prefix. Tree nodes at the same depth are not consecutive positions, so
+  the compressor pairs must be formed along each path and only the accepted path's pairs kept —
+  the compressor state has to become per-path, or compression of tentative rows deferred to the
+  commit (the 128-token window already covers every tentative row for the attention itself).
+- **Engram** gathers n-gram rows from the contiguous history for `pos + t`; node rows need
+  per-node contexts (ancestor tokens), a per-row variant of `gather`.
+- Commit: compact the accepted path's node rows into positions pos+1.. in every layer's window
+  before `finish_verify`; the Markov/confidence traces are per chain today.
+
+Remaining estimate unchanged at three to five days; the compressor-pair handling is the part that
+needs the most care and a reviewer.
+

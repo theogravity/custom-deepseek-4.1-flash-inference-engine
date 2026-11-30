@@ -140,3 +140,15 @@ ADIndex (arXiv 2611.12956); C2T tree construction (arXiv 2502.13652); LK Losses 
 Fiddler (ICLR 2025), KTransformers (SOSP'25), Apex (arXiv 2610.23006), AdaOffload (2611.10219),
 PDScope (2610.39216); MoE-Prism (2510.19366); "Every μs Matters" (2607.16100);
 local-inference-lab/rtx6kpro PCIe one-shot all-reduce; DeepSeek-V4.1-Flash paper (2609.19969).
+
+## Night summary (2026-11-30, 03:00)
+
+| Item | Outcome |
+|---|---|
+| 1 indexer | Already shared across layers by the architecture; closed. |
+| 2 decode host syncs | `DS4_RESIDENT_NOWAIT` built, bit-identical, flat; decode floor is expert weight reads. |
+| 3 tree speculation | Attention kernel done and tested; Markov branching, CSA2 pair compression of tentative rows, Engram per-node contexts and ring compaction remain (design doc). |
+| 4a FP8 staging | Not applicable: the S8B input is Hadamard-transformed per expert (`had_in(x, suh[e])`) before quantization, so there is no per-token quantized form to stage; an FP8 round-trip before the transform would change precision. |
+| 4b peer push of sums | The collect already runs on the transfer stream overlapped with the owner's kernels; a remote-store kernel would move the same bytes on the peer's critical path. Not pursued. |
+| 5 CPU cold experts | The recipe's own runtime (`cpuexp`, mailbox + AVX-512 kernels) exists, but its README pays off "from about 180 GB/s on the full socket" with 42-core pools; on this 24-core host the recipe's authors measured CPU prefill experts 15–30 % slower than PCIe (`EXL3_CPU_EXPERTS_PREFILL=0` in the deployed vLLM recipe). Not pursued. |
+
