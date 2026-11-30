@@ -35,6 +35,41 @@ struct Job {
     count: i32,
 }
 
+/// Device pointers of one device's prompt descriptors (`ds_prompt_desc_build`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PromptDescOut {
+    rows: *const c_void,
+    jobs: *const c_void,
+    cold: *const c_void,
+    offsets: *const c_void,
+    ids: *const c_void,
+    slot: *const c_void,
+    zero: *const c_void,
+}
+impl Default for PromptDescOut {
+    fn default() -> Self {
+        Self {
+            rows: ptr::null(),
+            jobs: ptr::null(),
+            cold: ptr::null(),
+            offsets: ptr::null(),
+            ids: ptr::null(),
+            slot: ptr::null(),
+            zero: ptr::null(),
+        }
+    }
+}
+/// A routed row whose expert has no VRAM slot (cold plan or missing).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ColdRow {
+    expert: i32,
+    token: i32,
+    output: i32,
+    weight: f32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct RoutedRow {
@@ -171,6 +206,47 @@ unsafe extern "C" {
     fn ds_alloc_f32(device: i32, out: *mut *mut f32, len: usize) -> i32;
     fn ds_free(device: i32, ptr: *mut c_void);
     fn ds_moe_peer_begin(link: *mut *mut c_void, primary: i32, peer: i32) -> i32;
+    fn ds_prompt_desc_build(
+        device: i32,
+        packed: *const f32,
+        batch: i32,
+        slots_layer: *const c_void,
+        parity: i32,
+        div: i32,
+        staged: i32,
+        out: *mut PromptDescOut,
+    ) -> i32;
+    fn ds_prompt_desc_counts(device: i32, counts: *mut i32) -> i32;
+    fn ds_prompt_desc_cold(device: i32, n: i32, host: *mut c_void) -> i32;
+    fn ds_moe_peer_reduce_dev(
+        link: *mut c_void,
+        peer_rows: *const f32,
+        peer_sum: *mut f32,
+        tokens: i32,
+        offsets_dev: *const c_void,
+        ids_dev: *const c_void,
+    ) -> i32;
+    fn ds_moe_peer_collect_reduced_dev(
+        link: *mut c_void,
+        peer_sum: *const f32,
+        tokens: i32,
+        compact: *mut f32,
+        slot_dev: *const c_void,
+        zero_dev: *const c_void,
+        n_zero: i32,
+        weighted: *mut f32,
+    ) -> i32;
+    fn ds_recipe_group_dev(
+        scratch: *mut *mut c_void,
+        capacity: *mut usize,
+        jobs_dev: *const c_void,
+        nj: i32,
+        rows_dev: *const c_void,
+        rows: i32,
+        x: *const c_void,
+        x_half: i32,
+        weighted: *mut f32,
+    ) -> i32;
     fn ds_moe_peer_mark_compact(link: *mut c_void) -> i32;
     fn ds_moe_peer_end(link: *mut c_void) -> i32;
     fn ds_moe_peer_free(link: *mut c_void);
@@ -1463,7 +1539,7 @@ mod expert_stats {
     static COUNTS: [AtomicU32; 2 * LAYERS * E] = [const { AtomicU32::new(0) }; 2 * LAYERS * E];
     static LAST_DUMP: AtomicU64 = AtomicU64::new(0);
     static PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    fn path() -> Option<&'static str> {
+    pub(super) fn path() -> Option<&'static str> {
         PATH.get_or_init(|| {
             std::env::var("DS4_EXPERT_STATS")
                 .ok()
@@ -1704,6 +1780,386 @@ fn cold_upload_pinned() -> bool {
 fn gpu_router_full() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_GPU_ROUTER_FULL").as_deref() == Ok("1"))
+}
+
+/// `DS4_GPU_PROMPT_DESC=1`: build the prompt descriptors on the GPUs (static
+/// layout, GPU router, peer reduce); the host reads back only counts and the
+/// cold rows, so a layer's expert kernels launch without the route read-back
+/// and the host sort/hash/upload per layer.
+fn gpu_prompt_desc() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_GPU_PROMPT_DESC").as_deref() == Ok("1"))
+}
+
+/// The static layout's prompt layer with device-built descriptors. `packed`
+/// holds the GPU router's (expert bits, weight) pairs on the primary.
+#[allow(clippy::too_many_arguments)]
+fn forward_prompt_device<const E: usize, const K: usize>(
+    rt: &mut Runtime,
+    layer: Layer,
+    base: &str,
+    x: &Dev,
+    batch: usize,
+    packed: &Dev,
+    x_half: Option<&Dev>,
+    work: PeerWork,
+    weighted: &mut Dev,
+    peer_id: i32,
+) -> Result<Dev> {
+    let primary_id = rt.device;
+    let link = work.0;
+    let layer_base = frequency_index(Key(layer, 0, SlotFormat::Full));
+    let div = owner_div() as i32;
+    let table = |rt: &mut Runtime, dev: i32| -> Result<*const c_void> {
+        let t = rt.moe_cache.device(dev)?.slot_table;
+        ensure!(
+            !t.is_null(),
+            "prompt descriptors: slot table missing on device {dev}"
+        );
+        Ok(unsafe { (t as *const u64).add(layer_base) } as *const c_void)
+    };
+    let primary_table = table(rt, primary_id)?;
+    let peer_table = table(rt, peer_id)?;
+    // 1. Routes to the peer (its null stream, after the primary's ready event),
+    //    then both builders; the counts read-backs start right after.
+    let mut peer_packed: *mut f32 = ptr::null_mut();
+    cuda(unsafe { ds_moe_peer_routes(link, packed.as_ptr(), batch * K * 2, &mut peer_packed) })?;
+    let (mut pdesc, mut rdesc) = (PromptDescOut::default(), PromptDescOut::default());
+    cuda(unsafe {
+        ds_prompt_desc_build(
+            primary_id,
+            packed.as_ptr(),
+            batch as i32,
+            primary_table,
+            0,
+            div,
+            0,
+            &mut pdesc,
+        )
+    })?;
+    cuda(unsafe {
+        ds_prompt_desc_build(
+            peer_id,
+            peer_packed,
+            batch as i32,
+            peer_table,
+            1,
+            div,
+            1,
+            &mut rdesc,
+        )
+    })?;
+    cuda(unsafe { cudaSetDevice(primary_id) })?;
+    // 2. Shared expert on the primary meanwhile.
+    let t = crate::runtime::phase::start();
+    let mut shared_out = shared(rt, base, x, batch)?;
+    crate::runtime::phase::add(crate::runtime::phase::SHARED, t);
+    // 3. Counts (the only host wait on this layer's routing).
+    let t = crate::runtime::phase::start();
+    let (mut pc, mut rc) = ([0i32; 16], [0i32; 16]);
+    cuda(unsafe { ds_prompt_desc_counts(primary_id, pc.as_mut_ptr()) })?;
+    cuda(unsafe { ds_prompt_desc_counts(peer_id, rc.as_mut_ptr()) })?;
+    crate::runtime::phase::add(crate::runtime::phase::ROUTER_WAIT, t);
+    let remote_rows = rc[5] as usize;
+    // 4. Stage the activation to the peer (sized by its share) and mark the
+    //    compact buffer for the transfer-stream collect.
+    let x_floats = x_half.map_or(x.len(), |_| (x.len() * 2).div_ceil(256) * 64);
+    let required = x_floats + (remote_rows + batch) * HIDDEN;
+    let allocated = unsafe { ds_moe_peer_capacity(link) };
+    if required > allocated {
+        cuda(unsafe { cudaSetDevice(peer_id) })?;
+        rt.moe_cache
+            .reserve(peer_id, (required - allocated) * size_of::<f32>())?;
+        cuda(unsafe { cudaSetDevice(primary_id) })?;
+    }
+    let mut buffers = PeerBuffers {
+        x: ptr::null_mut(),
+        output: ptr::null_mut(),
+        half: x_half.is_some(),
+    };
+    if let Some(xh) = x_half {
+        let mut staged_x: *mut c_void = ptr::null_mut();
+        cuda(unsafe {
+            ds_moe_peer_stage_bytes(
+                link,
+                xh.as_ptr().cast(),
+                x.len() * 2,
+                remote_rows + batch,
+                &mut staged_x,
+                &mut buffers.output,
+            )
+        })?;
+        buffers.x = staged_x.cast();
+    } else {
+        cuda(unsafe {
+            ds_moe_peer_stage(
+                link,
+                x.as_ptr(),
+                x.len(),
+                remote_rows + batch,
+                &mut buffers.x,
+                &mut buffers.output,
+            )
+        })?;
+    }
+    let mut compact = rt.buffer(batch * HIDDEN)?;
+    cuda(unsafe { ds_moe_peer_mark_compact(link) })?;
+    // 5. Hot groups from the device descriptors.
+    let (px, pxh): (*const c_void, i32) = match x_half {
+        Some(xh) => (xh.as_ptr().cast(), 1),
+        None => (x.as_ptr().cast(), 0),
+    };
+    {
+        let cache = rt.moe_cache.device(primary_id)?;
+        let mut scratch = cache.scratch as *mut c_void;
+        let status = unsafe {
+            ds_recipe_group_dev(
+                &mut scratch,
+                &mut cache.scratch_bytes,
+                pdesc.jobs,
+                pc[1],
+                pdesc.rows,
+                pc[0],
+                px,
+                pxh,
+                weighted.as_mut_ptr(),
+            )
+        };
+        cache.scratch = scratch as usize;
+        cuda(status)?;
+    }
+    {
+        cuda(unsafe { cudaSetDevice(peer_id) })?;
+        let cache = rt.moe_cache.device(peer_id)?;
+        let mut scratch = cache.scratch as *mut c_void;
+        let status = unsafe {
+            ds_recipe_group_dev(
+                &mut scratch,
+                &mut cache.scratch_bytes,
+                rdesc.jobs,
+                rc[1],
+                rdesc.rows,
+                rc[0],
+                buffers.x.cast_const().cast(),
+                i32::from(buffers.half),
+                buffers.output,
+            )
+        };
+        cache.scratch = scratch as usize;
+        cuda(unsafe { cudaSetDevice(primary_id) })?;
+        cuda(status)?;
+    }
+    // 6. Cold rows (host RAM experts) through each device's ring.
+    let weights = rt.weights.clone();
+    for (dev, counts, out, cx, cxh, cout) in [
+        (primary_id, &pc, &pdesc, px, pxh, weighted.as_mut_ptr()),
+        (
+            peer_id,
+            &rc,
+            &rdesc,
+            buffers.x.cast_const().cast::<c_void>(),
+            i32::from(buffers.half),
+            buffers.output,
+        ),
+    ] {
+        let n = counts[2] as usize;
+        if n == 0 {
+            continue;
+        }
+        let mut cold = vec![ColdRow::default(); n];
+        cuda(unsafe { ds_prompt_desc_cold(dev, n as i32, cold.as_mut_ptr().cast()) })?;
+        let _ = out;
+        cuda(unsafe { cudaSetDevice(dev) })?;
+        let result = launch_cold_rows(
+            rt.moe_cache.device(dev)?,
+            &weights,
+            layer,
+            &cold,
+            cx,
+            cxh,
+            cout,
+        );
+        cuda(unsafe { cudaSetDevice(primary_id) })?;
+        result?;
+    }
+    // 7. Peer reduce on the peer, then the collect into the primary's slots.
+    if remote_rows > 0 {
+        let peer_sum = unsafe { buffers.output.add(remote_rows * HIDDEN) };
+        cuda(unsafe {
+            ds_moe_peer_reduce_dev(
+                link,
+                buffers.output,
+                peer_sum,
+                batch as i32,
+                rdesc.offsets,
+                rdesc.ids,
+            )
+        })?;
+        work.finish()?;
+        cuda(unsafe {
+            ds_moe_peer_collect_reduced_dev(
+                link,
+                peer_sum,
+                batch as i32,
+                compact.as_mut_ptr(),
+                rdesc.slot,
+                rdesc.zero,
+                rc[4],
+                weighted.as_mut_ptr(),
+            )
+        })?;
+    } else {
+        work.finish()?;
+    }
+    cuda(unsafe {
+        ds_moe_finish(
+            weighted.as_ptr(),
+            shared_out.as_mut_ptr(),
+            shared_out.len(),
+            K as i32,
+        )
+    })?;
+    drop(compact);
+    Ok(shared_out)
+}
+
+/// Run device-built cold rows (expert-major, token-ascending, outputs already
+/// assigned) the way `run_group` runs its cold experts: pinned plan copies go
+/// through the ring on the side stream; anything else is uploaded and run as
+/// a small host-descriptor group.
+fn launch_cold_rows(
+    device: &mut DeviceCache,
+    weights: &Weights,
+    layer: Layer,
+    cold: &[ColdRow],
+    x: *const c_void,
+    x_half: i32,
+    out: *mut f32,
+) -> Result<()> {
+    device.stage_full = true;
+    let group_start = device.clock;
+    let mut capacity = None;
+    let mut ring: Vec<(usize, Vec<Job>, Vec<RoutedRow>)> = Vec::new();
+    let (mut jobs, mut rows): (Vec<Job>, Vec<RoutedRow>) = (Vec::new(), Vec::new());
+    let mut begin = 0;
+    while begin < cold.len() {
+        let expert = cold[begin].expert as usize;
+        let count = cold[begin..].partition_point(|r| r.expert as usize == expert);
+        let key = layer.full(expert);
+        let pinned = cold_experts().get(&key).copied();
+        let slot = match pinned {
+            Some(p) => p,
+            None => {
+                let cap = match capacity {
+                    Some(c) => c,
+                    None => {
+                        let c = device.capacity(SLOT_BYTES)?;
+                        capacity = Some(c);
+                        c
+                    }
+                };
+                device.acquire(weights, key, cap, group_start)?
+            }
+        };
+        let (jobs_out, rows_out) = if pinned.is_some() {
+            ring.push((slot, Vec::new(), Vec::new()));
+            let last = ring.last_mut().unwrap();
+            (&mut last.1, &mut last.2)
+        } else {
+            (&mut jobs, &mut rows)
+        };
+        let first = rows_out.len();
+        for start in (0..count).step_by(128) {
+            jobs_out.push(Job {
+                expert: slot,
+                begin: (first + start) as i32,
+                count: (count - start).min(128) as i32,
+            });
+        }
+        for r in &cold[begin..begin + count] {
+            rows_out.push(RoutedRow {
+                expert: slot,
+                token: r.token,
+                output: r.output,
+                weight: half::f16::from_f32(r.weight).to_f32(),
+            });
+        }
+        begin += count;
+    }
+    if !ring.is_empty() {
+        if device.cold_stream.is_null() {
+            let mut stream = ptr::null_mut();
+            cuda(unsafe { ds_cold_stream_create(device.device, &mut stream) })?;
+            cuda(unsafe { ds_cold_ring_init(stream, cold_ring()) })?;
+            device.cold_stream = stream;
+        }
+        for batch in ring.chunks(cold_ring() as usize) {
+            let pinned: Vec<*const c_void> =
+                batch.iter().map(|(p, _, _)| *p as *const c_void).collect();
+            let mut slots: Vec<*mut c_void> = vec![ptr::null_mut(); batch.len()];
+            cuda(unsafe {
+                ds_cold_stage(
+                    device.cold_stream,
+                    pinned.as_ptr(),
+                    batch.len() as i32,
+                    slots.as_mut_ptr(),
+                )
+            })?;
+            let mut bjobs = Vec::new();
+            let mut brows = Vec::new();
+            for ((_, ejobs, erows), slot) in batch.iter().zip(&slots) {
+                let base = brows.len() as i32;
+                let slot = *slot as usize;
+                bjobs.extend(ejobs.iter().map(|j| Job {
+                    expert: slot,
+                    begin: j.begin + base,
+                    count: j.count,
+                }));
+                brows.extend(erows.iter().map(|r| RoutedRow { expert: slot, ..*r }));
+            }
+            cuda(unsafe {
+                ds_recipe_group_cold(
+                    device.cold_stream,
+                    bjobs.as_ptr(),
+                    bjobs.len() as i32,
+                    brows.as_ptr(),
+                    brows.len() as i32,
+                    x,
+                    x_half,
+                    out,
+                    cold_ctas(),
+                    batch.len() as i32,
+                )
+            })?;
+        }
+    }
+    if !jobs.is_empty() {
+        // Experts outside the plan and not resident: uploaded above, run as
+        // one S8B group with host descriptors on the null stream.
+        let mut scratch = device.scratch as *mut c_void;
+        let status = unsafe {
+            ds_moe_run_dev(
+                &mut scratch,
+                &mut device.scratch_bytes,
+                jobs.as_ptr(),
+                jobs.len() as i32,
+                rows.as_ptr(),
+                rows.len() as i32,
+                x as *const f32,
+                out,
+                0,
+                8,
+                device.inline_metadata.into(),
+                3,
+                0,
+                x_half,
+            )
+        };
+        device.scratch = scratch as usize;
+        cuda(status)?;
+    }
+    device.stage_full = false;
+    Ok(())
 }
 
 /// `DS4_HALF_STAGE=1`: stage S8B prompt activations to the peer as half.
@@ -2861,7 +3317,7 @@ fn forward<const E: usize, const K: usize>(
         None
     };
     let cache = rt.moe_cache.device(rt.device)?;
-    let peer_work = if parallel {
+    let mut peer_work = if parallel {
         Some(PeerWork::begin(cache, peer_id)?)
     } else {
         None
@@ -2894,6 +3350,11 @@ fn forward<const E: usize, const K: usize>(
     let bias = rt.weights.vector(&format!("{base}.gate.bias"))?;
     // Only router logits visit the CPU, which computes the checkpoint's top-k
     // and chooses mmap-backed expert weights for the GPU slot cache.
+    let peer_table_ready = rt
+        .moe_cache
+        .device(peer_id)
+        .map(|c| !c.slot_table.is_null())
+        .unwrap_or(false);
     let cache = rt.moe_cache.device(rt.device)?;
     let parallel_router =
         cache.parallel_prefill_router && rt.target_prefill && matches!(layer, Layer::Backbone(_));
@@ -2906,6 +3367,22 @@ fn forward<const E: usize, const K: usize>(
         && E == EXPERTS
         && K == TOP_K
         && cache.overlap_router;
+    // Device-built descriptors: static layout (pinned hot set + cold plan),
+    // GPU router, staged peer with per-token reduce, both slot tables present.
+    let device_prompt = use_gpu_router
+        && gpu_prompt_desc()
+        && cache.prompt_full_path
+        && cache.recipe_prefill
+        && !tp2
+        && stage_copy
+        && peer_work.is_some()
+        && peer_reduce()
+        && cold_prompt()
+        && !cold_experts().is_empty()
+        && gpu_slot_table()
+        && !cache.slot_table.is_null()
+        && expert_stats::path().is_none()
+        && peer_table_ready;
     let (routes, mut shared_out) = if use_gpu_router {
         let bias_dev = rt.vector_ptr(&format!("{base}.gate.bias"), E)?;
         let mut packed = rt.buffer(batch * K * 2)?;
@@ -2919,6 +3396,23 @@ fn forward<const E: usize, const K: usize>(
                 packed.as_mut_ptr(),
             )
         })?;
+        if device_prompt {
+            let work = peer_work
+                .take()
+                .context("peer link for the device prompt path")?;
+            return forward_prompt_device::<E, K>(
+                rt,
+                layer,
+                &base,
+                x,
+                batch,
+                &packed,
+                x_half_dev.as_ref(),
+                work,
+                &mut weighted,
+                peer_id,
+            );
+        }
         let cache = rt.moe_cache.device(rt.device)?;
         cache.router.start(&packed)?;
         let t = crate::runtime::phase::start();

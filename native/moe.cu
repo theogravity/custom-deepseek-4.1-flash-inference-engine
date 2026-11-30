@@ -1474,3 +1474,229 @@ extern "C" int ds_moe_peer_collect(PeerEvents *p, const float *peer_output, floa
     }
     return 0;
 }
+
+// ---------------------------------------------------------------------------
+// Device-built prompt descriptors (static expert layout). From the GPU
+// router's packed routes and this layer's slot table, produce exactly what
+// the host builds for a whole-layer S8B group: expert-major, token-ascending
+// rows with rank-ordered output slots, 128-row jobs per hot expert, the cold
+// (slot-less) rows for the host's ring path, and for the peer the per-token
+// reduce metadata (offsets/ids, destination slot, slots to zero). The host
+// reads back only the counts (and the cold rows).
+namespace {
+constexpr int PD_TB = 128;   // tokens per block
+constexpr int PD_K = 6;      // routes per token
+struct ColdRow { int expert, token, output; float weight; };
+struct PromptDesc {
+    int device = -1;
+    int batch_cap = 0, nb_cap = 0;
+    RoutedRow *rows = nullptr; Job *jobs = nullptr; ColdRow *cold = nullptr;
+    int *counts = nullptr;                 // [0] hot rows [1] jobs [2] cold rows [3] cold experts [4] n_zero [5] remote rows
+    int *expert_cnt = nullptr, *hot_start = nullptr, *full_start = nullptr, *job_start = nullptr, *cold_start = nullptr;
+    int *blk = nullptr;                    // E * nb (counts, then exclusive prefix per expert)
+    int *tok_remote = nullptr, *offsets = nullptr, *ids = nullptr, *slot = nullptr, *zero = nullptr, *zero_off = nullptr;
+    int *host_counts = nullptr;            // pinned
+    cudaEvent_t counts_ready = nullptr;
+};
+PromptDesc prompt_descs[16];
+
+template <int E, int K>
+__global__ void pd_block_count(const float *packed, int batch, int parity, int div, int *blk, int nb, int *tok_remote) {
+    __shared__ int ex[PD_TB * K];
+    const int b = blockIdx.x, e = threadIdx.x;
+    const int t0 = b * PD_TB, tn = min(PD_TB, batch - t0);
+    for (int i = e; i < tn * K; i += E) ex[i] = __float_as_int(packed[(size_t(t0) * K + i) * 2]);
+    __syncthreads();
+    const bool mine = parity < 0 || ((e % div == 0) == (parity == 0));
+    int c = 0;
+    if (mine) for (int i = 0; i < tn * K; ++i) c += ex[i] == e;
+    blk[size_t(e) * nb + b] = c;
+    if (e < tn && tok_remote) {
+        int r = 0;
+        for (int k = 0; k < K; ++k) { int x = ex[e * K + k]; r += (parity < 0 || ((x % div == 0) == (parity == 0))); }
+        tok_remote[t0 + e] = r;
+    }
+}
+
+// One block of E threads: per-expert totals and prefixes, classification by
+// slot presence, the job and cold layouts, and (thread 0) the token scans.
+template <int E>
+__global__ void pd_scan(const unsigned long long *slots, int batch, int nb, int staged, int *blk, int *expert_cnt,
+                        int *hot_start, int *full_start, int *job_start, int *cold_start, int *counts,
+                        const int *tok_remote, int *offsets, int *zero_off, int *slot) {
+    __shared__ int cnt[E], hot[E], jobs[E], cold[E];
+    const int e = threadIdx.x;
+    int c = 0;
+    for (int b = 0; b < nb; ++b) { int v = blk[size_t(e) * nb + b]; blk[size_t(e) * nb + b] = c; c += v; }
+    cnt[e] = c; expert_cnt[e] = c;
+    const bool is_hot = slots[e] != 0ull;
+    hot[e] = is_hot ? c : 0; cold[e] = is_hot ? 0 : c; jobs[e] = is_hot ? (c + 127) / 128 : 0;
+    __syncthreads();
+    if (e == 0) {
+        int f = 0, h = 0, j = 0, k = 0, ce = 0;
+        for (int i = 0; i < E; ++i) {
+            full_start[i] = f; hot_start[i] = h; job_start[i] = j; cold_start[i] = k;
+            f += cnt[i]; h += hot[i]; j += jobs[i]; k += cold[i]; ce += (cold[i] > 0);
+        }
+        counts[0] = h; counts[1] = j; counts[2] = k; counts[3] = ce; counts[5] = f;
+        int nz = 0;
+        if (staged) {
+            int o = 0;
+            for (int t = 0; t < batch; ++t) {
+                offsets[t] = o; zero_off[t] = nz;
+                int r = tok_remote[t]; o += r; nz += r > 1 ? r - 1 : 0;
+                if (r == 0) slot[t] = -1;   // no peer route: scatter skips it
+            }
+            offsets[batch] = o; zero_off[batch] = nz;
+        }
+        counts[4] = nz;
+    }
+}
+
+template <int E, int K>
+__global__ void pd_scatter(const float *packed, int batch, const unsigned long long *slots, int parity, int div, int staged,
+                           const int *blk, int nb, const int *expert_cnt, const int *hot_start, const int *full_start,
+                           const int *job_start, const int *cold_start, RoutedRow *rows, Job *jobs, ColdRow *cold,
+                           const int *offsets, int *ids, int *slot, int *zero, const int *zero_off) {
+    __shared__ int ex[PD_TB * K];
+    __shared__ float wt[PD_TB * K];
+    const int b = blockIdx.x, e = threadIdx.x;
+    const int t0 = b * PD_TB, tn = min(PD_TB, batch - t0);
+    for (int i = e; i < tn * K; i += E) {
+        ex[i] = __float_as_int(packed[(size_t(t0) * K + i) * 2]);
+        wt[i] = packed[(size_t(t0) * K + i) * 2 + 1];
+    }
+    __syncthreads();
+    const bool mine = parity < 0 || ((e % div == 0) == (parity == 0));
+    if (!mine) return;
+    const unsigned long long s = slots[e];
+    const char *ptr = reinterpret_cast<const char *>(s);
+    int idx = blk[size_t(e) * nb + b];   // index of this block's first (e, token) pair within expert e
+    for (int t = 0; t < tn; ++t) {
+        int k_hit = -1, rank = 0, j = 0;
+        for (int k = 0; k < K; ++k) {
+            int x = ex[t * K + k];
+            if (x == e) k_hit = k;
+            if (x < e) { ++rank; j += (parity < 0 || ((x % div == 0) == (parity == 0))); }
+        }
+        if (k_hit < 0) continue;
+        const int token = t0 + t;
+        const float w = wt[t * K + k_hit];
+        const int full = full_start[e] + idx;
+        const int output = staged ? full : token * K + rank;
+        if (s) rows[hot_start[e] + idx] = RoutedRow{ptr, token, output, w};
+        else cold[cold_start[e] + idx] = ColdRow{e, token, output, w};
+        if (staged) {
+            ids[offsets[token] + j] = full;
+            const int dst = token * K + rank;
+            if (j == 0) slot[token] = dst;
+            else zero[zero_off[token] + j - 1] = dst;
+        }
+        ++idx;
+    }
+    if (b == 0 && s) {
+        const int c = expert_cnt[e];
+        for (int q = 0; q * 128 < c; ++q)
+            jobs[job_start[e] + q] = Job{ptr, hot_start[e] + q * 128, min(128, c - q * 128)};
+    }
+}
+
+int pd_ensure(PromptDesc &d, int device, int batch) {
+    const int nb = (batch + PD_TB - 1) / PD_TB;
+    if (d.device == device && d.batch_cap >= batch && d.nb_cap >= nb) return 0;
+    if (d.rows) {
+        CHECK(cudaDeviceSynchronize());
+        cudaFree(d.rows); cudaFree(d.jobs); cudaFree(d.cold); cudaFree(d.counts); cudaFree(d.expert_cnt);
+        cudaFree(d.blk); cudaFree(d.tok_remote);
+    }
+    d.device = device; d.batch_cap = batch; d.nb_cap = nb;
+    const size_t pairs = size_t(batch) * PD_K;
+    CHECK(cudaMalloc(&d.rows, pairs * sizeof(RoutedRow)));
+    CHECK(cudaMalloc(&d.jobs, (pairs / 128 + 384 + 1) * sizeof(Job)));
+    CHECK(cudaMalloc(&d.cold, pairs * sizeof(ColdRow)));
+    CHECK(cudaMalloc(&d.counts, 16 * sizeof(int)));
+    CHECK(cudaMalloc(&d.expert_cnt, 5 * 384 * sizeof(int)));
+    d.hot_start = d.expert_cnt + 384; d.full_start = d.expert_cnt + 2 * 384;
+    d.job_start = d.expert_cnt + 3 * 384; d.cold_start = d.expert_cnt + 4 * 384;
+    CHECK(cudaMalloc(&d.blk, size_t(384) * nb * sizeof(int)));
+    CHECK(cudaMalloc(&d.tok_remote, (size_t(batch) * 4 + 2 + 2 * pairs) * sizeof(int)));
+    d.offsets = d.tok_remote + batch; d.zero_off = d.offsets + batch + 1; d.slot = d.zero_off + batch + 1;
+    d.ids = d.slot + batch; d.zero = d.ids + pairs;
+    if (!d.host_counts) CHECK(cudaMallocHost(&d.host_counts, 16 * sizeof(int)));
+    if (!d.counts_ready) CHECK(cudaEventCreateWithFlags(&d.counts_ready, cudaEventDisableTiming));
+    return 0;
+}
+} // namespace
+
+struct PromptDescOut {
+    const void *rows, *jobs, *cold, *offsets, *ids, *slot, *zero;
+};
+
+// Build on `device`'s null stream and start the counts read-back.
+extern "C" int ds_prompt_desc_build(int device, const float *packed, int batch, const void *slots_layer,
+                                    int parity, int div, int staged, PromptDescOut *out) {
+    if (device < 0 || device >= 16 || !packed || batch <= 0 || !slots_layer || div <= 0 || !out)
+        return int(cudaErrorInvalidValue);
+    int old; CHECK(cudaGetDevice(&old));
+    CHECK(cudaSetDevice(device));
+    PromptDesc &d = prompt_descs[device];
+    if (int rc = pd_ensure(d, device, batch)) { cudaSetDevice(old); return rc; }
+    const int nb = (batch + PD_TB - 1) / PD_TB;
+    auto slots = static_cast<const unsigned long long *>(slots_layer);
+    pd_block_count<384, 6><<<nb, 384>>>(packed, batch, parity, div, d.blk, nb, staged ? d.tok_remote : nullptr);
+    pd_scan<384><<<1, 384>>>(slots, batch, nb, staged, d.blk, d.expert_cnt, d.hot_start, d.full_start, d.job_start,
+                             d.cold_start, d.counts, d.tok_remote, d.offsets, d.zero_off, d.slot);
+    pd_scatter<384, 6><<<nb, 384>>>(packed, batch, slots, parity, div, staged, d.blk, nb, d.expert_cnt, d.hot_start,
+                                    d.full_start, d.job_start, d.cold_start, d.rows, d.jobs, d.cold, d.offsets, d.ids,
+                                    d.slot, d.zero, d.zero_off);
+    auto rc = cudaGetLastError();
+    if (rc == cudaSuccess) rc = cudaMemcpyAsync(d.host_counts, d.counts, 16 * sizeof(int), cudaMemcpyDeviceToHost, nullptr);
+    if (rc == cudaSuccess) rc = cudaEventRecord(d.counts_ready, nullptr);
+    *out = PromptDescOut{d.rows, d.jobs, d.cold, d.offsets, d.ids, d.slot, d.zero};
+    cudaSetDevice(old);
+    return int(rc);
+}
+
+// Wait for the counts: [0] hot rows [1] jobs [2] cold rows [3] cold experts [4] n_zero [5] rows of this share.
+extern "C" int ds_prompt_desc_counts(int device, int *counts) {
+    if (device < 0 || device >= 16 || !counts) return int(cudaErrorInvalidValue);
+    PromptDesc &d = prompt_descs[device];
+    if (!d.counts_ready) return int(cudaErrorInvalidValue);
+    CHECK(cudaEventSynchronize(d.counts_ready));
+    for (int i = 0; i < 16; ++i) counts[i] = d.host_counts[i];
+    return 0;
+}
+
+// Synchronous read-back of the first n cold rows (after ds_prompt_desc_counts).
+extern "C" int ds_prompt_desc_cold(int device, int n, void *host) {
+    if (device < 0 || device >= 16 || n < 0 || !host) return int(cudaErrorInvalidValue);
+    if (n == 0) return 0;
+    PromptDesc &d = prompt_descs[device];
+    int old; CHECK(cudaGetDevice(&old));
+    CHECK(cudaSetDevice(device));
+    auto rc = cudaMemcpy(host, d.cold, size_t(n) * sizeof(ColdRow), cudaMemcpyDeviceToHost);
+    cudaSetDevice(old);
+    return int(rc);
+}
+
+// Device-pointer variants of the peer reduce / reduced collect.
+extern "C" int ds_moe_peer_reduce_dev(PeerEvents *p, const float *peer_rows, float *peer_sum, int tokens,
+                                      const int *offsets_dev, const int *ids_dev) {
+    if (!p || !peer_rows || !peer_sum || tokens <= 0) return int(cudaErrorInvalidValue);
+    struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
+    CHECK(cudaSetDevice(p->peer));
+    reduce_rows<<<dim3((H + 255) / 256, tokens), 256>>>(peer_rows, offsets_dev, ids_dev, peer_sum, tokens);
+    return int(cudaGetLastError());
+}
+extern "C" int ds_moe_peer_collect_reduced_dev(PeerEvents *p, const float *peer_sum, int tokens, float *compact,
+                                               const int *slot_dev, const int *zero_dev, int n_zero, float *weighted) {
+    if (!p || !peer_sum || !compact || tokens <= 0) return int(cudaErrorInvalidValue);
+    CHECK(cudaSetDevice(p->primary));
+    if (int rc = peer_collect_copy(p, compact, peer_sum, size_t(tokens) * H * sizeof(float))) return rc;
+    if (n_zero > 0) {
+        zero_slots<<<dim3((H + 255) / 256, n_zero), 256>>>(zero_dev, n_zero, weighted);
+        CHECK(cudaGetLastError());
+    }
+    scatter_sum<<<dim3((H + 255) / 256, tokens), 256>>>(compact, slot_dev, weighted, tokens);
+    return int(cudaGetLastError());
+}

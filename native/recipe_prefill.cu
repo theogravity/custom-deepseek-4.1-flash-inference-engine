@@ -176,7 +176,7 @@ template<int I> static size_t recipe_bytes(int nj, int rows) {
 
 template<int I> static int recipe_group(void **scratch, size_t *capacity, const Job *jobs, int nj,
                  const RoutedRow *routes, int rows, const void *x, int x_half, float *weighted,
-                 cudaStream_t st = nullptr, int max_ctas = 0) {
+                 cudaStream_t st = nullptr, int max_ctas = 0, bool device_desc = false) {
     size_t r = size_t(rows);
     constexpr int hs = H/128, is = I/128;
     RecipeLayout layout;
@@ -197,7 +197,12 @@ template<int I> static int recipe_group(void **scratch, size_t *capacity, const 
     auto base = static_cast<char *>(*scratch);
     auto j = reinterpret_cast<Job *>(base+jobs_off);
     auto rr = reinterpret_cast<RoutedRow *>(base+routes_off);
-    if (int status = upload_descriptors(j, jobs, size_t(nj)*sizeof(Job), rr, routes, r*sizeof(RoutedRow), st))
+    if (device_desc) {
+        // Descriptors already live on this device (built by the prompt
+        // descriptor kernels); the kernels only read them.
+        j = const_cast<Job *>(jobs);
+        rr = const_cast<RoutedRow *>(routes);
+    } else if (int status = upload_descriptors(j, jobs, size_t(nj)*sizeof(Job), rr, routes, r*sizeof(RoutedRow), st))
         return status;
     auto input = reinterpret_cast<half *>(base+input_off);
     auto quant = reinterpret_cast<uint8_t *>(base+activation_off);
@@ -239,6 +244,14 @@ template<int I> static int recipe_group(void **scratch, size_t *capacity, const 
     CHECK(cudaGetLastError());
     recipe_scatter<<<dim3((H+255)/256,rows),256,0,st>>>(compact,meta.outputs,weighted);
     return int(cudaGetLastError());
+}
+
+// Device-resident descriptors (no upload); null stream.
+extern "C" int ds_recipe_group_dev(void **scratch, size_t *capacity, const Job *jobs_dev, int nj,
+        const RoutedRow *rows_dev, int rows, const void *x, int x_half, float *weighted) {
+    if (nj <= 0 || rows <= 0) return 0;
+    return recipe_group<intermediate>(scratch, capacity, jobs_dev, nj, rows_dev, rows, x, x_half, weighted,
+                                      nullptr, 0, true);
 }
 
 extern "C" int ds_recipe_group(void **scratch, size_t *capacity, const Job *jobs, int nj,
