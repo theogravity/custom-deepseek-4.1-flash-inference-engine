@@ -1160,7 +1160,7 @@ mod tests {
     #[test]
     fn tp2_only_runs_for_wide_target_prefill() {
         let target = Layer::Backbone(20);
-        assert!(eligible(true, true, false, target, 128));
+        assert!(eligible(true, true, false, target, 128, false));
         for (enabled, prefill, verify, layer, batch) in [
             (true, true, false, target, 127),
             (true, true, true, target, 128),
@@ -1168,7 +1168,7 @@ mod tests {
             (false, true, false, target, 8192),
             (true, true, false, Layer::Draft(1), 8192),
         ] {
-            assert!(!eligible(enabled, prefill, verify, layer, batch));
+            assert!(!eligible(enabled, prefill, verify, layer, batch, false));
         }
     }
 

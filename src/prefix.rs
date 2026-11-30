@@ -121,6 +121,16 @@ pub struct PrefixCache {
     dir: Option<PathBuf>,
     ram: VecDeque<(Key, Bytes)>,
     ram_bytes: usize,
+    /// Disk persists in flight (`save` hashes and writes off the serving
+    /// thread; the GPUs idled ~0.6 s per store point while it ran inline).
+    persists: Vec<std::thread::JoinHandle<()>>,
+}
+impl Drop for PrefixCache {
+    fn drop(&mut self) {
+        for h in self.persists.drain(..) {
+            let _ = h.join();
+        }
+    }
 }
 impl PrefixCache {
     pub fn new(root: &Path, prefill_chunk: usize, capacity: usize) -> Result<Self> {
@@ -174,6 +184,7 @@ impl PrefixCache {
             dir,
             ram: VecDeque::new(),
             ram_bytes: 0,
+            persists: Vec::new(),
         };
         if let Some(dir) = &out.dir {
             if let Err(e) = Self::lock_dir(dir).and_then(|_lock| out.trim_disk(0)) {
@@ -327,6 +338,9 @@ impl PrefixCache {
     }
     fn trim_disk(&self, incoming: u64) -> Result<()> {
         let Some(dir) = &self.dir else { return Ok(()) };
+        Self::trim_disk_in(dir, self.disk_limit, incoming)
+    }
+    fn trim_disk_in(dir: &Path, disk_limit: usize, incoming: u64) -> Result<()> {
         let mut entries = vec![];
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
@@ -352,7 +366,7 @@ impl PrefixCache {
             .fold(incoming, |n, (_, sz, _)| n.saturating_add(*sz));
         entries.sort_unstable_by_key(|(time, _, _)| *time);
         for (_, sz, file) in entries {
-            if total <= self.disk_limit as u64 {
+            if total <= disk_limit as u64 {
                 break;
             }
             match fs::remove_file(file) {
@@ -507,31 +521,39 @@ impl PrefixCache {
             self.remember(key, Bytes::from(data));
             return;
         }
+        let data = Bytes::from(data);
         if let Some(path) = self
             .file(&key)
             .filter(|_| data.len() + HEADER <= self.disk_limit)
         {
-            let persist = || -> Result<()> {
-                let _lock = Self::lock_dir(path.parent().unwrap())?;
-                if path.exists() {
-                    return Ok(());
-                }
-                self.trim_disk((data.len() + HEADER) as u64)?;
-                let mut f = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-                f.write_all(MAGIC)?;
-                f.write_all(&key)?;
-                f.write_all(&Sha256::digest(&data))?;
-                f.write_all(&data)?;
-                f.persist(&path)?;
-                Ok(())
-            };
             if !path.exists() {
-                if let Err(e) = persist() {
-                    eprintln!("KV disk store failed: {e:#}");
-                }
+                // Hash and write in the background: the serving thread (and
+                // both GPUs) otherwise wait ~0.6 s per store point.
+                let (bytes, disk_limit) = (data.clone(), self.disk_limit);
+                self.persists.retain(|h| !h.is_finished());
+                self.persists.push(std::thread::spawn(move || {
+                    let persist = || -> Result<()> {
+                        let dir = path.parent().unwrap();
+                        let _lock = Self::lock_dir(dir)?;
+                        if path.exists() {
+                            return Ok(());
+                        }
+                        Self::trim_disk_in(dir, disk_limit, (bytes.len() + HEADER) as u64)?;
+                        let mut f = tempfile::NamedTempFile::new_in(dir)?;
+                        f.write_all(MAGIC)?;
+                        f.write_all(&key)?;
+                        f.write_all(&Sha256::digest(&bytes))?;
+                        f.write_all(&bytes)?;
+                        f.persist(&path)?;
+                        Ok(())
+                    };
+                    if let Err(e) = persist() {
+                        eprintln!("KV disk store failed: {e:#}");
+                    }
+                }));
             }
         }
-        self.remember(key, Bytes::from(data));
+        self.remember(key, data);
     }
 }
 
@@ -575,6 +597,7 @@ mod tests {
             dir: Some(d.path().into()),
             ram: VecDeque::new(),
             ram_bytes: 0,
+            persists: Vec::new(),
         };
         let mut cache = make();
         // Position 1 contains one row in every window and pending pairs for
@@ -636,6 +659,7 @@ mod tests {
             dir: None,
             ram: VecDeque::new(),
             ram_bytes: 0,
+            persists: Vec::new(),
         };
         let tokens: Vec<_> = (0..1024).map(|n| n as u32).collect();
         let all = cache.keys(&tokens, 768, 128)?;
@@ -663,6 +687,7 @@ mod tests {
             dir: Some(dir.path().into()),
             ram: VecDeque::new(),
             ram_bytes: 0,
+            persists: Vec::new(),
         };
         let mut cache = make();
         cache.write_draft(&[1], 1, 128, &payload(1), false)?;
