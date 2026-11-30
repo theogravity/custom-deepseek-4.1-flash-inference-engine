@@ -1648,9 +1648,13 @@ fn forward_resident<const E: usize, const K: usize>(
             - uploads_before;
         report_pass(rt, layer, batch, &routes, uploads, queries);
     }
-    // 4. Expert kernels over the device descriptors.
+    // 4. Expert kernels over the device descriptors. A side without routes
+    //    built nothing this layer: its persistent descriptors still describe
+    //    the previous layer (or, right after a growth, nothing at all), so it
+    //    must not launch. A freshly grown peer storage running garbage
+    //    descriptors faulted (Xid 31) after a 7.3k-token prompt.
     let launch_range = crate::runtime::phase::range(c"res_launch");
-    {
+    if !local.is_empty() {
         let cache = rt.moe_cache.device(primary_id)?;
         let mut scratch = cache.scratch as *mut c_void;
         let status = unsafe {
@@ -1672,7 +1676,12 @@ fn forward_resident<const E: usize, const K: usize>(
         cuda(status)?;
         dispatch_sync(rt, "resident: primary expert kernels")?;
     }
-    if let (Some(work), Some((_, buffers, pj, pr, _))) = (&peer_work, &peer_desc) {
+    // No peer routes this layer: nothing was built for the peer, and the
+    // link's drop still ends it.
+    if let (Some(work), Some((_, buffers, pj, pr, _))) = (
+        &peer_work,
+        peer_desc.as_ref().filter(|_| !remote.is_empty()),
+    ) {
         cuda(unsafe { cudaSetDevice(peer_id) })?;
         let cache = rt.moe_cache.device(peer_id)?;
         let mut scratch = cache.scratch as *mut c_void;
