@@ -111,6 +111,22 @@ similarly, C1 unchanged (one home). Prompts: flat except the removed move
 4. **Balance.** Home by load (rows and context), KV budget per GPU, fallback to
    one home when the other GPU is short of VRAM.
 
+## Decode budget per layer (round 22, C6, nsys + NVTX, 2026-11-30)
+
+| part | per layer | share |
+|---|---|---|
+| one GPU alone (owner attention, indexer, dense GEMVs, residual, split imbalance) | 2.1 ms | 59 % |
+| both busy (expert pass) | 1.14 ms | 32 % |
+| both idle (host: descriptor acquire/launch gaps) | 0.35 ms | 10 % |
+| **layer** | **3.6 ms** | |
+
+Host side: `res_wait` (router read-back, absorbing the owner-only queue) 1.84 ms,
+attention launches 0.69 ms, `res_launch` 0.23, `res_acquire` 0.23. Two homes
+running their attention concurrently cut the alone time to ~1.05 ms: up to
+−29 % per step at C6, i.e. the 547 tok/s of round 22 → ~700–770 if the merged
+expert pass and the two exchanges add nothing. Single home measured flat
+(574 / 544 vs 578 / 547), as predicted: the alone time moves, it does not shrink.
+
 ## Open questions
 
 - The hot-set budget: 2.5 GiB of dense per GPU out of the pinned set; verify the
