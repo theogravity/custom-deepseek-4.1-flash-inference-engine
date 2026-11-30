@@ -206,6 +206,7 @@ unsafe extern "C" {
         out: *mut f32,
     ) -> i32;
     fn ds4_attn_sparse_group_bytes(cols: i32, total: i32) -> usize;
+    fn ds4_attn_window_rows(device: i32, pairs: *const c_void, rows: i32) -> i32;
     fn ds4_attn_sparse_fast_group(
         device: i32,
         scratch: *mut c_void,
@@ -2008,11 +2009,73 @@ pub(crate) fn forward_group(
     // launch per kernel; each span's window update and output rotation
     // follow it.
     let grouping = group_attn() && !rt.target_prefill;
+    // Grouped rotations: every span on the tensor-core decode path (no
+    // replay window, past the scalar-kernel prefix) has its queries rotated,
+    // its window rows packed and its outputs rotated in one launch each.
+    let rotations = grouping
+        && group_rot()
+        && kv.is_some()
+        && fast_attention()
+        && spans
+            .iter()
+            .all(|s| s.error.is_none() && s.pos >= 64 && s.state.replay_window.is_none());
+    let mut packed_all = None;
+    let mut step_freqs = None;
+    if rotations {
+        let compressed = source(layer).is_some();
+        let mut host: Vec<f32> = Vec::with_capacity(batch * ROPE);
+        for s in spans.iter() {
+            for r in 0..s.rows {
+                for pair in rotary_freqs(s.pos + r, compressed) {
+                    host.extend_from_slice(&pair);
+                }
+            }
+        }
+        let freqs = rt.to_device(&host)?;
+        cuda_ok(
+            unsafe {
+                ds4_attn_transform(
+                    rt.device,
+                    q.as_mut_ptr(),
+                    ptr::null_mut(),
+                    freqs.as_ptr(),
+                    HEADS as i32,
+                    DIM as i32,
+                    0,
+                    0,
+                    batch as i32,
+                )
+            },
+            "rotating attention queries (grouped)",
+        )?;
+        let mut packed = rt.buffer(batch * DIM / 2)?;
+        cuda_ok(
+            unsafe {
+                ds4_attn_transform(
+                    rt.device,
+                    kv.as_mut().unwrap().as_mut_ptr(),
+                    packed.as_mut_ptr().cast(),
+                    freqs.as_ptr(),
+                    1,
+                    DIM as i32,
+                    64,
+                    0,
+                    batch as i32,
+                )
+            },
+            "packing attention windows (grouped)",
+        )?;
+        packed_all = Some(packed);
+        step_freqs = Some(freqs);
+    }
     let mut toks: Vec<FastTok> = Vec::new();
     let mut pending: Vec<(usize, Deferred)> = Vec::new();
     for (i, s) in spans.iter_mut().enumerate() {
         let count = s.rows * HEADS * DIM;
         let out_ptr = unsafe { o.as_mut_ptr().add(start * HEADS * DIM) };
+        let pre = packed_all
+            .as_mut()
+            .map(|p: &mut Dev| unsafe { p.as_mut_ptr().add(start * DIM / 2) });
         if s.error.is_none() {
             let result = apply_span(
                 rt,
@@ -2031,6 +2094,7 @@ pub(crate) fn forward_group(
                 out_ptr,
                 None,
                 if grouping { Some(&mut toks) } else { None },
+                pre,
             );
             match result {
                 Ok(Some(d)) => pending.push((i, d)),
@@ -2086,11 +2150,53 @@ pub(crate) fn forward_group(
             },
             "grouped sparse attention",
         )?;
+        let grouped_rows = packed_all.is_some() && group_win();
+        let mut pairs: Vec<u64> = Vec::new();
         for (i, d) in pending {
             let s = &mut spans[i];
-            finish_span(rt, s.state, layer, s.pos, s.rows, d)?;
+            finish_span(
+                rt,
+                s.state,
+                layer,
+                s.pos,
+                s.rows,
+                d,
+                if grouped_rows { Some(&mut pairs) } else { None },
+            )?;
+        }
+        if !pairs.is_empty() {
+            let words: Vec<f32> = pairs
+                .iter()
+                .flat_map(|&v| [f32::from_bits(v as u32), f32::from_bits((v >> 32) as u32)])
+                .collect();
+            let table = rt.to_device(&words)?;
+            cuda_ok(
+                unsafe {
+                    ds4_attn_window_rows(rt.device, table.as_ptr().cast(), (pairs.len() / 2) as i32)
+                },
+                "updating attention windows (grouped)",
+            )?;
         }
     }
+    if let Some(freqs) = &step_freqs {
+        cuda_ok(
+            unsafe {
+                ds4_attn_transform(
+                    rt.device,
+                    o.as_mut_ptr(),
+                    ptr::null_mut(),
+                    freqs.as_ptr(),
+                    HEADS as i32,
+                    DIM as i32,
+                    32,
+                    1,
+                    batch as i32,
+                )
+            },
+            "rotating and quantizing attention outputs (grouped)",
+        )?;
+    }
+    drop(packed_all);
     drop((q, kv, qr));
     let down = project(rt, &prefix, "wo_a", &o, batch, 8 * 1024, 8)?;
     drop(o);
@@ -2146,6 +2252,7 @@ fn forward_head_parallel(
             q: q_peer.as_mut_ptr(),
             out: o_peer.as_mut_ptr(),
         }),
+        None,
         None,
     )
     .map(|_| ());
@@ -2211,13 +2318,32 @@ pub(crate) fn group_attn() -> bool {
     *ON.get_or_init(|| std::env::var("DS4_GROUP_ATTN").as_deref() == Ok("1"))
 }
 
+/// `DS4_GROUP_WIN` (default 0): with grouped rotations, the spans' window-ring
+/// writes run as one row-copy kernel.
+pub(crate) fn group_win() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_GROUP_WIN").as_deref() == Ok("1"))
+}
+
+/// `DS4_GROUP_ROT` (default 0): with grouped attention, the query rotation,
+/// window packing and output rotation also run once for all spans.
+pub(crate) fn group_rot() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_GROUP_ROT").as_deref() == Ok("1"))
+}
+
 /// A span whose attention core was deferred to the grouped launch: its
 /// window update and output rotation run after it (`finish_span`).
 struct Deferred {
-    current: Dev,
+    /// The span's own packed window rows (None when they live in the step's
+    /// grouped buffer at `cur_ptr`).
+    current: Option<Dev>,
+    cur_ptr: *mut f32,
     freqs: *const f32,
     local_heads: usize,
     out_ptr: *mut f32,
+    /// False when the grouped path rotates all spans' outputs in one launch.
+    rotate_out: bool,
 }
 
 fn finish_span(
@@ -2227,12 +2353,15 @@ fn finish_span(
     pos: usize,
     batch: usize,
     d: Deferred,
+    rows_out: Option<&mut Vec<u64>>,
 ) -> Result<()> {
     let Deferred {
-        mut current,
+        current,
+        cur_ptr,
         freqs,
         local_heads,
         out_ptr,
+        rotate_out,
     } = d;
     let window = state
         .windows
@@ -2240,6 +2369,31 @@ fn finish_span(
         .ok_or_else(|| state_error("missing attention window"))?;
     let ring = window.on(rt.device, Some(&mut rt.moe_cache))?;
     let kept = batch.min(2 * WINDOW);
+    if let Some(pairs) = rows_out {
+        // Grouped: record (ring slot, packed row) pairs for one copy kernel.
+        // A zero-row call only makes sure the ring has its full size.
+        cuda_ok(
+            unsafe {
+                ds4_attn_window(
+                    rt.device,
+                    ring.ptr.as_ptr(),
+                    pos as i32,
+                    0,
+                    cur_ptr.cast(),
+                    DEVICE_TO_DEVICE,
+                )
+            },
+            "sizing attention window",
+        )?;
+        let base = ring.data::<u8>() as u64;
+        let row_bytes = (DIM * size_of::<u16>()) as u64;
+        for r in 0..kept {
+            let token = pos + batch - kept + r;
+            let slot = (token % (2 * WINDOW)) as u64;
+            pairs.push(base + slot * row_bytes);
+            pairs.push(unsafe { cur_ptr.cast::<u16>().add((batch - kept + r) * DIM) } as u64);
+        }
+    } else {
     cuda_ok(
         unsafe {
             ds4_attn_window(
@@ -2247,33 +2401,33 @@ fn finish_span(
                 ring.ptr.as_ptr(),
                 (pos + batch - kept) as i32,
                 kept as i32,
-                current
-                    .as_mut_ptr()
-                    .cast::<u16>()
-                    .add((batch - kept) * DIM)
-                    .cast(),
+                cur_ptr.cast::<u16>().add((batch - kept) * DIM).cast(),
                 DEVICE_TO_DEVICE,
             )
         },
         "updating attention window",
     )?;
+    }
+    // In the grouped case `current` is None (rows live in the step buffer).
     drop(current);
-    cuda_ok(
-        unsafe {
-            ds4_attn_transform(
-                rt.device,
-                out_ptr,
-                ptr::null_mut(),
-                freqs,
-                local_heads as i32,
-                DIM as i32,
-                32,
-                1,
-                batch as i32,
-            )
-        },
-        "rotating and quantizing attention output",
-    )?;
+    if rotate_out {
+        cuda_ok(
+            unsafe {
+                ds4_attn_transform(
+                    rt.device,
+                    out_ptr,
+                    ptr::null_mut(),
+                    freqs,
+                    local_heads as i32,
+                    DIM as i32,
+                    32,
+                    1,
+                    batch as i32,
+                )
+            },
+            "rotating and quantizing attention output",
+        )?;
+    }
     window.next_pos = pos + batch;
     Ok(())
 }
@@ -2294,6 +2448,7 @@ fn apply_span(
     out_ptr: *mut f32,
     peer: Option<PeerHeads>,
     mut collect: Option<&mut Vec<FastTok>>,
+    pre: Option<*mut f32>,
 ) -> Result<Option<Deferred>> {
     // Head-parallel prefill: this device owns heads [0, 32) at q_ptr/out_ptr
     // and the peer heads [32, 64); KV-side work stays here.
@@ -2336,6 +2491,9 @@ fn apply_span(
     } else {
         qr
     };
+    // `pre`: the grouped decode path already rotated the queries and packed
+    // this span's window rows (at the returned pointer) for all spans at once.
+    if pre.is_none() {
     cuda_ok(
         unsafe {
             ds4_attn_transform(
@@ -2352,6 +2510,7 @@ fn apply_span(
         },
         "rotating attention queries",
     )?;
+    }
     let peer_freqs = match &peer {
         Some(half) => Some(rt.on_device(half.device, |rt| {
             let freqs = device_freqs(rt, state, pos, batch, group.is_some())?;
@@ -2378,12 +2537,14 @@ fn apply_span(
     // Storage is packed BF16, with two values in each pooled four-byte element.
     let prepared = state.replay_window.take();
     let source_written = prepared.is_some();
-    let mut current = if let Some(window) = prepared {
+    let mut current = if pre.is_some() {
+        None
+    } else if let Some(window) = prepared {
         require_state!(
             layer + 1 == FIRST_LOCAL_DECODER && window.len() == batch * DIM / 2,
             "invalid replay window"
         );
-        window
+        Some(window)
     } else {
         let mut current = rt.buffer(batch * DIM / 2)?;
         cuda_ok(
@@ -2403,7 +2564,12 @@ fn apply_span(
             "packing attention window",
         )?;
 
-        current
+        Some(current)
+    };
+    let cur_ptr: *mut f32 = match (&mut current, pre) {
+        (Some(c), _) => c.as_mut_ptr(),
+        (None, Some(p)) => p,
+        (None, None) => unreachable!(),
     };
     let mut width = 0;
     let mut ids: *const i32 = ptr::null();
@@ -2520,7 +2686,7 @@ fn apply_span(
                         rt.device,
                         work,
                         ring_data,
-                        current.as_ptr().cast(),
+                        cur_ptr.cast_const().cast(),
                         window_pos as i32,
                         batch as i32,
                         values,
@@ -2586,7 +2752,7 @@ fn apply_span(
                         work,
                         q_ptr,
                         ring_data,
-                        current.as_ptr().cast(),
+                        cur_ptr.cast_const().cast(),
                         window_pos as i32,
                         batch as i32,
                         values,
@@ -2624,7 +2790,7 @@ fn apply_span(
                 for r in t..batch {
                     c.push(FastTok {
                         prior: ring.data::<u16>(),
-                        current: current.as_ptr().cast(),
+                        current: cur_ptr.cast_const().cast(),
                         cache: cache_data,
                         picks: ids.wrapping_add(r * width),
                         sink,
@@ -2668,7 +2834,7 @@ fn apply_span(
                     work,
                     q_ptr.add(t * HEADS * DIM),
                     ring.data(),
-                    current.as_ptr().cast(),
+                    cur_ptr.cast_const().cast(),
                     window_pos as i32,
                     t as i32,
                     span as i32,
@@ -2689,9 +2855,11 @@ fn apply_span(
     if collected {
         return Ok(Some(Deferred {
             current,
+            cur_ptr,
             freqs,
             local_heads,
             out_ptr,
+            rotate_out: pre.is_none(),
         }));
     }
     let kept = batch.min(2 * WINDOW);
@@ -2702,11 +2870,7 @@ fn apply_span(
                 ring.ptr.as_ptr(),
                 (pos + batch - kept) as i32,
                 kept as i32,
-                current
-                    .as_mut_ptr()
-                    .cast::<u16>()
-                    .add((batch - kept) * DIM)
-                    .cast(),
+                cur_ptr.cast::<u16>().add((batch - kept) * DIM).cast(),
                 DEVICE_TO_DEVICE,
             )
         },

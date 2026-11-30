@@ -366,6 +366,19 @@ extern "C" int ds4_attn_window(int dev, void *handle, int start, int rows,
     return 0;
 }
 
+// Grouped window-ring writes: one block per row, (dst, src) pairs of BF16 rows.
+__global__ void window_rows(const unsigned long long *pairs) {
+    auto *dst = reinterpret_cast<uint4 *>(pairs[2 * blockIdx.x]);
+    const auto *src = reinterpret_cast<const uint4 *>(pairs[2 * blockIdx.x + 1]);
+    constexpr int words = dim * sizeof(__nv_bfloat16) / sizeof(uint4);
+    for (int i = threadIdx.x; i < words; i += blockDim.x) dst[i] = src[i];
+}
+extern "C" int ds4_attn_window_rows(int dev, const void *pairs, int rows) {
+    TRY(cudaSetDevice(dev));
+    if (rows) window_rows<<<rows, 64>>>(static_cast<const unsigned long long *>(pairs));
+    return (int)cudaGetLastError();
+}
+
 extern "C" int ds4_attn_normalize(int dev, float *x, const float *gamma, int width, int batch) {
     TRY(cudaSetDevice(dev));
     if (width < 1 || width > 5120) return (int)cudaErrorInvalidValue;
