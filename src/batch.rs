@@ -28,6 +28,15 @@ pub(crate) fn target_batch_stats() -> (u64, usize) {
 /// `DS4_DECODE_PIPELINE=1`: decode batches of two or more sessions run as two
 /// interleaved micro-batches so one lane's router read-back overlaps the
 /// other lane's kernels.
+/// `DS4_PIPELINE_PREFILL=1`: a prompt step carries two consecutive chunks
+/// that run interleaved per layer (both attentions, then both MoEs), so the
+/// peer GPU's expert work of one chunk overlaps the owner's attention of the
+/// other and the host's router waits overlap queued kernels.
+pub(crate) fn pipeline_prefill() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_PIPELINE_PREFILL").as_deref() == Ok("1"))
+}
+
 fn decode_pipeline() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_DECODE_PIPELINE").as_deref() == Ok("1"))
@@ -136,6 +145,23 @@ impl Model {
         ids: &[u32],
         skip_decoder: bool,
     ) -> Result<Vec<Result<Target>>> {
+        if self.rt.target_prefill && pipeline_prefill() && items.len() == 1 && !skip_decoder
+            || self.rt.target_prefill && pipeline_prefill() && items.len() == 1 && skip_decoder
+        {
+            let item = &mut *items[0];
+            let two = item.rows == 2 * self.chunk && !item.capture_features && self.chunk >= 1024;
+            let bounded = self.bounded_replay && self.chunk > 128 && item.rows > 128;
+            if two && bounded {
+                let (history, pos, rows) = (item.ids, item.pos, item.rows);
+                let weights = self.rt.weights.clone();
+                let engram = self.engram.clone();
+                let target = with_prefetched_engrams(
+                    move |layer| engram.gather(&weights, layer, history, pos, rows),
+                    |source| self.forward_layers_two_chunks(item, ids, skip_decoder, source),
+                )?;
+                return Ok(vec![Ok(target)]);
+            }
+        }
         if self.overlap_prefill_engram && self.rt.target_prefill && ids.len() >= 32 {
             if let [item] = items {
                 let (history, pos, rows) = (item.ids, item.pos, item.rows);
@@ -387,6 +413,177 @@ impl Model {
             MULTI_PASSES.fetch_add(1, Ordering::Relaxed);
         }
         Ok(out)
+    }
+
+    /// Two consecutive chunks of one prompt (rows = 2 × chunk), bounded
+    /// replay on. Per layer: attention of A, attention of B (B attends to A's
+    /// rows through the KV that A's attention appended on the same stream),
+    /// then MoE of A and MoE of B, so A's router read-back overlaps B's
+    /// attention and the peer's experts of A overlap the owner's attention of
+    /// B. At layer 20 both chunks write their last source; only B's last 128
+    /// rows continue into the decoder layers (as a single chunk does).
+    fn forward_layers_two_chunks(
+        &mut self,
+        item: &mut ForwardItem<'_>,
+        ids: &[u32],
+        skip_decoder: bool,
+        engram_rows: std::sync::mpsc::Receiver<Result<EngramRows>>,
+    ) -> Result<Target> {
+        let (pos, rows) = (item.pos, item.rows);
+        let na = rows / 2;
+        let nb = rows - na;
+        ensure!(
+            na > 0 && nb > 0 && ids.len() == rows,
+            "two-chunk prefill shape"
+        );
+        let (ids_a, ids_b) = ids.split_at(na);
+        let mut pos_b = pos + na;
+        let mut rows_b = nb;
+        self.rt.layer(0)?;
+        let mut h_a = Some(residual::embed(&mut self.rt, ids_a)?);
+        let mut mix_a = Some(residual::initial_mix(&mut self.rt, na)?);
+        let mut h_b = residual::embed(&mut self.rt, ids_b)?;
+        let mut mix_b = residual::initial_mix(&mut self.rt, nb)?;
+        let mut gathered: Option<EngramRows> = None;
+        for layer in 0..40 {
+            if layer == attention::FIRST_LOCAL_DECODER && skip_decoder {
+                item.cache.advance_deferred_windows(pos, rows)?;
+                break;
+            }
+            let stem = format!("layers.{layer}");
+            if layer == 20 {
+                self.rt.layer(layer)?;
+                if let (Some(h), Some(m)) = (h_a.take(), mix_a.take()) {
+                    h_a = Some(self.rt.move_activation(h)?);
+                    mix_a = Some(self.rt.move_activation(m)?);
+                }
+                h_b = self.rt.move_activation(h_b)?;
+                mix_b = self.rt.move_activation(mix_b)?;
+                self.rt.debug_sync("layer-20 activation move")?;
+            }
+            if matches!(layer, 1 | 14) {
+                gathered = Some(
+                    engram_rows
+                        .recv()
+                        .context("prefill Engram worker ended early")??,
+                );
+            }
+            if let Some(engram) = gathered.take() {
+                let (ga, gb) = engram.split_at(na);
+                if let Some(h) = h_a.as_mut() {
+                    ga.apply(&mut self.rt, h)?;
+                }
+                gb.apply(&mut self.rt, &mut h_b)?;
+                self.rt.debug_sync(&format!("engram layer {layer}"))?;
+            }
+            // Attention of A (if still running) then B.
+            let mut x_b = {
+                let mut xa_ya = None;
+                if let (Some(h), Some(m)) = (h_a.as_ref(), mix_a.as_mut()) {
+                    let x_a = residual::prepare(&mut self.rt, &stem, "attn", h, m, na)?;
+                    if layer + 1 == attention::FIRST_LOCAL_DECODER {
+                        // A's rows are never the last of the step: write the
+                        // last-source KV for layer 20 and retire the chunk.
+                        attention::write_last_source(&mut self.rt, item.cache, pos, na, &x_a, 0)?;
+                        h_a = None;
+                        mix_a = None;
+                    } else {
+                        xa_ya = Some(x_a);
+                    }
+                }
+                let x_b = residual::prepare(&mut self.rt, &stem, "attn", &h_b, &mut mix_b, rows_b)?;
+                if let Some(x_a) = xa_ya {
+                    let t = crate::runtime::phase::start();
+                    let y_a = {
+                        let _r = crate::runtime::phase::range(c"attention");
+                        attention::forward_dev(&mut self.rt, item.cache, layer, pos, &x_a, na)?
+                    };
+                    crate::runtime::phase::add(crate::runtime::phase::ATTENTION, t);
+                    residual::expand(
+                        &self.rt,
+                        h_a.as_mut().unwrap(),
+                        &y_a,
+                        mix_a.as_ref().unwrap(),
+                        na,
+                    )?;
+                }
+                x_b
+            };
+            if layer + 1 == attention::FIRST_LOCAL_DECODER {
+                let retain = if skip_decoder { 0 } else { 128 };
+                attention::write_last_source(
+                    &mut self.rt,
+                    item.cache,
+                    pos_b,
+                    rows_b,
+                    &x_b,
+                    retain,
+                )?;
+                if retain == 0 {
+                    break;
+                }
+                let skip = rows_b - retain;
+                let mix_cols = mix_b.len() / rows_b;
+                h_b = self.rt.slice(&h_b, skip * 4 * DIM, retain * 4 * DIM)?;
+                mix_b = self.rt.slice(&mix_b, skip * mix_cols, retain * mix_cols)?;
+                x_b = self.rt.slice(&x_b, skip * DIM, retain * DIM)?;
+                pos_b += skip;
+                rows_b = retain;
+            }
+            let t = crate::runtime::phase::start();
+            let y_b = {
+                let _r = crate::runtime::phase::range(c"attention");
+                attention::forward_dev(&mut self.rt, item.cache, layer, pos_b, &x_b, rows_b)?
+            };
+            crate::runtime::phase::add(crate::runtime::phase::ATTENTION, t);
+            self.rt
+                .debug_sync(&format!("attention layer {layer} rows {rows_b}"))?;
+            residual::expand(&self.rt, &mut h_b, &y_b, &mix_b, rows_b)?;
+            drop((x_b, y_b));
+            // MoE of A then B.
+            let t = crate::runtime::phase::start();
+            if let (Some(h), Some(m)) = (h_a.as_mut(), mix_a.as_mut()) {
+                let x_a = residual::prepare(&mut self.rt, &stem, "ffn", h, m, na)?;
+                let y_a = {
+                    let _r = crate::runtime::phase::range(c"moe");
+                    moe::forward_dev(&mut self.rt, layer, &x_a, na)?
+                };
+                residual::expand(&self.rt, h, &y_a, m, na)?;
+            }
+            let x_b = residual::prepare(&mut self.rt, &stem, "ffn", &h_b, &mut mix_b, rows_b)?;
+            let y_b = {
+                let _r = crate::runtime::phase::range(c"moe");
+                moe::forward_dev(&mut self.rt, layer, &x_b, rows_b)?
+            };
+            crate::runtime::phase::add(crate::runtime::phase::MOE, t);
+            self.rt
+                .debug_sync(&format!("moe layer {layer} rows {rows_b}"))?;
+            residual::expand(&self.rt, &mut h_b, &y_b, &mix_b, rows_b)?;
+        }
+        let mut logits = None;
+        if item.logit_rows > 0 {
+            ensure!(
+                item.logit_rows <= rows_b,
+                "logit rows exceed the last chunk"
+            );
+            let inputs = residual::readout(
+                &mut self.rt,
+                &h_b,
+                &mut mix_b,
+                "norm.weight",
+                rows_b - item.logit_rows,
+                item.logit_rows,
+            )?;
+            logits = Some(
+                self.rt
+                    .linear_dev("head.weight", &inputs, item.logit_rows, 1)?,
+            );
+        }
+        PEAK_BATCH.fetch_max(1, Ordering::Relaxed);
+        Ok(Target {
+            logits,
+            features: None,
+        })
     }
 
     fn forward_layers(

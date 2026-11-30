@@ -950,14 +950,22 @@ impl Model {
             .get(session.next_point)
             .copied()
             .unwrap_or(prompt.len());
-        let n = prefill_rows(
-            pos,
-            prompt.len(),
-            self.chunk,
-            session.points.get(session.next_point).copied(),
-        );
-        let last = pos + n == prompt.len();
+        let point = session.points.get(session.next_point).copied();
+        let mut n = prefill_rows(pos, prompt.len(), self.chunk, point);
         let replay = self.bounded_replay && self.chunk > 128;
+        // Two chunks per step (`DS4_PIPELINE_PREFILL`) when the pair is a plain
+        // bounded-replay pair: not the final rows the drafter observes and not
+        // an interruptible agent turn.
+        if batch::pipeline_prefill() && replay && !interruptible && n == self.chunk {
+            let n2 = prefill_rows(pos, prompt.len(), 2 * self.chunk, point);
+            let skip2 = skip_replay_chunk(pos, n2, horizon);
+            let observe2 =
+                session.draft.is_some() && !skip2 && pos + n2 > horizon.saturating_sub(128);
+            if n2 == 2 * self.chunk && !observe2 {
+                n = n2;
+            }
+        }
+        let last = pos + n == prompt.len();
         let skip_replay = replay && skip_replay_chunk(pos, n, horizon);
         let observe = session.draft.is_some()
             && !skip_replay

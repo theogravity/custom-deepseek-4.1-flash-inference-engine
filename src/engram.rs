@@ -80,6 +80,16 @@ pub(crate) fn with_prefetched_engrams<T>(
 }
 
 impl EngramRows {
+    /// Split the rows of a gathered range into the first `n` tokens and the rest.
+    pub(crate) fn split_at(mut self, n: usize) -> (Self, Self) {
+        let rest = self.records.split_off(n.min(self.records.len()));
+        let tail = Self {
+            prefix: self.prefix.clone(),
+            records: rest,
+        };
+        (self, tail)
+    }
+
     pub(crate) fn append(&mut self, mut other: Self) {
         debug_assert_eq!(self.prefix, other.prefix);
         self.records.append(&mut other.records);
