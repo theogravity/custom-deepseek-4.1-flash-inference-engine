@@ -1,9 +1,10 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round19-20261129}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round18d-20261129}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
+      DS4_MOE_CACHE_GIB: "${DS4_MOE_CACHE_GIB:-88}"
       DS4_MOE_HEADROOM_MIB: "${DS4_MOE_HEADROOM_MIB:-4096}"
       DS4_MOE_INLINE_WIDE: "${DS4_MOE_INLINE_WIDE:-1}"
       DS4_EVICT_RANK_FIRST: "${DS4_EVICT_RANK_FIRST:-1}"
@@ -58,14 +59,8 @@ services:
       DS4_GPU_DISPATCH: "${DS4_GPU_DISPATCH:-1}"
       # GPU router for TP2 prompt chunks (round 18c): 60k cold prompts -5%, 16k/196k flat; deterministic, rare near-tie picks differ from the CPU router.
       DS4_GPU_ROUTER: "${DS4_GPU_ROUTER:-1}"
-      # Static expert placement (round 19): hot set pinned in VRAM at startup, cold experts pinned in host RAM and DMA'd through a staging ring, every prompt on the full-slot S8B path (one group per device per layer). See docs/static-expert-placement.md.
-      DS4_RECIPE_PREFILL: "${DS4_RECIPE_PREFILL:-1}"
-      DS4_COLD_PLAN: "${DS4_COLD_PLAN:-/plans/cold-local.json}"
-      DS4_COLD_PROMPT: "${DS4_COLD_PROMPT:-1}"
-      DS4_HOT_PIN: "${DS4_HOT_PIN:-1}"
-      DS4_FULL_TAIL_ROWS: "${DS4_FULL_TAIL_ROWS:-524288}"
-      DS4_MOE_CACHE_GIB: "${DS4_MOE_CACHE_GIB:-80}"
       # Prompts shorter than three chunks (24,576 tokens) run their expert layers on the full-format (decode) slots instead of re-staging TP2 rank shards (round 15: 1k-4k tails after decode 2-3x faster). Wide backbone batches stage through the peer's compact buffers.
+      DS4_FULL_TAIL_ROWS: "${DS4_FULL_TAIL_ROWS:-24576}"
       DS4_WIDE_STAGE: "${DS4_WIDE_STAGE:-1}"
       # Each GPU stages its expert misses and launches its groups on its own host thread for full-slot prompts (round 17: tails after decode 5-22% faster).
       DS4_PROMPT_THREADS: "${DS4_PROMPT_THREADS:-1}"
