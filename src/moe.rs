@@ -2556,6 +2556,24 @@ impl Dispatch<'_> {
         }
         drop(_cold_range);
         let _hot_range = crate::runtime::phase::range(c"ep_hot");
+        if std::env::var("DS4_ACT_TRACE").as_deref() == Ok("1") {
+            eprintln!(
+                "moe-group {} device {} jobs {} rows {} splits {splits} job_size {job_size} recipe {recipe} fused {} packed {} mcg {} inline {} graph {} staged {} capacity {capacity}",
+                match self.layer {
+                    Layer::Backbone(l) => format!("backbone {l}"),
+                    Layer::Draft(s) => format!("draft {s}"),
+                },
+                device.device,
+                jobs.len(),
+                rows.len(),
+                device.fused,
+                device.packed_decode,
+                matches!(self.layer, Layer::Draft(_)),
+                device.inline_metadata,
+                self.cuda_graph && !recipe,
+                staged.is_some(),
+            );
+        }
         let mut scratch = device.scratch as *mut c_void;
         let status = unsafe {
             ds_moe_run_dev(
