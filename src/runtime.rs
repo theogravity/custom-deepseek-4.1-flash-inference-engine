@@ -363,7 +363,7 @@ impl Dev {
     pub fn as_mut_ptr(&mut self) -> *mut f32 {
         self.allocation.as_ref().unwrap().ptr
     }
-    fn device(&self) -> i32 {
+    pub(crate) fn device(&self) -> i32 {
         self.allocation.as_ref().unwrap().device
     }
     /// Release session storage at eviction, bypassing the transient buffer pool.
@@ -410,6 +410,9 @@ pub struct Runtime {
     /// unset = the layer-staged policy (layers 0–19 on the first device,
     /// 20–39 on the second).
     home: Option<i32>,
+    /// The current session's home (set by the model before any per-session
+    /// GPU work); overrides the layer-staged policy when set.
+    session_home: Option<i32>,
     pub(crate) gpu_pair_pool: bool,
     prefill_tiles: i32,
     verification_tiles: i32,
@@ -493,6 +496,7 @@ impl Runtime {
                 Ok("") | Err(std::env::VarError::NotPresent) => None,
                 _ => anyhow::bail!("DS4_HOME must be 0 or 1"),
             },
+            session_home: None,
             peer_prefill_boundary: match std::env::var("DS4_TP2_PEER_BOUNDARY").as_deref() {
                 Ok("1") => true,
                 Ok("0") | Err(std::env::VarError::NotPresent) => false,
@@ -606,8 +610,42 @@ impl Runtime {
         self.devices[usize::from(self.device == self.devices[0])]
     }
     pub fn layer(&mut self, layer: usize) -> Result<()> {
-        self.device = self.home.unwrap_or(self.stage_owner(layer));
+        self.device = self
+            .session_home
+            .or(self.home)
+            .unwrap_or(self.stage_owner(layer));
         checked(unsafe { ds_set_device(self.device) })
+    }
+    /// Bind the following per-session work to the session's home device.
+    /// With a home the current device moves there at once (sampling, drafts
+    /// and snapshots run before any `layer()` call); `None` only clears it.
+    pub(crate) fn set_home(&mut self, home: Option<i32>) {
+        self.session_home = home;
+        if let Some(device) = home {
+            self.device = device;
+            // A valid device index cannot fail to bind; `layer()` rechecks.
+            unsafe { ds_set_device(device) };
+        }
+    }
+    /// `DS4_HOME_TRACE=1`: log home bindings and window placements (diagnostic).
+    pub(crate) fn home_trace() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("DS4_HOME_TRACE").as_deref() == Ok("1"))
+    }
+    /// `DS4_HOMES=2`: sessions alternate between the two GPUs as their home
+    /// (attention state and owner-only work for all 40 layers); 1 = the
+    /// layer-staged policy for everyone.
+    pub(crate) fn homes() -> usize {
+        static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *N.get_or_init(|| match std::env::var("DS4_HOMES").as_deref() {
+            Ok("2") => 2,
+            _ => 1,
+        })
+    }
+    /// Home device for the `index`-th admitted session, or `None` under the
+    /// layer-staged policy.
+    pub(crate) fn home_for(&self, index: usize) -> Option<i32> {
+        (Self::homes() == 2).then(|| self.devices[index % 2])
     }
     /// The device that holds the layer's owner share of the pinned hot set
     /// (even experts): the first device for layers 0–19, the second for 20–39.

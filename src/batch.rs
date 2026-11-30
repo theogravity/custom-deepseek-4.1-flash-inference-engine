@@ -94,6 +94,7 @@ impl Model {
         ensure!(!items.is_empty(), "empty target batch");
         if let [s] = items {
             let ids = history(s)?;
+            self.rt.set_home(s.home);
             return self.forward_valid(&mut [s], ids, false);
         }
         let mut ids = Vec::new();
@@ -109,9 +110,51 @@ impl Model {
                 Err(e) => invalid.push(Some(e)),
             }
         }
+        let homes: Vec<Option<i32>> = active.iter().map(|s| s.home).collect();
+        let two_homes = homes.iter().any(|&h| h != homes[0]);
+        if crate::runtime::Runtime::home_trace() {
+            eprintln!(
+                "home-trace: forward items {:?} two_homes {two_homes}",
+                active.iter().map(|s| (s.home, s.pos, s.rows)).collect::<Vec<_>>()
+            );
+        }
         let outcomes = if active.is_empty() {
             Vec::new()
+        } else if two_homes {
+            // Sessions on two homes: one lane per home (their attention runs
+            // on different devices), items reordered home-major and the
+            // results mapped back.
+            let n = active.len();
+            let home_a = homes[0];
+            let mut offsets = Vec::with_capacity(n);
+            let mut o = 0;
+            for s in active.iter() {
+                offsets.push(o);
+                o += s.rows;
+            }
+            let order: Vec<usize> = (0..n)
+                .filter(|&i| homes[i] == home_a)
+                .chain((0..n).filter(|&i| homes[i] != home_a))
+                .collect();
+            let split = homes.iter().filter(|&&h| h == home_a).count();
+            let home_b = homes[order[split]];
+            let mut ids2 = Vec::with_capacity(ids.len());
+            for &i in &order {
+                ids2.extend_from_slice(&ids[offsets[i]..offsets[i] + active[i].rows]);
+            }
+            let mut slots: Vec<Option<&mut ForwardItem<'_>>> =
+                active.into_iter().map(Some).collect();
+            let mut active2: Vec<&mut ForwardItem<'_>> =
+                order.iter().map(|&i| slots[i].take().unwrap()).collect();
+            let lane_out =
+                self.forward_layers_lanes(&mut active2, &ids2, split, [home_a, home_b])?;
+            let mut out: Vec<Option<Result<Target>>> = (0..n).map(|_| None).collect();
+            for (k, result) in lane_out.into_iter().enumerate() {
+                out[order[k]] = Some(result);
+            }
+            out.into_iter().map(Option::unwrap).collect()
         } else {
+            self.rt.set_home(homes[0]);
             self.forward_valid(&mut active, &ids, false)?
         };
         let mut outcomes = outcomes.into_iter();
@@ -134,6 +177,7 @@ impl Model {
             "requested output from deferred decoder"
         );
         let ids = history(&item)?;
+        self.rt.set_home(item.home);
         self.forward_valid(&mut [&mut item], ids, skip_decoder)?
             .pop()
             .context("missing prefill result")?
@@ -174,9 +218,19 @@ impl Model {
             }
         }
         if decode_pipeline() && !self.rt.target_prefill && !skip_decoder && items.len() >= 2 {
-            return self.forward_layers_lanes(items, ids);
+            let split = items.len().div_ceil(2);
+            return self.forward_layers_lanes(items, ids, split, [None, None]);
         }
         self.forward_layers(items, ids, skip_decoder, None)
+    }
+
+    /// Bind the runtime to `layer` on a lane's home (None keeps the current
+    /// session home / layer-staged policy).
+    fn bind(&mut self, layer: usize, home: Option<i32>) -> Result<()> {
+        if home.is_some() {
+            self.rt.set_home(home);
+        }
+        self.rt.layer(layer)
     }
 
     /// Decode with two interleaved micro-batches (lanes). Per layer, both
@@ -188,8 +242,11 @@ impl Model {
         &mut self,
         items: &mut [&mut ForwardItem<'_>],
         ids: &[u32],
+        split: usize,
+        homes: [Option<i32>; 2],
     ) -> Result<Vec<Result<Target>>> {
         struct Lane<'i, 'b, 'a> {
+            home: Option<i32>,
             items: &'i mut [&'b mut ForwardItem<'a>],
             ids_start: usize,
             rows: usize,
@@ -201,18 +258,18 @@ impl Model {
             capture: bool,
             dead: bool,
         }
-        let split = items.len().div_ceil(2);
         let (first, second) = items.split_at_mut(split);
         let rows_first: usize = first.iter().map(|s| s.rows).sum();
         ensure!(rows_first <= ids.len(), "lane rows exceed ids");
-        self.rt.layer(0)?;
         let mut lanes = Vec::with_capacity(2);
-        for (lane_items, ids_start) in [(first, 0), (second, rows_first)] {
+        for ((lane_items, ids_start), home) in [(first, 0), (second, rows_first)].into_iter().zip(homes) {
+            self.bind(0, home)?;
             let rows: usize = lane_items.iter().map(|s| s.rows).sum();
             let lane_ids = &ids[ids_start..ids_start + rows];
             let h = residual::embed(&mut self.rt, lane_ids)?;
             let mix = residual::initial_mix(&mut self.rt, rows)?;
             lanes.push(Lane {
+                home,
                 errors: (0..lane_items.len()).map(|_| None).collect(),
                 capture: lane_items.iter().any(|s| s.capture_features),
                 items: lane_items,
@@ -229,8 +286,8 @@ impl Model {
         for layer in 0..40 {
             let stem = format!("layers.{layer}");
             if layer == 20 {
-                self.rt.layer(layer)?;
                 for lane in lanes.iter_mut().filter(|l| !l.dead) {
+                    self.bind(layer, lane.home)?;
                     let h = std::mem::replace(&mut lane.h, self.rt.buffer(1)?);
                     let mix = std::mem::replace(&mut lane.mix, self.rt.buffer(1)?);
                     lane.h = self.rt.move_activation(h)?;
@@ -240,6 +297,15 @@ impl Model {
             }
             // Attention for both lanes first.
             for lane in lanes.iter_mut().filter(|l| !l.dead) {
+                self.bind(layer, lane.home)?;
+                if crate::runtime::Runtime::home_trace() && layer == 0 {
+                    eprintln!(
+                        "home-trace: lane home {:?} device {} items {:?}",
+                        lane.home,
+                        self.rt.device,
+                        lane.items.iter().map(|s| (s.pos, s.rows)).collect::<Vec<_>>()
+                    );
+                }
                 if let Some(engram) = lane.gathered.take() {
                     engram.apply(&mut self.rt, &mut lane.h)?;
                 }
@@ -293,9 +359,49 @@ impl Model {
                     }
                 }
             }
+            // Two homes: one merged expert pass over both lanes' rows.
+            let merge = moe::homes_merge()
+                && homes[0].is_some()
+                && homes[1].is_some()
+                && homes[0] != homes[1]
+                && lanes.iter().all(|l| !l.dead);
+            if merge {
+                let mut xs = Vec::with_capacity(2);
+                for lane in lanes.iter_mut() {
+                    self.bind(layer, lane.home)?;
+                    xs.push(residual::prepare(
+                        &mut self.rt,
+                        &stem,
+                        "ffn",
+                        &lane.h,
+                        &mut lane.mix,
+                        lane.rows,
+                    )?);
+                }
+                let t = crate::runtime::phase::start();
+                let merged = moe::forward_two_homes(&mut self.rt, layer, &xs[0], &xs[1])?;
+                match merged {
+                    Some((y_a, y_b)) => {
+                        for (lane, y) in lanes.iter_mut().zip([y_a, y_b]) {
+                            self.bind(layer, lane.home)?;
+                            residual::expand(&self.rt, &mut lane.h, &y, &lane.mix, lane.rows)?;
+                        }
+                    }
+                    None => {
+                        for (lane, x) in lanes.iter_mut().zip(&xs) {
+                            self.bind(layer, lane.home)?;
+                            let y = moe::forward_dev(&mut self.rt, layer, x, lane.rows)?;
+                            residual::expand(&self.rt, &mut lane.h, &y, &lane.mix, lane.rows)?;
+                        }
+                    }
+                }
+                crate::runtime::phase::add(crate::runtime::phase::MOE, t);
+                continue;
+            }
             // Then both lanes' MoE: lane B's kernels are queued while lane A
             // waits for its router scores, and vice versa for the experts.
             for lane in lanes.iter_mut().filter(|l| !l.dead) {
+                self.bind(layer, lane.home)?;
                 let x = residual::prepare(
                     &mut self.rt,
                     &stem,
@@ -327,6 +433,7 @@ impl Model {
                 }
                 continue;
             }
+            self.bind(39, lane.home)?;
             for (s, error) in lane.items.iter_mut().zip(&lane.errors) {
                 if error.is_some() {
                     s.logit_rows = 0;

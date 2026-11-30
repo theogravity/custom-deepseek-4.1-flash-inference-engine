@@ -623,6 +623,9 @@ impl Window {
     fn on(&mut self, dev: i32, cache: Option<&mut crate::moe::MoeCache>) -> Result<&GpuBuffer> {
         if self.ring.is_none() {
             let started = self.restored.as_ref().map(|_| Instant::now());
+            if crate::runtime::Runtime::home_trace() {
+                eprintln!("home-trace: window ring created on {dev} at next_pos {}", self.next_pos);
+            }
             let ring = GpuBuffer::new(dev)?;
             if let Some(cache) = cache {
                 ring.reserve_growth(cache, 2 * WINDOW * DIM * size_of::<u16>())?;
@@ -656,7 +659,13 @@ impl Window {
             self.rows = Vec::new();
         }
         let ring = self.ring.as_ref().unwrap();
-        require_state!(ring.device == dev, "attention window device changed");
+        require_state!(
+            ring.device == dev,
+            "attention window device changed (ring on {}, asked for {}, next_pos {})",
+            ring.device,
+            dev,
+            self.next_pos
+        );
         Ok(ring)
     }
 

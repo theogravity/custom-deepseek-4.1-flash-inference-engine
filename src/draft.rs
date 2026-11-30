@@ -72,6 +72,7 @@ impl DraftState {
         propose_many(
             rt,
             &mut [DraftInput {
+                home: None,
                 state: self,
                 pos,
                 seed,
@@ -87,6 +88,8 @@ impl DraftState {
 
 pub(crate) struct DraftInput<'a> {
     pub state: &'a mut DraftState,
+    /// The session's home device (see `Runtime::set_home`).
+    pub home: Option<i32>,
     pub pos: usize,
     pub seed: u32,
     pub width: usize,

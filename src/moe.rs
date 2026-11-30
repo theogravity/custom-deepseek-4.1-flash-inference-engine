@@ -145,6 +145,19 @@ unsafe extern "C" {
     fn ds_slot_table_free(device: i32, table: *mut c_void);
     fn ds_slot_table_set(table: *mut c_void, index: i32, value: u64) -> i32;
     fn ds_slot_table_read(device: i32, table: *const c_void, entries: i32, host: *mut u64) -> i32;
+    fn ds_homes_begin(link: *mut *mut c_void, a: i32, b: i32) -> i32;
+    fn ds_homes_pull(
+        link: *mut c_void,
+        slot: i32,
+        dst_dev: i32,
+        dst: *mut c_void,
+        src_dev: i32,
+        src: *const c_void,
+        bytes: usize,
+    ) -> i32;
+    fn ds_homes_release(link: *mut c_void, slot: i32, src_dev: i32) -> i32;
+    fn ds_homes_zero(device: i32, p: *mut f32, n: usize) -> i32;
+    fn ds_homes_add(device: i32, dst: *mut f32, src: *const f32, n: usize) -> i32;
     fn ds_moe_build_decode(
         packed: *const f32,
         batch: i32,
@@ -3693,6 +3706,281 @@ pub fn prelaunch_router(rt: &mut Runtime, layer: usize, x: &Dev, batch: usize) -
 
 pub fn forward_dev(rt: &mut Runtime, layer: usize, x: &Dev, batch: usize) -> Result<Dev> {
     forward::<EXPERTS, TOP_K>(rt, Layer::Backbone(layer), x, batch)
+}
+
+/// `DS4_HOMES_MERGE` (default 1): two-home decode steps run one merged expert
+/// pass per layer instead of one per lane.
+pub(crate) fn homes_merge() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_HOMES_MERGE").as_deref() != Ok("0"))
+}
+
+fn homes_link(devs: [i32; 2]) -> Result<*mut c_void> {
+    static LINK: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+    let mut guard = LINK.lock().unwrap();
+    if *guard == 0 {
+        let mut link: *mut c_void = ptr::null_mut();
+        cuda(unsafe { ds_homes_begin(&mut link, devs[0], devs[1]) })
+            .context("enabling peer access between the two homes")?;
+        *guard = link as usize;
+    }
+    Ok(*guard as *mut c_void)
+}
+
+/// Decode FFN for one layer with the step's rows split across two homes:
+/// `x_a` lives on one GPU, `x_b` on the other. Each side pulls the other's
+/// packed routes and activation, runs the experts of its pinned parity over
+/// all rows (one expert pass per device per layer), and the sides exchange
+/// the rank-slot blocks of the foreign tokens; zero-initialised slots make
+/// `own += received` exact, so every row's arithmetic equals the one-home
+/// path. Returns `Ok(None)` when the resident path's preconditions fail and
+/// the caller must run the lanes separately.
+pub fn forward_two_homes(
+    rt: &mut Runtime,
+    layer: usize,
+    x_a: &Dev,
+    x_b: &Dev,
+) -> Result<Option<(Dev, Dev)>> {
+    const E: usize = EXPERTS;
+    const K: usize = TOP_K;
+    let layer_id = Layer::Backbone(layer);
+    let devs = [x_a.device(), x_b.device()];
+    let xs = [x_a, x_b];
+    let rows = [x_a.len() / HIDDEN, x_b.len() / HIDDEN];
+    let total = rows[0] + rows[1];
+    ensure!(
+        devs[0] != devs[1] && rows[0] * HIDDEN == x_a.len() && rows[1] * HIDDEN == x_b.len(),
+        "two-home FFN expects one activation per device"
+    );
+    if !(gpu_dispatch() && gpu_slot_table() && rt.verification && total <= 512) {
+        return Ok(None);
+    }
+    for &d in &devs {
+        let c = rt.moe_cache.device(d)?;
+        if c.slot_table.is_null() || !c.fused || c.cuda_graph {
+            return Ok(None);
+        }
+    }
+    let link = homes_link(devs)?;
+    let base = layer_id.base();
+    let layout = DescLayout::new(total, K);
+    let max_rows = total * K;
+    let max_jobs = max_rows;
+    let layer_base = frequency_index(Key(layer_id, 0, SlotFormat::Full));
+    // 1. Per side: router top-k on its own rows, shared expert, zeroed rank
+    //    slots for all rows, own activation at the head of the concatenation.
+    let mut weighted = Vec::with_capacity(2);
+    let mut shared_out = Vec::with_capacity(2);
+    let mut xc = Vec::with_capacity(2);
+    let mut desc = Vec::with_capacity(2);
+    let mut packed: Vec<*mut f32> = Vec::with_capacity(2);
+    for s in 0..2 {
+        rt.set_home(Some(devs[s]));
+        rt.layer(layer)?;
+        let logits = rt.linear_dev(&format!("{base}.gate.weight"), xs[s], rows[s], 1)?;
+        let bias = rt.vector_ptr(&format!("{base}.gate.bias"), E)?;
+        let d = rt
+            .moe_cache
+            .device(devs[s])?
+            .desc_storage(layout.total, devs[1 - s])?;
+        let p = unsafe { d.add(layout.packed) } as *mut f32;
+        cuda(unsafe {
+            ds_moe_route_topk(logits.as_ptr(), bias, rows[s] as i32, E as i32, K as i32, p)
+        })?;
+        rt.moe_cache
+            .device(devs[s])?
+            .router
+            .start_ptr(p, rows[s] * K * 2)?;
+        let so = shared(rt, &base, xs[s], rows[s])?;
+        let mut w = rt.buffer(total * K * HIDDEN)?;
+        cuda(unsafe { ds_homes_zero(devs[s], w.as_mut_ptr(), w.len()) })?;
+        let mut x = rt.buffer(total * HIDDEN)?;
+        rt.copy_into(&mut x, 0, xs[s])?;
+        weighted.push(w);
+        shared_out.push(so);
+        xc.push(x);
+        desc.push(d);
+        packed.push(p);
+    }
+    // 2. Each side pulls the other's packed routes and activation into its
+    //    tails (consumer pulls on its null stream; slot 0).
+    for s in 0..2 {
+        let o = 1 - s;
+        cuda(unsafe {
+            ds_homes_pull(
+                link,
+                0,
+                devs[s],
+                packed[s].add(rows[s] * K * 2).cast(),
+                devs[o],
+                packed[o].cast_const().cast(),
+                rows[o] * K * 2 * size_of::<f32>(),
+            )
+        })?;
+        cuda(unsafe {
+            ds_homes_pull(
+                link,
+                0,
+                devs[s],
+                xc[s].as_mut_ptr().add(rows[s] * HIDDEN).cast(),
+                devs[o],
+                xs[o].as_ptr().cast(),
+                rows[o] * HIDDEN * size_of::<f32>(),
+            )
+        })?;
+    }
+    // 3. Host: both sides' routes; acquire each side's parity experts over
+    //    all rows, then build its descriptors over the concatenation.
+    let t = crate::runtime::phase::start();
+    let mut routes: [Vec<Route>; 2] = [Vec::new(), Vec::new()];
+    for s in 0..2 {
+        let host = rt
+            .moe_cache
+            .device(devs[s])?
+            .router
+            .scores(rows[s] * K * 2)?
+            .to_vec();
+        routes[s] = routes_from_gpu::<E, K>(&host, rows[s])?;
+    }
+    crate::runtime::phase::add(crate::runtime::phase::ROUTER_WAIT, t);
+    expert_stats::record(
+        layer,
+        routes[0].iter().chain(routes[1].iter()).map(|r| r.expert),
+        false,
+    );
+    let weights = rt.weights.clone();
+    let mut has = [false, false];
+    for s in 0..2 {
+        let even = devs[s] == rt.stage_owner(layer);
+        let code = i32::from(!even);
+        let mut mine: Vec<usize> = routes[0]
+            .iter()
+            .chain(routes[1].iter())
+            .filter(|r| on_primary(r.expert) == even)
+            .map(|r| r.expert)
+            .collect();
+        mine.sort_unstable();
+        mine.dedup();
+        if mine.is_empty() {
+            continue;
+        }
+        has[s] = true;
+        cuda(unsafe { cudaSetDevice(devs[s]) })?;
+        let cache = rt.moe_cache.device(devs[s])?;
+        let capacity = cache.capacity(SLOT_BYTES)?;
+        ensure!(
+            mine.len() <= capacity,
+            "two-home dispatch: {} experts exceed slot capacity {capacity}",
+            mine.len()
+        );
+        let group_start = cache.clock;
+        for &expert in &mine {
+            cache.acquire(&weights, layer_id.full(expert), capacity, group_start)?;
+        }
+        let (jobs, rws, counts) = layout.pointers(desc[s]);
+        let table = cache.slot_table as *const u64;
+        cuda(unsafe {
+            ds_moe_build_decode(
+                packed[s],
+                total as i32,
+                E as i32,
+                K as i32,
+                table.add(layer_base) as *const c_void,
+                code,
+                owner_div() as i32,
+                0,
+                16,
+                jobs,
+                rws,
+                counts,
+                max_jobs as i32,
+                max_rows as i32,
+                0,
+                ptr::null_mut(),
+            )
+        })?;
+    }
+    // 4. Expert kernels per side over the concatenated rows.
+    for s in 0..2 {
+        if !has[s] {
+            continue;
+        }
+        cuda(unsafe { cudaSetDevice(devs[s]) })?;
+        let cache = rt.moe_cache.device(devs[s])?;
+        let fused = 1 + i32::from(cache.packed_decode);
+        let mut scratch = cache.scratch as *mut c_void;
+        let (jobs, rws, _) = layout.pointers(desc[s]);
+        let status = unsafe {
+            ds_moe_run_resident(
+                &mut scratch,
+                &mut cache.scratch_bytes,
+                jobs as *const c_void,
+                max_jobs as i32,
+                rws as *const c_void,
+                max_rows as i32,
+                xc[s].as_ptr(),
+                weighted[s].as_mut_ptr(),
+                0,
+                8,
+                fused,
+            )
+        };
+        cache.scratch = scratch as usize;
+        cuda(status)?;
+    }
+    // 5. Exchange the foreign token blocks (slot 1) and fold them in.
+    let mut recv = Vec::with_capacity(2);
+    for s in 0..2 {
+        rt.set_home(Some(devs[s]));
+        recv.push(rt.buffer(rows[s] * K * HIDDEN)?);
+    }
+    for s in 0..2 {
+        let o = 1 - s;
+        cuda(unsafe {
+            ds_homes_pull(
+                link,
+                1,
+                devs[s],
+                recv[s].as_mut_ptr().cast(),
+                devs[o],
+                weighted[o].as_ptr().add(rows[o] * K * HIDDEN).cast(),
+                rows[s] * K * HIDDEN * size_of::<f32>(),
+            )
+        })?;
+    }
+    for s in 0..2 {
+        cuda(unsafe {
+            ds_homes_add(
+                devs[s],
+                weighted[s].as_mut_ptr(),
+                recv[s].as_ptr(),
+                rows[s] * K * HIDDEN,
+            )
+        })?;
+    }
+    // 6. Each side waits for the other's pulls before its buffers can be
+    //    reused or freed (the pool frees behind this stream's events).
+    for s in 0..2 {
+        cuda(unsafe { ds_homes_release(link, 0, devs[s]) })?;
+        cuda(unsafe { ds_homes_release(link, 1, devs[s]) })?;
+    }
+    // 7. Finish per side on its own rows.
+    for s in 0..2 {
+        cuda(unsafe { cudaSetDevice(devs[s]) })?;
+        cuda(unsafe {
+            ds_moe_finish(
+                weighted[s].as_ptr(),
+                shared_out[s].as_mut_ptr(),
+                rows[s] * HIDDEN,
+                K as i32,
+            )
+        })?;
+    }
+    rt.set_home(Some(devs[0]));
+    rt.layer(layer)?;
+    let y_b = shared_out.pop().unwrap();
+    let y_a = shared_out.pop().unwrap();
+    Ok(Some((y_a, y_b)))
 }
 
 pub fn draft_forward(rt: &mut Runtime, stage: usize, x: &Dev, batch: usize) -> Result<Dev> {

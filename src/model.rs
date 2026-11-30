@@ -244,6 +244,8 @@ impl Drop for DraftStats {
 }
 
 struct ForwardItem<'a> {
+    /// The session's home device (None = layer-staged).
+    home: Option<i32>,
     cache: &'a mut AttentionState,
     ids: &'a [u32],
     pos: usize,
@@ -255,6 +257,8 @@ struct ForwardItem<'a> {
 /// One request's model state. After the last prefill chunk, ids[pos] is the
 /// sampled anchor already delivered to the client and awaiting target KV.
 pub(crate) struct Session {
+    /// Home device of this session's attention state (None = layer-staged).
+    home: Option<i32>,
     ids: Vec<u32>,
     prompt_len: usize,
     pos: usize,
@@ -375,6 +379,8 @@ pub struct Model {
     bounded_replay: bool,
     max_ctx: usize,
     chunk: usize,
+    /// Sessions admitted so far (alternates homes under `DS4_HOMES=2`).
+    homes_assigned: usize,
 }
 impl Model {
     pub fn open(
@@ -428,6 +434,7 @@ impl Model {
             "DS4_ADAPTIVE_DRAFT_BUDGET requires DS4_BATCH_DRAFT=1"
         );
         let model = Self {
+            homes_assigned: 0,
             gpu_fault: None,
             idle_tool_prefill: None,
             idle_tool_limit: idle_tool_limit.min(max_ctx),
@@ -537,6 +544,9 @@ impl Model {
             vec![]
         };
         let span = prompt_len.min(128);
+        let home = self.rt.home_for(self.homes_assigned);
+        self.homes_assigned += 1;
+        self.rt.set_home(home);
         let (pos, mut cache, mut timing) = (!points.is_empty())
             .then(|| cached(self.prefix.restore_at(&ids, &points, span), "restore").flatten())
             .flatten()
@@ -577,6 +587,7 @@ impl Model {
             cache.profile_restore(profile.probe(pos));
         }
         Ok(Session {
+            home,
             ids,
             prompt_len,
             pos,
@@ -598,6 +609,7 @@ impl Model {
     }
 
     pub(crate) fn finished_tool(&mut self, mut session: Session) {
+        self.rt.set_home(session.home);
         if session.pos > self.idle_tool_limit
             || !self.prefix.can_warm(session.pos)
             || !session.finished
@@ -667,6 +679,7 @@ impl Model {
     /// Persist committed state before releasing either GPU cache. A failed
     /// backing allocation leaves this request runnable in its original slot.
     pub(crate) fn suspend(&mut self, session: &mut Session, backing: &SwapStore) -> Result<()> {
+        self.rt.set_home(session.home);
         ensure!(!session.finished, "cannot suspend a finished request");
         if session.is_suspended() {
             return Ok(());
@@ -699,6 +712,7 @@ impl Model {
     /// Rebuild both caches at the recorded position without generating or
     /// sampling. Keep the handle until both caches are ready to commit.
     pub(crate) fn resume(&mut self, session: &mut Session) -> Result<()> {
+        self.rt.set_home(session.home);
         let Some(handle) = session.suspended.as_ref() else {
             return Ok(());
         };
@@ -832,6 +846,7 @@ impl Model {
             if plan.source == ProposalSource::Learned {
                 slots.push(slot);
                 inputs.push(DraftInput {
+                    home: s.home,
                     state: s.draft.as_mut().unwrap(),
                     pos: s.pos,
                     seed: s.ids[s.pos],
@@ -909,6 +924,7 @@ impl Model {
     }
 
     fn store_prefill(&mut self, session: &Session, ram_only: bool) -> Result<()> {
+        self.rt.set_home(session.home);
         let pos = session.pos;
         let prompt = &session.ids[..session.prompt_len];
         let span = prompt.len().min(128);
@@ -940,6 +956,7 @@ impl Model {
     }
 
     fn prefill_step(&mut self, session: &mut Session, interruptible: bool) -> Result<Step> {
+        self.rt.set_home(session.home);
         let pos = session.pos;
         let prompt = &session.ids[..session.prompt_len];
         if session.points.get(session.next_point) == Some(&pos) {
@@ -991,6 +1008,7 @@ impl Model {
                 && crate::attention::can_defer_decoder(pos + n, horizon, self.chunk));
         let target = self.forward_prefill(
             ForwardItem {
+                home: session.home,
                 cache: &mut session.cache,
                 ids: prompt,
                 pos,
@@ -1043,6 +1061,22 @@ impl Model {
         if inputs.is_empty() {
             return (Vec::new(), false);
         }
+        // Drafts of sessions on different homes run on different devices:
+        // propose them one at a time under each session's home.
+        if inputs.iter().any(|i| i.home != inputs[0].home) {
+            let mut out = Vec::with_capacity(inputs.len());
+            for r in inputs.iter_mut() {
+                self.rt.set_home(r.home);
+                out.push(match self.rt.layer(39) {
+                    Ok(()) => r
+                        .state
+                        .propose(&mut self.rt, r.pos, r.seed, r.width, concurrent_sessions),
+                    Err(e) => Err(anyhow::anyhow!("{e:#}")),
+                });
+            }
+            return (out, false);
+        }
+        self.rt.set_home(inputs[0].home);
         if let Err(e) = self.rt.layer(39) {
             return (
                 inputs
@@ -1101,6 +1135,7 @@ impl Model {
         let mut items: Vec<_> = work
             .iter_mut()
             .map(|w| ForwardItem {
+                home: w.session.home,
                 cache: &mut w.session.cache,
                 ids: &w.session.ids,
                 pos: w.session.pos,
@@ -1156,6 +1191,13 @@ impl Model {
         plan: &DecodePlan,
         target: Target,
     ) -> Result<Step> {
+        self.rt.set_home(session.home);
+        if crate::runtime::Runtime::home_trace() {
+            eprintln!(
+                "home-trace: finish_decode home {:?} device {} pos {} rows {}",
+                session.home, self.rt.device, session.pos, plan.rows
+            );
+        }
         let pos = session.pos;
         let scores = session.scores(&mut self.rt, &target, plan.rows)?;
         let proposed = &session.ids[pos + 1..];
@@ -1503,6 +1545,7 @@ mod tests {
         fn sequence(limit: usize) -> Session {
             let ids = vec![5, 6, 7];
             Session {
+                home: None,
                 prompt_len: ids.len(),
                 pos: ids.len(),
                 limit,
