@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round23-20261130}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round24-20261130}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -72,6 +72,9 @@ services:
       DS4_FUSE_RESIDUAL: "${DS4_FUSE_RESIDUAL:-1}"
       # Decode attention: one launch per kernel for all sessions of a step instead of four per session (round 23: C4/C6 +2.5 %, bit-identical).
       DS4_GROUP_ATTN: "${DS4_GROUP_ATTN:-1}"
+      # Round 24: grouped query/output rotations, window packing and window-ring writes for all decode spans.
+      DS4_GROUP_ROT: "${DS4_GROUP_ROT:-1}"
+      DS4_GROUP_WIN: "${DS4_GROUP_WIN:-1}"
       DS4_COLD_PLAN: "${DS4_COLD_PLAN:-/plans/cold-local.json}"
       DS4_COLD_PROMPT: "${DS4_COLD_PROMPT:-1}"
       DS4_HOT_PIN: "${DS4_HOT_PIN:-1}"
