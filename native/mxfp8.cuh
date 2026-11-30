@@ -131,9 +131,10 @@ __global__ void mx_sum(const float *parts,float *result,size_t count,int splits,
 
 // Router, HC and compressor weights are small enough to use a deterministic
 // split dot product. Splits and FP32 reduction order depend only on K.
-template<typename W>
+template<typename W, bool Fused = false>
 __global__ void stable_dot(const W *weights,const float *x,float *parts,int rows,
-                           int cols,int batch,int groups,int splits) {
+                           int cols,int batch,int groups,int splits,
+                           float *result = nullptr, int *counters = nullptr, int round = 0) {
     constexpr int T=4;
     int row=blockIdx.x,first=blockIdx.y*T,tid=threadIdx.x;
     int group=row/(rows/groups);
@@ -158,5 +159,27 @@ __global__ void stable_dot(const W *weights,const float *x,float *parts,int rows
     if(tid<T && first+tid<batch){
         float v=(partial[tid][0]+partial[tid][1])+(partial[tid][2]+partial[tid][3]);
         parts[(size_t(blockIdx.z)*batch+first+tid)*rows+row]=v;
+    }
+    if constexpr (Fused) {
+        // Same ordered split sum as `mx_sum`, done by the last split CTA of
+        // this (row, token tile) once every partial is visible.
+        __shared__ int last;
+        __threadfence();
+        __syncthreads();
+        if (tid == 0) {
+            const int slot = blockIdx.y * gridDim.x + blockIdx.x;
+            last = atomicAdd(counters + slot, 1) == splits - 1;
+        }
+        __syncthreads();
+        if (!last) return;
+        __threadfence();
+        if (tid < T && first + tid < batch) {
+            const size_t i = size_t(first + tid) * rows + row;
+            float v = 0;
+            for (int k = 0; k < splits; ++k)
+                v += __ldcg(parts + size_t(k) * batch * rows + i);
+            result[i] = round ? __bfloat162float(__float2bfloat16_rn(v)) : v;
+        }
+        if (tid == 0) counters[blockIdx.y * gridDim.x + blockIdx.x] = 0;
     }
 }

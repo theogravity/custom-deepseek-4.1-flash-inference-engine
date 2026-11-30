@@ -353,6 +353,16 @@ __global__ void round_bf16(float *data, size_t n) {
 static int mx_splits(int rows, int cols) {
   return std::max(1, std::min(cols / 32, (512 * 64 + rows - 1) / rows));
 }
+// `DS4_FUSED_GEMV` (default 1): the stable split dot and the packed MXFP8
+// projections sum their split partials in the same launch (ordered, by the
+// last CTA of each tile) instead of a separate `mx_sum`.
+static bool fused_gemv_on() {
+  static const bool on = [] {
+    const char *v = std::getenv("DS4_FUSED_GEMV");
+    return !v || v[0] != '0';
+  }();
+  return on;
+}
 // Stable verification kernels and dense cuBLAS use the same weight storage.
 static int projection_mode(Context *c, int mode, int batch, int prefill) {
   if (c->wide_blas && prefill && batch > 128 && (mode == 5 || mode == 6))
@@ -386,6 +396,7 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
   CUDA(cudaSetDevice(c->device));
   mode = projection_mode(c, mode, batch, prefill);
   size_t nx = size_t(cols) * groups * batch, ny = size_t(rows) * batch;
+  const bool fused_dot = fused_gemv_on();
   if (c->wide_mx && mode==4 && prefill && batch>128)
     return c->lt.multiply(w,x,y,rows,cols,batch,groups,round_output);
   if (mode == 3) {
@@ -402,10 +413,23 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
     int splits=(cols+1023)/1024;
     if(c->partial.resize(size_t(splits)*ny*sizeof(float)))return -1;
     dim3 grid(rows,(batch+3)/4,splits);
-    if(mode==5)stable_dot<<<grid,128>>>(static_cast<const float*>(w),x,static_cast<float*>(c->partial.ptr),rows,cols,batch,groups,splits);
-    else stable_dot<<<grid,128>>>(static_cast<const __nv_bfloat16*>(w),x,static_cast<float*>(c->partial.ptr),rows,cols,batch,groups,splits);
+    auto parts=static_cast<float*>(c->partial.ptr);
+    if (fused_dot) {
+      const size_t slots = size_t(grid.x) * grid.y * sizeof(int);
+      if (c->counters.cap < slots) {
+        if (c->counters.resize(slots)) return -1;
+        CUDA(cudaMemsetAsync(c->counters.ptr, 0, c->counters.cap, nullptr));
+      }
+      auto counters = static_cast<int *>(c->counters.ptr);
+      if(mode==5)stable_dot<float,true><<<grid,128>>>(static_cast<const float*>(w),x,parts,rows,cols,batch,groups,splits,y,counters,round_output);
+      else stable_dot<__nv_bfloat16,true><<<grid,128>>>(static_cast<const __nv_bfloat16*>(w),x,parts,rows,cols,batch,groups,splits,y,counters,round_output);
+      CUDA(cudaGetLastError());
+      return 0;
+    }
+    if(mode==5)stable_dot<<<grid,128>>>(static_cast<const float*>(w),x,parts,rows,cols,batch,groups,splits);
+    else stable_dot<<<grid,128>>>(static_cast<const __nv_bfloat16*>(w),x,parts,rows,cols,batch,groups,splits);
     CUDA(cudaGetLastError());
-    mx_sum<<<(ny+255)/256,256>>>(static_cast<const float*>(c->partial.ptr),y,ny,splits,round_output);
+    mx_sum<<<(ny+255)/256,256>>>(static_cast<const float*>(parts),y,ny,splits,round_output);
     CUDA(cudaGetLastError());
     return 0;
   }
@@ -413,10 +437,7 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
   auto kind = CUDA_R_32F;
   // `DS4_FUSED_GEMV` (default 1): packed MXFP8 projections without the
   // prefill-only MX input quantisation run as one fused launch.
-  static const bool fused_on = [] {
-    const char *v = std::getenv("DS4_FUSED_GEMV");
-    return !v || v[0] != '0';
-  }();
+  const bool fused_on = fused_gemv_on();
   const bool quant_input = prefill && (mode == 2 || mode == 4) && batch > 128;
   const bool fused = fused_on && (mode == 4 || mode == 7) && !quant_input && cols % 16 == 0;
   if (mode && !fused) {
