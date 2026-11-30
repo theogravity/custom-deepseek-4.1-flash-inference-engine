@@ -2608,8 +2608,16 @@ impl Placement {
         if select {
             cuda(unsafe { cudaSetDevice(self.device) })?;
         }
+        let whole = dispatch.recipe_eligible
+            && device.recipe_prefill
+            && cold_prompt()
+            && !cold_experts().is_empty();
         while !rows.is_empty() {
-            let (n, _) = group_shape(rows, self.capacity);
+            let n = if whole {
+                rows.len()
+            } else {
+                group_shape(rows, self.capacity).0
+            };
             let staged = self.staged.map(|p| PeerBuffers {
                 x: p.x,
                 output: unsafe { p.output.add(self.completed_rows * HIDDEN) },
@@ -2864,10 +2872,22 @@ fn forward<const E: usize, const K: usize>(
     };
     // Logical groups (fixed arithmetic boundaries) with each device's share.
     let verify = rt.verification && matches!(layer, Layer::Backbone(_));
+    // Static layout + S8B: grouping does not change the arithmetic (each row's
+    // expert output is one job), hot experts are pinned and cold ones go
+    // through the ring, so one group per device per layer replaces ~100 small
+    // ones (the profile showed the host launch-bound with the GPUs half idle).
+    let whole_layer_groups = dispatch.recipe_eligible
+        && rt.moe_cache.device(rt.device)?.recipe_prefill
+        && cold_prompt()
+        && !cold_experts().is_empty();
     let mut plan: Vec<(usize, usize, usize, usize, i32)> = Vec::new();
     let (mut begin, mut ni, mut pi) = (0, 0, 0);
     while begin < routes.len() {
-        let (count, splits) = logical_plan(&routes[begin..], verify);
+        let (count, splits) = if whole_layer_groups {
+            (routes.len() - begin, 8)
+        } else {
+            logical_plan(&routes[begin..], verify)
+        };
         let nr = if peer.is_some() {
             routes[begin..begin + count]
                 .iter()
