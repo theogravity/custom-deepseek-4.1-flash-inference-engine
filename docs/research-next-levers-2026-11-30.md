@@ -40,6 +40,19 @@ long-context decode time goes.
   (`DS4_GPU_INDEX=1`); the multistream overlap of indexer and attention is the lossless version of
   MLI's second half and worth trying first.
 
+**Checked in the code (01:30):** this model already shares the indexer across layers. `select()`
+runs only on a group's owner layer and on layers 24/28/32/36 (`if layer == owner ||
+[24, 28, 32, 36].contains(&layer)`); the other layers reuse the owner's picks. So the MLI
+"reuse adjacent layers" idea is built into V4.1 Flash's architecture, and the 10–11 % indexer
+share in the profile is already the shared cost. Cross-group reuse would be a different, larger
+approximation; not pursued. The lossless multistream overlap is limited to overlapping the index
+scoring with the same layer's q/kv projections (small). Item 1 is therefore mostly closed; the
+indexer's cost is compute on tensor cores (fp8 MMA mode on) and only algorithmic changes with
+training (ADIndex) would reduce it.
+
+Quality baseline for any lossy change, round 20d, `quality_probe_sandboxed.py` (greedy, thinking
+off): GSM8K-200 197/200 = 98.5 %, HumanEval-164 160/164 = 97.6 % (recipe reference 98.5 / 96.3).
+
 ## 2. Decode: launch count and host syncs, i.e. CUDA graphs and fusion
 
 vLLM's May-2026 leaderboard post: fusing the small per-layer kernels (norms, RoPE, indexer norm,
