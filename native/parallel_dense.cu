@@ -362,3 +362,20 @@ extern "C" int ds_tp_project(Link *l, Context *home_ctx, Context *peer_ctx,
   }
   return result;
 }
+
+// BF16-exact activations (the residual streams) cross the link as BF16:
+// pack on the source, one peer copy, widen on the destination. Synchronous
+// with respect to the destination's null stream, like ds_copy_peer_f32.
+extern "C" int ds_copy_peer_bf16(int dst_dev, float *dst, int src_dev, const float *src,
+                                 void *src_wire, void *dst_wire, size_t n) {
+  TRY(cudaSetDevice(src_dev));
+  pack_bf16<<<unsigned((n + 255) / 256), 256>>>(src, static_cast<__nv_bfloat16 *>(src_wire), n);
+  TRY(cudaGetLastError());
+  TRY(cudaStreamSynchronize(nullptr));
+  TRY(cudaSetDevice(dst_dev));
+  TRY(cudaMemcpyPeerAsync(dst_wire, dst_dev, src_wire, src_dev, n * sizeof(__nv_bfloat16), nullptr));
+  unpack_bf16<<<unsigned((n + 255) / 256), 256>>>(static_cast<const __nv_bfloat16 *>(dst_wire), dst, n);
+  TRY(cudaGetLastError());
+  TRY(cudaStreamSynchronize(nullptr));
+  return 0;
+}

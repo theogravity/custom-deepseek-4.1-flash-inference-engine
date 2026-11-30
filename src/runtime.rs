@@ -52,6 +52,15 @@ extern "C" {
     fn ds_fill_bytes(dev: c_int, ptr: *mut c_void, bytes: usize, value: c_int) -> c_int;
     fn ds_copy_f32(dev: c_int, dst: *mut f32, src: *const f32, len: usize, to_host: c_int)
         -> c_int;
+    fn ds_copy_peer_bf16(
+        dst_dev: c_int,
+        dst: *mut f32,
+        src_dev: c_int,
+        src: *const f32,
+        src_wire: *mut c_void,
+        dst_wire: *mut c_void,
+        n: usize,
+    ) -> c_int;
     fn ds_copy_peer_f32(
         dst_dev: i32,
         dst: *mut f32,
@@ -771,6 +780,34 @@ impl Runtime {
                 input.as_ptr(),
                 input.len(),
                 0,
+            )
+        })?;
+        Ok(out)
+    }
+    /// `move_activation` for BF16-exact data (the residual streams): crosses
+    /// the link as BF16 (`DS4_MOVE_BF16=1`), otherwise the plain move.
+    pub(crate) fn move_activation_bf16(&mut self, input: Dev) -> Result<Dev> {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let on = *ON.get_or_init(|| std::env::var("DS4_MOVE_BF16").as_deref() == Ok("1"));
+        if !(on && self.target_prefill && self.peer_prefill_boundary)
+            || input.device() == self.device
+        {
+            return self.move_activation(input);
+        }
+        let n = input.len();
+        let src_dev = input.device();
+        let mut src_wire = self.buffer_on(src_dev, n.div_ceil(2))?;
+        let mut dst_wire = self.buffer(n.div_ceil(2))?;
+        let mut out = self.buffer(n)?;
+        checked(unsafe {
+            ds_copy_peer_bf16(
+                self.device,
+                out.as_mut_ptr(),
+                src_dev,
+                input.as_ptr(),
+                src_wire.as_mut_ptr().cast(),
+                dst_wire.as_mut_ptr().cast(),
+                n,
             )
         })?;
         Ok(out)

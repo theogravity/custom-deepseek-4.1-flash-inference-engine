@@ -746,7 +746,7 @@ impl Model {
             if layer == 20 {
                 let t = crate::runtime::phase::start();
                 self.rt.layer(layer)?;
-                h = self.rt.move_activation(h)?;
+                h = self.rt.move_activation_bf16(h)?;
                 mix = self.rt.move_activation(mix)?;
                 self.rt.debug_sync("layer-20 activation move")?;
                 crate::runtime::phase::add(crate::runtime::phase::MOVE20, t);

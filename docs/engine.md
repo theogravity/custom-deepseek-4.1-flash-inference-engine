@@ -76,6 +76,11 @@ The deployed profile uses the code-tuned DSpark drafter with up to seven proposa
 | `DS4_GROUP_ATTN` | `0` | Decode steps run the sparse attention core (key gather, QK, softmax, PV) as one grouped launch per kernel for all sessions, driven by per-token descriptors (`FastTok`); each span's window update and output rotation follow the grouped launch. Bit-identical to the per-session launches (kernel test `cuda_grouped_sparse_fast_matches_per_session`). Deployed: 1 (round 23). |
 | `DS4_GROUP_ROT` | `0` | With grouped attention: query rotation, window packing and output rotation run once per layer for all decode spans (step-concatenated rotary table). Bit-identical. Deployed: 1 (round 24). |
 | `DS4_GROUP_WIN` | `0` | With grouped rotations: the spans' window-ring writes run as one row-copy kernel (`ds4_attn_window_rows`). Bit-identical. Deployed: 1 (round 24). |
+| `DS4_HALVES_CONCURRENT` | `0` | Head-parallel prompt `wo_b`: both packed input halves cross the link at once on per-side transfer streams (the null-stream pushes serialized). Exact. Deployed: 1 (round 25, −3.4 % at fresh 196k). |
+| `DS4_FUSED_FINISH` | `0` | Full-slot prompt path: the peer's per-token sums are added inside `finish` via per-slot codes instead of zeroing/scattering slots. Exact. Deployed: 1 (round 25, −2 %). |
+| `DS4_HALF_COLLECT` | `0` | The peer's per-token expert sums cross as FP16 (saturated). New output class; GSM8K/HumanEval unchanged. Deployed: 1 (round 25, −3.7 %). |
+| `DS4_EARLY_STAGE` | `0` | The half-precision MoE input goes to the peer right after the link opens, not after the router and shared expert. Exact. Deployed: 1 (round 25, −0.8 %). |
+| `DS4_MOVE_BF16` | `0` | Layer-20 hand-off of the BF16-exact residual streams as BF16 (half the bytes). Exact. |
 | `DS4_HALF_STAGE` | `0` | S8B prompt layers stage the owner's activation to the peer as half (rounded once on the owner; the S8B path rounds it anyway). Round 20c: −2–3 % on fresh prompts, bit-identical output. |
 | `DS4_PEER_REDUCE` | 1 | On the full-slot prompt path the peer sums its expert outputs per token before the collect (batch × H floats cross instead of rows × H). Deterministic; the K-way sum order differs from the serial finish |
 | `DS4_EXPERT_STATS` | unset | Path for per-(layer, expert) routing counts (decode and prompt rows), written every 60 s; input for `tools/make_plan.py` |

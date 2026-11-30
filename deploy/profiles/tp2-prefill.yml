@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round24-20261130}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round25-20261130}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -77,6 +77,12 @@ services:
       DS4_GROUP_WIN: "${DS4_GROUP_WIN:-1}"
       # Size-class transient buffers cost fresh 196k prompts 6 % (decode flat): off.
       DS4_POOL_CLASSES: "${DS4_POOL_CLASSES:-0}"
+      # Round 25 prompt path: concurrent wo_b input-halves exchange, fused finish with the peer sums,
+      # FP16 peer-sum collect (quality-probed), early x staging. Fresh 196k 20.6 -> 18.6 s.
+      DS4_HALVES_CONCURRENT: "${DS4_HALVES_CONCURRENT:-1}"
+      DS4_FUSED_FINISH: "${DS4_FUSED_FINISH:-1}"
+      DS4_HALF_COLLECT: "${DS4_HALF_COLLECT:-1}"
+      DS4_EARLY_STAGE: "${DS4_EARLY_STAGE:-1}"
       DS4_COLD_PLAN: "${DS4_COLD_PLAN:-/plans/cold-local.json}"
       DS4_COLD_PROMPT: "${DS4_COLD_PROMPT:-1}"
       DS4_HOT_PIN: "${DS4_HOT_PIN:-1}"
