@@ -2239,6 +2239,26 @@ fn owner_div() -> usize {
 fn on_primary(expert: usize) -> bool {
     expert % owner_div() == 0
 }
+/// Does the primary (current) device compute this expert? The pinned hot set
+/// gives the even experts to the layer's stage owner; when a session home runs
+/// a layer of the other stage the roles swap (odd on the primary, even on the
+/// peer). Draft layers are not pinned and keep the plain rule.
+fn primary_has(rt: &Runtime, layer: Layer, expert: usize) -> bool {
+    match layer {
+        Layer::Backbone(l) => on_primary(expert) != rt.swapped_roles(l),
+        Layer::Draft(_) => on_primary(expert),
+    }
+}
+/// Device-side parity codes for the primary and the peer (0 = even experts,
+/// 1 = odd), following `primary_has`.
+fn parities(rt: &Runtime, layer: Layer) -> (i32, i32) {
+    let swapped = matches!(layer, Layer::Backbone(l) if rt.swapped_roles(l));
+    if swapped {
+        (1, 0)
+    } else {
+        (0, 1)
+    }
+}
 
 fn cold_prompt() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2552,7 +2572,8 @@ fn forward_resident<const E: usize, const K: usize>(
             &build,
         );
     }
-    let primary_parity = if parallel { 0 } else { -1 };
+    let (primary_code, peer_code) = parities(rt, layer);
+    let primary_parity = if parallel { primary_code } else { -1 };
     // 3. Host side: compact routes for LFU touches and misses; the builds
     //    follow the acquires so no descriptor can hold an evicted slot.
     let t = crate::runtime::phase::start();
@@ -2579,7 +2600,7 @@ fn forward_resident<const E: usize, const K: usize>(
     let mut queries = 0;
     let (local, remote): (Vec<&Route>, Vec<&Route>) = routes
         .iter()
-        .partition(|r| !parallel || on_primary(r.expert));
+        .partition(|r| !parallel || primary_has(rt, layer, r.expert));
     for (device, part, parity, staged, jb, rw, ct) in [(
         primary_id,
         &local,
@@ -2593,7 +2614,7 @@ fn forward_resident<const E: usize, const K: usize>(
     .chain(
         peer_desc
             .as_ref()
-            .map(|(_, _, pj, pr, pc, _)| (peer_id, &remote, 1, true, *pj, *pr, *pc)),
+            .map(|(_, _, pj, pr, pc, _)| (peer_id, &remote, peer_code, true, *pj, *pr, *pc)),
     ) {
         let unique: Vec<usize> = {
             let mut e: Vec<usize> = part.iter().map(|r| r.expert).collect();
@@ -2884,6 +2905,7 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
             .to_vec();
         let routes = routes_from_gpu::<E, K>(&packed_host, batch)?;
         let weights = rt.weights.clone();
+        let swapped = matches!(layer, Layer::Backbone(l) if rt.swapped_roles(l));
         let sides: Vec<(i32, bool, bool)> = if parallel {
             vec![(primary_id, true, false), (peer_id, false, true)]
         } else {
@@ -2895,7 +2917,7 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
                 routes
                     .iter()
                     .copied()
-                    .filter(|r| !parallel || on_primary(r.expert) == primary_side)
+                    .filter(|r| !parallel || (on_primary(r.expert) != swapped) == primary_side)
                     .filter(|r| !cache.slots.contains_key(&layer.full(r.expert)))
                     .collect()
             };
@@ -3927,7 +3949,7 @@ fn forward<const E: usize, const K: usize>(
         (primary_rows, peer_rows) = routes
             .iter()
             .copied()
-            .partition::<Vec<Route>, _>(|r| on_primary(r.expert));
+            .partition::<Vec<Route>, _>(|r| primary_has(rt, layer, r.expert));
         (&primary_rows, &peer_rows)
     } else {
         (&routes, &[])
@@ -4053,7 +4075,7 @@ fn forward<const E: usize, const K: usize>(
         let nr = if peer.is_some() {
             routes[begin..begin + count]
                 .iter()
-                .filter(|r| !on_primary(r.expert))
+                .filter(|r| !primary_has(rt, layer, r.expert))
                 .count()
         } else {
             0

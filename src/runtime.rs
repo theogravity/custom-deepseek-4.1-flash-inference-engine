@@ -406,6 +406,10 @@ pub struct Runtime {
     pub(crate) target_prefill: bool,
     pub(crate) tp_index: bool,
     peer_prefill_boundary: bool,
+    /// `DS4_HOME=<0|1>`: every layer runs on this device (the session home);
+    /// unset = the layer-staged policy (layers 0–19 on the first device,
+    /// 20–39 on the second).
+    home: Option<i32>,
     pub(crate) gpu_pair_pool: bool,
     prefill_tiles: i32,
     verification_tiles: i32,
@@ -483,6 +487,12 @@ impl Runtime {
             attention_scratch: Default::default(),
             verification: false,
             target_prefill: false,
+            home: match std::env::var("DS4_HOME").as_deref() {
+                Ok("0") => Some(devices[0]),
+                Ok("1") => Some(devices[1]),
+                Ok("") | Err(std::env::VarError::NotPresent) => None,
+                _ => anyhow::bail!("DS4_HOME must be 0 or 1"),
+            },
             peer_prefill_boundary: match std::env::var("DS4_TP2_PEER_BOUNDARY").as_deref() {
                 Ok("1") => true,
                 Ok("0") | Err(std::env::VarError::NotPresent) => false,
@@ -596,8 +606,19 @@ impl Runtime {
         self.devices[usize::from(self.device == self.devices[0])]
     }
     pub fn layer(&mut self, layer: usize) -> Result<()> {
-        self.device = self.devices[usize::from(layer >= 20)];
+        self.device = self.home.unwrap_or(self.stage_owner(layer));
         checked(unsafe { ds_set_device(self.device) })
+    }
+    /// The device that holds the layer's owner share of the pinned hot set
+    /// (even experts): the first device for layers 0–19, the second for 20–39.
+    pub(crate) fn stage_owner(&self, layer: usize) -> i32 {
+        self.devices[usize::from(layer >= 20)]
+    }
+    /// True when the current device runs a layer whose pinned owner share
+    /// lives on the other device (a session home on the other stage): the
+    /// primary then takes the odd experts and the peer the even ones.
+    pub(crate) fn swapped_roles(&self, layer: usize) -> bool {
+        self.device != self.stage_owner(layer)
     }
     pub fn buffer(&mut self, len: usize) -> Result<Dev> {
         fn buffer_fill() -> Option<c_int> {
@@ -668,6 +689,9 @@ impl Runtime {
         Ok(out)
     }
     pub(crate) fn move_activation(&mut self, input: Dev) -> Result<Dev> {
+        if input.device() == self.device {
+            return Ok(input);
+        }
         if self.target_prefill && self.peer_prefill_boundary {
             let mut out = self.buffer(input.len())?;
             checked(unsafe {
