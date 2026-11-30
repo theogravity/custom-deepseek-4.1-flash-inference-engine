@@ -667,6 +667,10 @@ struct DeviceCache {
     scratch: usize,
     scratch_bytes: usize,
     router: RouterRead,
+    /// A router launched ahead of `forward()` (two-chunk prompt pipelining):
+    /// `forward()` for the same layer, input and batch skips the logits GEMM,
+    /// the top-k and the read-back start and only waits.
+    prelaunched: Option<Prelaunched>,
     uploads: usize,
     overlap_router: bool,
     parallel_prefill_router: bool,
@@ -803,6 +807,7 @@ impl DeviceCache {
             scratch: 0,
             scratch_bytes: 0,
             router: RouterRead::default(),
+            prelaunched: None,
             uploads: 0,
             parallel_prefill_router: switch("DS4_PARALLEL_PREFILL_ROUTER", false)?,
             overlap_router: switch("DS4_MOE_OVERLAP_ROUTER", true)?,
@@ -3272,6 +3277,62 @@ impl Placement {
     }
 }
 
+/// Router work launched before another chunk's attention (see `prelaunch_router`).
+pub(crate) struct Prelaunched {
+    layer: Layer,
+    x_ptr: usize,
+    batch: usize,
+    logits: Dev,
+    packed: Option<Dev>,
+}
+
+/// Launch this layer's router for `x` now (logits GEMM, GPU top-k when the
+/// GPU router applies, and the read-back) without waiting, so a following
+/// `forward_dev` with the same arguments finds the routes already on their
+/// way. Lets the two-chunk prompt pipeline queue chunk B's attention between
+/// chunk A's router and chunk A's experts.
+pub fn prelaunch_router(rt: &mut Runtime, layer: usize, x: &Dev, batch: usize) -> Result<()> {
+    let layer = Layer::Backbone(layer);
+    let base = layer.base();
+    let cache = rt.moe_cache.device(rt.device)?;
+    if !cache.overlap_router || !rt.target_prefill || batch < 128 {
+        return Ok(());
+    }
+    let parallel_router = cache.parallel_prefill_router && rt.target_prefill;
+    let use_gpu_router =
+        gpu_router() && parallel_router && (!cache.prompt_full_path || gpu_router_full());
+    let logits = rt.linear_dev(&format!("{base}.gate.weight"), x, batch, 1)?;
+    let packed = if use_gpu_router {
+        let bias_dev = rt.vector_ptr(&format!("{base}.gate.bias"), EXPERTS)?;
+        let mut packed = rt.buffer(batch * TOP_K * 2)?;
+        cuda(unsafe {
+            ds_moe_route_topk(
+                logits.as_ptr(),
+                bias_dev,
+                batch as i32,
+                EXPERTS as i32,
+                TOP_K as i32,
+                packed.as_mut_ptr(),
+            )
+        })?;
+        let cache = rt.moe_cache.device(rt.device)?;
+        cache.router.start(&packed)?;
+        Some(packed)
+    } else {
+        let cache = rt.moe_cache.device(rt.device)?;
+        cache.router.start(&logits)?;
+        None
+    };
+    rt.moe_cache.device(rt.device)?.prelaunched = Some(Prelaunched {
+        layer,
+        x_ptr: x.as_ptr() as usize,
+        batch,
+        logits,
+        packed,
+    });
+    Ok(())
+}
+
 pub fn forward_dev(rt: &mut Runtime, layer: usize, x: &Dev, batch: usize) -> Result<Dev> {
     forward::<EXPERTS, TOP_K>(rt, Layer::Backbone(layer), x, batch)
 }
@@ -3350,7 +3411,22 @@ fn forward<const E: usize, const K: usize>(
     } else {
         None
     };
-    let logits = rt.linear_dev(&format!("{base}.gate.weight"), x, batch, 1)?;
+    // A prelaunched router for exactly this call: reuse its logits (and
+    // packed routes); its read-back is already in flight.
+    let prelaunched = rt
+        .moe_cache
+        .device(rt.device)?
+        .prelaunched
+        .take()
+        .filter(|p| p.layer == layer && p.x_ptr == x.as_ptr() as usize && p.batch == batch);
+    let had_prelaunch = prelaunched.is_some();
+    let (logits, mut pre_packed) = match prelaunched {
+        Some(p) => (p.logits, p.packed),
+        None => (
+            rt.linear_dev(&format!("{base}.gate.weight"), x, batch, 1)?,
+            None,
+        ),
+    };
     if gpu_dispatch()
         && !rt.target_prefill
         && !tp2
@@ -3412,18 +3488,24 @@ fn forward<const E: usize, const K: usize>(
         && expert_stats::path().is_none()
         && peer_table_ready;
     let (routes, mut shared_out) = if use_gpu_router {
-        let bias_dev = rt.vector_ptr(&format!("{base}.gate.bias"), E)?;
-        let mut packed = rt.buffer(batch * K * 2)?;
-        cuda(unsafe {
-            ds_moe_route_topk(
-                logits.as_ptr(),
-                bias_dev,
-                batch as i32,
-                E as i32,
-                K as i32,
-                packed.as_mut_ptr(),
-            )
-        })?;
+        let mut packed = match pre_packed.take() {
+            Some(packed) => packed,
+            None => {
+                let bias_dev = rt.vector_ptr(&format!("{base}.gate.bias"), E)?;
+                let mut packed = rt.buffer(batch * K * 2)?;
+                cuda(unsafe {
+                    ds_moe_route_topk(
+                        logits.as_ptr(),
+                        bias_dev,
+                        batch as i32,
+                        E as i32,
+                        K as i32,
+                        packed.as_mut_ptr(),
+                    )
+                })?;
+                packed
+            }
+        };
         if device_prompt {
             let work = peer_work
                 .take()
@@ -3441,8 +3523,10 @@ fn forward<const E: usize, const K: usize>(
                 peer_id,
             );
         }
-        let cache = rt.moe_cache.device(rt.device)?;
-        cache.router.start(&packed)?;
+        if !had_prelaunch {
+            let cache = rt.moe_cache.device(rt.device)?;
+            cache.router.start(&packed)?;
+        }
         let t = crate::runtime::phase::start();
         let shared_out = shared(rt, &base, x, batch)?;
         crate::runtime::phase::add(crate::runtime::phase::SHARED, t);
@@ -3459,7 +3543,9 @@ fn forward<const E: usize, const K: usize>(
         }
         (gpu_routes, shared_out)
     } else if cache.overlap_router {
-        cache.router.start(&logits)?;
+        if !had_prelaunch {
+            cache.router.start(&logits)?;
+        }
         let t = crate::runtime::phase::start();
         let shared_out = shared(rt, &base, x, batch)?;
         crate::runtime::phase::add(crate::runtime::phase::SHARED, t);

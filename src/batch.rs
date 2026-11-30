@@ -476,7 +476,10 @@ impl Model {
                 gb.apply(&mut self.rt, &mut h_b)?;
                 self.rt.debug_sync(&format!("engram layer {layer}"))?;
             }
-            // Attention of A (if still running) then B.
+            // Attention of A (if still running), then A's router launched, then
+            // B's attention: the host's wait for A's routes overlaps B's
+            // kernels and the peer starts A's experts while the owner runs B.
+            let mut x_a_ffn: Option<Dev> = None;
             let mut x_b = {
                 let mut xa_ya = None;
                 if let (Some(h), Some(m)) = (h_a.as_ref(), mix_a.as_mut()) {
@@ -506,6 +509,16 @@ impl Model {
                         mix_a.as_ref().unwrap(),
                         na,
                     )?;
+                    let xa = residual::prepare(
+                        &mut self.rt,
+                        &stem,
+                        "ffn",
+                        h_a.as_ref().unwrap(),
+                        mix_a.as_mut().unwrap(),
+                        na,
+                    )?;
+                    moe::prelaunch_router(&mut self.rt, layer, &xa, na)?;
+                    x_a_ffn = Some(xa);
                 }
                 x_b
             };
@@ -542,8 +555,7 @@ impl Model {
             drop((x_b, y_b));
             // MoE of A then B.
             let t = crate::runtime::phase::start();
-            if let (Some(h), Some(m)) = (h_a.as_mut(), mix_a.as_mut()) {
-                let x_a = residual::prepare(&mut self.rt, &stem, "ffn", h, m, na)?;
+            if let (Some(h), Some(m), Some(x_a)) = (h_a.as_mut(), mix_a.as_mut(), x_a_ffn.take()) {
                 let y_a = {
                     let _r = crate::runtime::phase::range(c"moe");
                     moe::forward_dev(&mut self.rt, layer, &x_a, na)?
