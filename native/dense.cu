@@ -258,6 +258,12 @@ __global__ void prepare(const float *x, __nv_bfloat16 *y, size_t n,
   if (i < n)
     y[i] = __float2bfloat16_rn(a);
 }
+// Diagnostic: fill a device buffer with a byte value on the null stream.
+extern "C" int ds_fill_bytes(int device, void *ptr, size_t bytes, int value) {
+  CUDA(cudaSetDevice(device));
+  CUDA(cudaMemsetAsync(ptr, value, bytes, nullptr));
+  return 0;
+}
 extern "C" int ds_alloc_f32(int device, float **out, size_t n) {
   CUDA(cudaSetDevice(device));
   ds_free_collect(device, 0);

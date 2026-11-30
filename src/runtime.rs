@@ -49,6 +49,7 @@ extern "C" {
         mode: c_int,
     ) -> c_int;
     fn ds_alloc_f32(dev: c_int, out: *mut *mut f32, len: usize) -> c_int;
+    fn ds_fill_bytes(dev: c_int, ptr: *mut c_void, bytes: usize, value: c_int) -> c_int;
     fn ds_copy_f32(dev: c_int, dst: *mut f32, src: *const f32, len: usize, to_host: c_int)
         -> c_int;
     fn ds_copy_peer_f32(
@@ -560,6 +561,14 @@ impl Runtime {
         checked(unsafe { ds_set_device(self.device) })
     }
     pub fn buffer(&mut self, len: usize) -> Result<Dev> {
+        fn buffer_fill() -> Option<c_int> {
+            static FILL: std::sync::OnceLock<Option<c_int>> = std::sync::OnceLock::new();
+            *FILL.get_or_init(|| match std::env::var("DS4_BUFFER_FILL").as_deref() {
+                Ok("zero") => Some(0),
+                Ok("nan") => Some(0xff),
+                _ => None,
+            })
+        }
         ensure!(
             len > 0 && len <= isize::MAX as usize / 4,
             "invalid device buffer size"
@@ -592,6 +601,13 @@ impl Runtime {
                 capacity: len,
             }
         };
+        // `DS4_BUFFER_FILL=zero|nan` (diagnostic): overwrite every handed-out
+        // transient so results cannot depend on stale pool contents.
+        if let Some(value) = buffer_fill() {
+            checked(unsafe {
+                ds_fill_bytes(self.device, allocation.ptr as *mut c_void, len * 4, value)
+            })?;
+        }
         Ok(Dev {
             allocation: Some(allocation),
             len,
