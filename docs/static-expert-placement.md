@@ -122,3 +122,18 @@ or better (no reloads after prompts).
   cold-expert cache and `DS4_EXPERT_STATS` are the mitigations.
 - Pinned 70 GB reduces the page cache for Engram and the prefix RAM tier; measure Engram
   residency after a day of traffic.
+
+## Device-built descriptors (2026-11-29, late)
+
+`DS4_GPU_PROMPT_DESC=1` moves the per-layer descriptor construction to the GPUs: `pd_block_count`
+(per 128-token block, per-expert counts and per-token peer-route counts), `pd_scan` (one block:
+expert prefixes, hot/cold classification by slot presence, job layout, token offsets, a dummy slot
+for padding) and `pd_scatter` (rows in expert-major, token-ascending order with rank-ordered
+output slots — the host's exact order — plus the peer's `ids`/`slot`/`zero` reduce metadata).
+Counts and cold rows come back through pinned mirrors; the cold rows run through the existing
+ring path (`launch_cold_rows`). It reproduces the host path byte for byte. It did not make
+prompts faster: with four slices the host's descriptor work was already hidden behind the GPU,
+and launching the groups before the counts (padded to upper bounds) costs more in the per-row
+kernels than the wait it removes. The remaining idea is a first group at a lower-bound row count
+launched immediately and a remainder group after the counts.
+
