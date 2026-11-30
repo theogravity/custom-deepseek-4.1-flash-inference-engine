@@ -46,8 +46,11 @@ that only one GPU does per layer.
    output; a pass without the sink uses -inf sinks) and `ds4_attn_merge`; the GPU test
    `cuda_sparse_fast_split_kv_merge_matches_single_pass` splits the selected records by parity and
    merges: worst diff 0.001–0.004 on outputs of magnitude 0.2–0.7 (BF16 rounding of differently
-   associated sums), mean 5e-5–1.7e-4, at 1/9/30/61 rows. Remaining in this phase: the indexer's
-   candidate-list merge and the exchange/merge timing on two GPUs.* Partial sparse-MLA attention over a key subset
+   associated sums), mean 5e-5–1.7e-4, at 1/9/30/61 rows. The indexer needs no new merge: the host already
+   receives the per-row score vectors (`ds4_attn_scores`) and picks `best(row, TOP)` on the CPU,
+   so two GPUs scoring their own keys just concatenate their vectors before the same top-k.
+   Remaining: the exchange/merge timing on two GPUs (estimate: 3.9 MB per GPU per layer at 30
+   rows in fp32, ~2–3 ms per 40-layer step; half in fp16).* Partial sparse-MLA attention over a key subset
    returning (m, l, O) per row and head, a merge kernel, and the candidate-list merge for the
    indexer. Measure the exchange and merge cost at 1/30/60 rows on both GPUs. Kill criterion:
    merged decode attention over two halves slower than today's single-GPU attention at 30 rows.
