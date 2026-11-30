@@ -1686,6 +1686,13 @@ fn cold_upload_pinned() -> bool {
     *ON.get_or_init(|| std::env::var("DS4_COLD_UPLOAD_PINNED").as_deref() != Ok("0"))
 }
 
+/// `DS4_GPU_ROUTER_FULL=1`: use the GPU router on the full-slot prompt path too
+/// (default off: its read-back sat on the critical path of short tails).
+fn gpu_router_full() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_GPU_ROUTER_FULL").as_deref() == Ok("1"))
+}
+
 fn cold_prompt() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_COLD_PROMPT").as_deref() == Ok("1"))
@@ -2783,7 +2790,7 @@ fn forward<const E: usize, const K: usize>(
     // prompt path its read-back is on the critical path and tails got slower.
     let use_gpu_router = gpu_router()
         && parallel_router
-        && !cache.prompt_full_path
+        && (!cache.prompt_full_path || gpu_router_full())
         && batch >= 128
         && E == EXPERTS
         && K == TOP_K
