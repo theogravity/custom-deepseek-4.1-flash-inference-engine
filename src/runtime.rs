@@ -587,6 +587,11 @@ impl Runtime {
         }
         checked(unsafe { ds_set_device(self.device) })
     }
+    /// Dense weights are cached per device (`name@device`), so a layer's
+    /// matrices can live on both GPUs when a session's home asks for them.
+    fn mkey(&self, name: &str) -> String {
+        format!("{name}@{}", self.device)
+    }
     pub fn peer_device(&self) -> i32 {
         self.devices[usize::from(self.device == self.devices[0])]
     }
@@ -745,7 +750,8 @@ impl Runtime {
         rows: usize,
         cols: usize,
     ) -> Result<*const c_void> {
-        if !self.matrices.contains_key(name) {
+        let key = self.mkey(name);
+        if !self.matrices.contains_key(&key) {
             let w = self.weights.tensor(name)?;
             ensure!(
                 w.dtype == "BF16" && w.shape == [rows, cols],
@@ -765,7 +771,7 @@ impl Runtime {
                 )
             })?;
             self.matrices.insert(
-                name.into(),
+                key.clone(),
                 Matrix {
                     peer: None,
                     device: self.device,
@@ -777,7 +783,7 @@ impl Runtime {
                 },
             );
         }
-        let m = &self.matrices[name];
+        let m = &self.matrices[&key];
         ensure!(
             m.mode == 1 && m.device == self.device && m.rows == rows && m.cols == cols,
             "wrong Markov table placement"
@@ -900,7 +906,8 @@ impl Runtime {
     }
     pub fn linear_dev(&mut self, name: &str, x: &Dev, batch: usize, groups: usize) -> Result<Dev> {
         ensure!(groups > 0, "invalid group count");
-        if !self.matrices.contains_key(name) {
+        let key = self.mkey(name);
+        if !self.matrices.contains_key(&key) {
             let w = self.weights.tensor(name)?;
             ensure!(w.shape.len() == 2, "expected matrix {name}");
             let (rows, cols) = (w.shape[0], w.shape[1]);
@@ -1001,7 +1008,7 @@ impl Runtime {
             })
             .with_context(|| format!("upload {name}"))?;
             self.matrices.insert(
-                name.to_string(),
+                key.clone(),
                 Matrix {
                     peer,
                     device: self.device,
@@ -1018,7 +1025,7 @@ impl Runtime {
                 },
             );
         }
-        let w = &self.matrices[name];
+        let w = &self.matrices[&key];
         ensure!(
             groups > 0
                 && w.rows.is_multiple_of(groups)
@@ -1035,7 +1042,7 @@ impl Runtime {
         );
         let n = batch.checked_mul(w.rows).context("dense output overflow")?;
         let mut out = self.buffer(n)?;
-        let w = &self.matrices[name];
+        let w = &self.matrices[&key];
         let mx_tiles = if w.mode == 7 {
             if self.head_row_tiles && self.verification {
                 match batch {
@@ -1148,12 +1155,12 @@ impl Runtime {
         let wide = *WIDE.get_or_init(|| std::env::var("DS4_PREFILL_LT").as_deref() == Ok("1"));
         let split = |name: &str| {
             self.matrices
-                .get(&format!("{prefix}.{name}.weight"))
+                .get(&format!("{prefix}.{name}.weight@{}", self.device))
                 .is_some_and(|w| w.peer.is_some() && w.mode == 4 && w.device == self.device)
         };
         let grouped = self
             .matrices
-            .get(&format!("{prefix}.wo_a.weight"))
+            .get(&format!("{prefix}.wo_a.weight@{}", self.device))
             .is_some_and(|w| {
                 w.peer.is_none()
                     && w.mode == 4
@@ -1179,7 +1186,8 @@ impl Runtime {
         x: &Dev,
         batch: usize,
     ) -> Result<Option<(Dev, Dev)>> {
-        let Some(w) = self.matrices.get(name) else {
+        let key = self.mkey(name);
+        let Some(w) = self.matrices.get(&key) else {
             return Ok(None);
         };
         if w.peer.is_none()
@@ -1196,7 +1204,7 @@ impl Runtime {
         let mut home = self.buffer(batch * half)?;
         let mut peer = self.buffer_on(peer_device, batch * half)?;
         let mx_tiles = self.prompt_tiles();
-        let w = &self.matrices[name];
+        let w = &self.matrices[&key];
         self.parallel
             .as_mut()
             .context("missing parallel projection")?
@@ -1224,7 +1232,8 @@ impl Runtime {
         x_peer: &Dev,
         batch: usize,
     ) -> Result<Option<Dev>> {
-        let Some(w) = self.matrices.get(name) else {
+        let key = self.mkey(name);
+        let Some(w) = self.matrices.get(&key) else {
             return Ok(None);
         };
         if w.peer.is_none() || w.mode != 4 || batch <= 128 || self.verification {
@@ -1239,7 +1248,7 @@ impl Runtime {
         let peer_device = self.peer_device();
         let mut out = self.buffer(batch * w.rows)?;
         let mx_tiles = self.prompt_tiles();
-        let w = &self.matrices[name];
+        let w = &self.matrices[&key];
         self.parallel
             .as_mut()
             .context("missing parallel projection")?
@@ -1269,7 +1278,8 @@ impl Runtime {
         first: usize,
         count: usize,
     ) -> Result<Option<Dev>> {
-        let Some(w) = self.matrices.get(name) else {
+        let key = self.mkey(name);
+        let Some(w) = self.matrices.get(&key) else {
             return Ok(None);
         };
         if w.peer.is_some() || w.mode != 4 || self.verification || w.device != self.device {
@@ -1315,7 +1325,8 @@ impl Runtime {
         batch: usize,
         groups: usize,
     ) -> Result<Option<Dev>> {
-        let Some(w) = self.matrices.get(name) else {
+        let key = self.mkey(name);
+        let Some(w) = self.matrices.get(&key) else {
             return Ok(None);
         };
         if w.peer.is_some() || w.mode != 4 || self.verification || !groups.is_multiple_of(2) {
@@ -1328,7 +1339,7 @@ impl Runtime {
             x_peer.len() == batch * (groups / 2) * cols && x_peer.device() == peer_device,
             "upper groups input mismatch at {name}"
         );
-        if !self.upper_rows.contains_key(name) {
+        if !self.upper_rows.contains_key(&key) {
             let t = self.weights.tensor(name)?;
             let s = self.weights.tensor(&name.replace(".weight", ".scale"))?;
             let transient = 2 * half * cols + half.div_ceil(32) * cols.div_ceil(32);
@@ -1344,10 +1355,10 @@ impl Runtime {
                 transient,
             )
             .with_context(|| format!("upload upper rows of {name}"))?;
-            self.upper_rows.insert(name.to_string(), upper);
+            self.upper_rows.insert(key.clone(), upper);
         }
         let mut out = self.buffer_on(peer_device, batch * half)?;
-        let ptr = self.upper_rows[name].ptr();
+        let ptr = self.upper_rows[&key].ptr();
         let ctx = self.contexts[&peer_device];
         let status = unsafe {
             ds_project_groups(
