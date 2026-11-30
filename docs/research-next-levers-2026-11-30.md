@@ -91,6 +91,10 @@ EAGLE; for an MTP/DSpark drafter it needs tree attention masks in verification a
 allocator (our "device-side causal-prefix draft allocator" item). Expected: +30–50 % tokens per
 step at one to four clients, less at six. The largest decode lever on the list; multi-day.
 
+**Design written (`tree-speculation-design.md`, 02:10):** trees pay at one to three sessions (the
+step is latency-bound there) and are a wash at six (weight-bandwidth-bound; more rows touch more
+experts). Behind a session-count schedule. Three to five days; not started.
+
 ## 4. PCIe traffic on prompts: one-shot push instead of stage+collect
 
 20 % of each GPU's prompt window is copy-only time: half-precision x staging (84 MB), the reduced
