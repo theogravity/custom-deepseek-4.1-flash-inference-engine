@@ -10,14 +10,17 @@ from urllib.request import Request, urlopen
 from six_streams import MODEL, api_keys, query
 
 
-def probe(base, key, word_count, seed, timing_only=False):
+def probe(base, key, word_count, seed, timing_only=False, metrics=True):
     rng = random.Random(seed)
     words = [f"{rng.choice(('alpha', 'beta', 'gamma', 'delta', 'omega', 'kappa'))}{rng.randint(0, 99999)}"
              for _ in range(word_count)]
     prompt = "Here is a list of codes. Reply with only the FIRST code, nothing else.\n" + " ".join(words)
     body = {"model": MODEL, "messages": [{"role": "user", "content": prompt}],
             "max_tokens": 400, "temperature": 0, "stream": True, "stream_options": {"include_usage": True}}
-    before = query(base, "/metrics", key)
+    # `--no-metrics`: servers without the engine's JSON /metrics (e.g. vLLM) skip the counters.
+    zero = dict(logical_active=0, prefix_reused_tokens=0, requests_started=0, multi_sequence_steps=0,
+                rotations=0, resumes=0, suspend_failures=0, resume_failures=0)
+    before = query(base, "/metrics", key) if metrics else dict(zero)
     if before["logical_active"]:
         raise RuntimeError("run the probe on an idle engine")
 
@@ -50,7 +53,7 @@ def probe(base, key, word_count, seed, timing_only=False):
                 finish = choice.get("finish_reason") or finish
     elapsed = time.perf_counter() - start
     deadline = time.monotonic() + 20
-    after = query(base, "/metrics", key)
+    after = query(base, "/metrics", key) if metrics else dict(zero, requests_started=1)
     while after["logical_active"] and time.monotonic() < deadline:
         time.sleep(0.03)
         after = query(base, "/metrics", key)
@@ -81,6 +84,8 @@ def probe(base, key, word_count, seed, timing_only=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://127.0.0.1:8001")
+    parser.add_argument("--no-metrics", action="store_true",
+                        help="do not read the engine's JSON /metrics (other servers, e.g. vLLM)")
     parser.add_argument("--timing-only", action="store_true",
                         help="check completion and isolated cold execution without grading the answer")
     parser.add_argument("cases", nargs="+", metavar="WORDS,SEED")
@@ -90,7 +95,7 @@ def main():
         words, seed = map(int, case.split(","))
         if words < 1:
             parser.error("word counts must be positive")
-        probe(args.base, key, words, seed, args.timing_only)
+        probe(args.base, key, words, seed, args.timing_only, metrics=not args.no_metrics)
 
 
 if __name__ == "__main__":
