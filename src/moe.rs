@@ -1647,6 +1647,13 @@ pub(crate) fn load_hot_set(rt: &mut Runtime) -> Result<()> {
     Ok(())
 }
 
+/// `DS4_WHOLE_GROUPS` (default 1): one S8B group per device per layer on the
+/// static layout (0 restores the 256-row groups; diagnostic).
+fn whole_groups() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_WHOLE_GROUPS").as_deref() != Ok("0"))
+}
+
 fn cold_prompt() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_COLD_PROMPT").as_deref() == Ok("1"))
@@ -2611,7 +2618,8 @@ impl Placement {
         let whole = dispatch.recipe_eligible
             && device.recipe_prefill
             && cold_prompt()
-            && !cold_experts().is_empty();
+            && !cold_experts().is_empty()
+            && whole_groups();
         while !rows.is_empty() {
             let n = if whole {
                 rows.len()
@@ -2879,7 +2887,8 @@ fn forward<const E: usize, const K: usize>(
     let whole_layer_groups = dispatch.recipe_eligible
         && rt.moe_cache.device(rt.device)?.recipe_prefill
         && cold_prompt()
-        && !cold_experts().is_empty();
+        && !cold_experts().is_empty()
+        && whole_groups();
     let mut plan: Vec<(usize, usize, usize, usize, i32)> = Vec::new();
     let (mut begin, mut ni, mut pi) = (0, 0, 0);
     while begin < routes.len() {
