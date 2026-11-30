@@ -1,6 +1,6 @@
 # Design: static expert placement with pinned host experts (single layout)
 
-Status: proposal (2026-11-29), phase 0 started. Target: close the long cold-prompt gap to the
+Status: implemented and measured (2026-11-29); deployed as round 19 after the gate. Phases 0–3 done; the cold experts go through a DMA staging ring rather than PCIe-reading kernels (see Findings), prompt groups are one S8B group per device per layer, and the peer pre-reduces its outputs per token. Target: close the long cold-prompt gap to the
 local vLLM recipe (fresh 196k 24 vs 18.6 s; 26–32 s after decode) without giving up the
 expert-parallel decode that beats it (604 / 574 vs 450 / 535 tok/s at 4 / 6 streams).
 

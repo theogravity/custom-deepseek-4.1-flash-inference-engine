@@ -52,6 +52,13 @@ services:
       DS4_GPU_SLOT_TABLE: ${DS4_GPU_SLOT_TABLE:-1}
       DS4_GPU_DISPATCH: ${DS4_GPU_DISPATCH:-1}
       DS4_GPU_ROUTER: ${DS4_GPU_ROUTER:-1}
+      DS4_COLD_PLAN: ${DS4_COLD_PLAN:-}
+      DS4_COLD_PROMPT: ${DS4_COLD_PROMPT:-0}
+      DS4_HOT_PIN: ${DS4_HOT_PIN:-0}
+      DS4_COLD_RING: ${DS4_COLD_RING:-256}
+      DS4_COLD_CTAS: ${DS4_COLD_CTAS:-0}
+      DS4_PEER_REDUCE: ${DS4_PEER_REDUCE:-1}
+      DS4_EXPERT_STATS: ${DS4_EXPERT_STATS:-}
       DS4_FULL_TAIL_ROWS: ${DS4_FULL_TAIL_ROWS:-24576}
       DS4_WIDE_STAGE: ${DS4_WIDE_STAGE:-1}
       DS4_PROMPT_THREADS: ${DS4_PROMPT_THREADS:-1}
@@ -118,6 +125,10 @@ services:
         target: /prefix
         bind:
           create_host_path: false
+      - type: bind
+        source: ${DS4_PLANS_DIR:-${HOME}/llm/custom-deepseek-4.1-flash-inference-engine/plans}
+        target: /plans
+        read_only: true
       - /usr/local/cuda:/usr/local/cuda:ro
       - /mnt/models/dsv41-flash-exl3:/mnt/models/dsv41-flash-exl3:ro
     deploy:
@@ -132,5 +143,6 @@ services:
       test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8001; echo -en 'GET /health HTTP/1.0\r\n\r\n' >&3; read -r line <&3; [[ $$line == *' 200 '* ]]"]
       interval: 15s
       timeout: 5s
-      start_period: 15s
+      # The static expert placement loads ~70 GiB of pinned experts per GPU before serving.
+      start_period: 300s
       retries: 3
