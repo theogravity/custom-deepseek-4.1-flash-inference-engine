@@ -55,6 +55,11 @@ against the host mean oracle at pos 90 / 313 / 5000 with 0 / 65 / 448 picks
 (`cuda_sparse_fast_tree_matches_host_mean`). RoPE positions are already per row (the host builds a
 `freqs` table per row), so depth-based positions need no kernel change.
 
+Also done (03:20): `ds4_markov_tree` — the Markov chain A plus a chain B started from the
+runner-up at a chosen step (`markov_parts2`/`finish_parts2` keep two winners per block) and
+continued greedily on the same per-position logits; `cuda_markov_tree_matches_host_chain_and_runner_up`
+checks A against `ds4_markov` and both chains against a host reference on a 1,000-token vocabulary.
+
 Found while reading the rest of the path:
 - The drafter is a **Markov-head chain** (`ds4_markov`: each step's choice conditions the next through
   `mtp.2.markov_head`), not per-position argmax. Branches need a top-2 finisher at the branch step

@@ -553,3 +553,137 @@ fn cuda_sparse_fast_tree_matches_host_mean() -> Result<()> {
     }
     Ok(())
 }
+
+// Branching Markov draft (tree speculation): chain A must equal the plain
+// Markov chain; chain B starts at the runner-up of the branch step and
+// continues greedily. Model-free: a small random vocabulary and tables.
+#[test]
+#[ignore = "requires DS4_TEST_DEVICE"]
+fn cuda_markov_tree_matches_host_chain_and_runner_up() -> Result<()> {
+    unsafe extern "C" {
+        fn ds4_markov(
+            device: i32,
+            emb: *const c_void,
+            head: *const c_void,
+            base: *const f32,
+            scratch: *mut f32,
+            ids: *mut f32,
+            seed: i32,
+            rows: i32,
+            vocab: i32,
+        ) -> i32;
+        fn ds4_markov_tree(
+            device: i32,
+            emb: *const c_void,
+            head: *const c_void,
+            base: *const f32,
+            scratch: *mut f32,
+            ids: *mut f32,
+            seed: i32,
+            rows: i32,
+            vocab: i32,
+            branch_at: i32,
+            branch_rows: i32,
+        ) -> i32;
+    }
+    let dev: i32 = std::env::var("DS4_TEST_DEVICE")?.parse()?;
+    let sample = |i: usize| {
+        let z = (i as u32).wrapping_mul(0x9e3779b9);
+        let z = (z ^ (z >> 15)).wrapping_mul(0x735a2d97);
+        ((z >> 16) as f32 - 32768.) / 32768.
+    };
+    let (vocab, rows) = (1000usize, 7usize);
+    let emb: Vec<f32> = (0..vocab * 256).map(|i| b16(sample(i + 5) * 0.5)).collect();
+    let head: Vec<f32> = (0..vocab * 256).map(|i| b16(sample(i + 77) * 0.5)).collect();
+    let base: Vec<f32> = (0..rows * vocab).map(|i| sample(i + 991) * 3.).collect();
+    let bf = |v: &[f32]| v.iter().map(|&x| bf16::from_f32(x).to_bits()).collect::<Vec<u16>>();
+    let emb_gpu = upload(dev, &bf(&emb))?;
+    let head_gpu = upload(dev, &bf(&head))?;
+    let base_gpu = upload(dev, &base)?;
+    let scratch = upload(dev, &vec![0f32; (vocab.div_ceil(64) * 4).max(1024)])?;
+    let seed = 17i32;
+    // host reference: score(id | source) = sum_j emb[source][j] * head[id][j] + base[i][id]
+    let score = |i: usize, source: usize, id: usize| -> f32 {
+        let mut s = 0f32;
+        for j in 0..256 {
+            s += emb[source * 256 + j] * head[id * 256 + j];
+        }
+        s + base[i * vocab + id]
+    };
+    let ranked = |i: usize, source: usize| -> Vec<usize> {
+        let mut ids: Vec<usize> = (0..vocab).collect();
+        ids.sort_by(|&a, &b| {
+            score(i, source, b)
+                .partial_cmp(&score(i, source, a))
+                .unwrap()
+                .then(a.cmp(&b))
+        });
+        ids
+    };
+    // chain A on the host
+    let mut chain = Vec::new();
+    let mut source = seed as usize;
+    for i in 0..rows {
+        let best = ranked(i, source)[0];
+        chain.push(best);
+        source = best;
+    }
+    for (branch_at, branch_rows) in [(0usize, 3usize), (1, 2), (2, 4)] {
+        let ids = upload(dev, &vec![f32::NAN; rows + branch_rows + 1])?;
+        cuda_ok(
+            unsafe {
+                ds4_markov_tree(
+                    dev,
+                    emb_gpu.data() as *const c_void,
+                    head_gpu.data() as *const c_void,
+                    base_gpu.data(),
+                    scratch.data(),
+                    ids.data(),
+                    seed,
+                    rows as i32,
+                    vocab as i32,
+                    branch_at as i32,
+                    branch_rows as i32,
+                )
+            },
+            "branching Markov draft",
+        )?;
+        let mut got = vec![0f32; rows + branch_rows + 1];
+        read(&ids, &mut got)?;
+        let a: Vec<usize> = got[..rows].iter().map(|&v| v as usize).collect();
+        let b: Vec<usize> = got[rows..rows + branch_rows].iter().map(|&v| v as usize).collect();
+        // host: runner-up at the branch step, then greedy
+        let src = if branch_at == 0 { seed as usize } else { chain[branch_at - 1] };
+        let mut expect_b = vec![ranked(branch_at, src)[1]];
+        for j in 1..branch_rows {
+            let prev = expect_b[j - 1];
+            expect_b.push(ranked(branch_at + j, prev)[0]);
+        }
+        // the plain chain for the same inputs
+        let plain = upload(dev, &vec![f32::NAN; rows])?;
+        cuda_ok(
+            unsafe {
+                ds4_markov(
+                    dev,
+                    emb_gpu.data() as *const c_void,
+                    head_gpu.data() as *const c_void,
+                    base_gpu.data(),
+                    scratch.data(),
+                    plain.data(),
+                    seed,
+                    rows as i32,
+                    vocab as i32,
+                )
+            },
+            "plain Markov draft",
+        )?;
+        let mut plain_ids = vec![0f32; rows];
+        read(&plain, &mut plain_ids)?;
+        let plain: Vec<usize> = plain_ids.iter().map(|&v| v as usize).collect();
+        eprintln!("markov tree branch_at={branch_at} rows={branch_rows}: A={a:?} plain={plain:?} host={chain:?} B={b:?} expect={expect_b:?}");
+        assert_eq!(a, plain, "chain A must equal the plain Markov chain");
+        assert_eq!(a, chain, "chain A must match the host reference");
+        assert_eq!(b, expect_b, "chain B must start at the runner-up and continue greedily");
+    }
+    Ok(())
+}
