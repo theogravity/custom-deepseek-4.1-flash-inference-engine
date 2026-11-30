@@ -111,6 +111,7 @@ unsafe extern "C" {
     fn ds_cold_stream_create(device: i32, out: *mut *mut c_void) -> i32;
     fn ds_cold_stream_destroy(stream: *mut c_void);
     fn ds_f32_to_half(src: *const f32, dst: *mut c_void, n: usize) -> i32;
+    fn ds_moe_peer_stage_early(link: *mut c_void, input: *const c_void, bytes: usize) -> i32;
     fn ds_moe_peer_stage_bytes(
         link: *mut c_void,
         input: *const c_void,
@@ -298,6 +299,16 @@ unsafe extern "C" {
     ) -> i32;
     fn ds_moe_shared_swiglu(gate: *mut f32, up: *const f32, count: usize) -> i32;
     fn ds_moe_finish(routed: *const f32, shared_out: *mut f32, count: usize, top_k: i32) -> i32;
+    fn ds_moe_peer_collect_finish(
+        link: *mut c_void,
+        peer_sum: *const f32,
+        tokens: i32,
+        compact: *mut f32,
+        codes: *const u8,
+        weighted: *const f32,
+        shared_out: *mut f32,
+        top_k: i32,
+    ) -> i32;
     fn ds_moe_run_dev(
         scratch: *mut *mut c_void,
         scratch_bytes: *mut usize,
@@ -3711,6 +3722,18 @@ pub fn forward_dev(rt: &mut Runtime, layer: usize, x: &Dev, batch: usize) -> Res
 
 /// `DS4_HOMES_MERGE` (default 1): two-home decode steps run one merged expert
 /// pass per layer instead of one per lane.
+fn early_stage() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_EARLY_STAGE").as_deref() == Ok("1"))
+}
+
+/// `DS4_FUSED_FINISH=1`: on the host-descriptor prompt path the peer's
+/// per-token sums are added inside `finish` (no slot zeroing / scatter).
+fn fused_finish() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_FUSED_FINISH").as_deref() == Ok("1"))
+}
+
 pub(crate) fn homes_merge() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_HOMES_MERGE").as_deref() != Ok("0"))
@@ -4058,6 +4081,13 @@ fn forward<const E: usize, const K: usize>(
     } else {
         None
     };
+    // `DS4_EARLY_STAGE=1`: send the half-precision activation to the peer now,
+    // so the copy overlaps the router and shared expert instead of following them.
+    if let (Some(work), Some(xh)) = (&peer_work, &x_half_dev) {
+        if early_stage() {
+            cuda(unsafe { ds_moe_peer_stage_early(work.0, xh.as_ptr().cast(), x.len() * 2) })?;
+        }
+    }
     // A prelaunched router for exactly this call: reuse its logits (and
     // packed routes); its read-back is already in flight.
     let prelaunched = rt
@@ -4445,6 +4475,7 @@ fn forward<const E: usize, const K: usize>(
             )?;
         }
     }
+    let mut finished = false;
     if let Some(work) = peer_work {
         let link = work.0;
         let staged_buffers = peer.as_ref().and_then(|p| p.staged);
@@ -4463,14 +4494,22 @@ fn forward<const E: usize, const K: usize>(
                 let mut ids = vec![0i32; remote.len()];
                 let mut slot = vec![-1i32; batch];
                 let mut zero = Vec::new();
+                let fused = fused_finish();
+                let mut codes = if fused { vec![0u8; batch * K] } else { Vec::new() };
                 for (i, r) in remote.iter().enumerate() {
                     ids[fill[r.token] as usize] = i as i32;
                     fill[r.token] += 1;
                     let s = (r.token * K + r.rank) as i32;
                     if slot[r.token] < 0 {
                         slot[r.token] = s;
+                        if fused {
+                            codes[s as usize] = 1;
+                        }
                     } else {
                         zero.push(s);
+                        if fused {
+                            codes[s as usize] = 2;
+                        }
                     }
                 }
                 let peer_sum = unsafe { buffers.output.add(remote.len() * HIDDEN) };
@@ -4487,6 +4526,21 @@ fn forward<const E: usize, const K: usize>(
                 })?;
                 work.finish()?;
                 let compact = compact.as_mut().unwrap();
+                if fused {
+                    cuda(unsafe {
+                        ds_moe_peer_collect_finish(
+                            link,
+                            peer_sum,
+                            batch as i32,
+                            compact.as_mut_ptr(),
+                            codes.as_ptr(),
+                            weighted.as_ptr(),
+                            shared_out.as_mut_ptr(),
+                            K as i32,
+                        )
+                    })?;
+                    finished = true;
+                } else {
                 cuda(unsafe {
                     ds_moe_peer_collect_reduced(
                         link,
@@ -4499,6 +4553,7 @@ fn forward<const E: usize, const K: usize>(
                         weighted.as_mut_ptr(),
                     )
                 })?;
+                }
             } else {
                 work.finish()?;
             }
@@ -4525,14 +4580,16 @@ fn forward<const E: usize, const K: usize>(
     if let Some(compact) = compact {
         rt.moe_cache.device(primary.device)?.retired_collect = Some(compact);
     }
-    cuda(unsafe {
-        ds_moe_finish(
-            weighted.as_ptr(),
-            shared_out.as_mut_ptr(),
-            shared_out.len(),
-            K as i32,
-        )
-    })?;
+    if !finished {
+        cuda(unsafe {
+            ds_moe_finish(
+                weighted.as_ptr(),
+                shared_out.as_mut_ptr(),
+                shared_out.len(),
+                K as i32,
+            )
+        })?;
+    }
     if report {
         let mut uploads = rt.moe_cache.device(primary.device)?.uploads - primary.uploads_before;
         let mut queries = primary.queried;

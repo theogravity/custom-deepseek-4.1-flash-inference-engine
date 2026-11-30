@@ -4,6 +4,7 @@
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>
 #include <new>
+#include <cstdlib>
 
 struct Context;
 extern "C" int ds_project(Context *ctx, const void *w, const float *x, float *y,
@@ -33,6 +34,9 @@ struct Fence {
 struct Link {
   Fence owner, peer;
   cudaEvent_t input_ready = nullptr, output_ready = nullptr;
+  // Concurrent halves exchange: per-direction packed/sent events, created on
+  // the device whose streams record them (home: h_*, peer: p_*).
+  cudaEvent_t h_packed = nullptr, h_sent = nullptr, p_packed = nullptr, p_sent = nullptr;
   ~Link() {
     if (input_ready) { cudaSetDevice(peer.device); cudaEventDestroy(input_ready); }
     if (output_ready) { cudaSetDevice(owner.device); cudaEventDestroy(output_ready); }
@@ -166,6 +170,75 @@ extern "C" int ds_tp_project_halves(Link *l, Context *home_ctx, Context *peer_ct
   const size_t row = size_t(cols) * sizeof(float), part = size_t(hc) * sizeof(float);
   // Rounded outputs are bf16 values, so a bf16 wire is exact (as ds_tp_project).
   const bool packed = round_output && home_send && peer_send;
+  // `DS4_HALVES_CONCURRENT` (default 0): the two packed input halves cross the
+  // link at the same time on each side's transfer stream. On the null streams
+  // the second push started only after the first finished (legacy-stream
+  // ordering of peer copies), costing one 67 MB transfer per layer.
+  static const bool concurrent_env = [] {
+    const char *v = std::getenv("DS4_HALVES_CONCURRENT");
+    return v && v[0] == '1';
+  }();
+  if (packed && concurrent_env) {
+    auto make = [](int dev, cudaEvent_t &e) -> cudaError_t {
+      if (e) return cudaSuccess;
+      auto r = cudaSetDevice(dev);
+      return r == cudaSuccess ? cudaEventCreateWithFlags(&e, cudaEventDisableTiming) : r;
+    };
+    TRY(make(home, l->h_packed)); TRY(make(home, l->h_sent));
+    TRY(make(peer, l->p_packed)); TRY(make(peer, l->p_sent));
+    auto enqueue2 = [&]() -> int {
+      // Home: local half, pack, push on its transfer stream.
+      TRY(cudaSetDevice(home));
+      TRY(cudaMemcpy2DAsync(x_full, row, x_home, part, part, batch, cudaMemcpyDeviceToDevice, nullptr));
+      pack_bf16<<<(m+255)/256,256>>>(x_home,home_send,m);
+      TRY(cudaGetLastError());
+      TRY(cudaEventRecord(l->h_packed, nullptr));
+      TRY(cudaStreamWaitEvent(l->owner.transfer, l->h_packed));
+      TRY(cudaMemcpyPeerAsync(peer_receive,peer,home_send,home,m*2,l->owner.transfer));
+      TRY(cudaEventRecord(l->h_sent, l->owner.transfer));
+      // Peer: the same in the other direction.
+      TRY(cudaSetDevice(peer));
+      TRY(cudaMemcpy2DAsync(reinterpret_cast<char *>(x_peer) + part, row, x_peer_half, part, part, batch,
+                            cudaMemcpyDeviceToDevice, nullptr));
+      pack_bf16<<<(m+255)/256,256>>>(x_peer_half,peer_send,m);
+      TRY(cudaGetLastError());
+      TRY(cudaEventRecord(l->p_packed, nullptr));
+      TRY(cudaStreamWaitEvent(l->peer.transfer, l->p_packed));
+      TRY(cudaMemcpyPeerAsync(home_receive,home,peer_send,peer,m*2,l->peer.transfer));
+      TRY(cudaEventRecord(l->p_sent, l->peer.transfer));
+      // Peer computes once the home half has arrived (and its own push is
+      // done, so peer_send can be rewritten by the next call).
+      TRY(cudaStreamWaitEvent(nullptr, l->h_sent));
+      TRY(cudaStreamWaitEvent(nullptr, l->p_sent));
+      unpack_cols<<<(m+255)/256,256>>>(peer_receive,x_peer,hc,cols,0,m);
+      TRY(cudaGetLastError());
+      if (ds_project(peer_ctx, w_peer, x_peer, out_peer, half, cols, batch, 1,
+                     mode, round_output, prefill, mx_tiles, rows)) return -1;
+      pack_bf16<<<(n+255)/256,256>>>(out_peer,peer_result,n);
+      TRY(cudaGetLastError());
+      TRY(cudaEventRecord(l->peer.done, nullptr));
+      // Home likewise.
+      TRY(cudaSetDevice(home));
+      TRY(cudaStreamWaitEvent(nullptr, l->p_sent));
+      TRY(cudaStreamWaitEvent(nullptr, l->h_sent));
+      unpack_cols<<<(m+255)/256,256>>>(home_receive,x_full,hc,cols,hc,m);
+      TRY(cudaGetLastError());
+      if (ds_project(home_ctx, w_home, x_full, parts_home, half, cols, batch, 1,
+                     mode, round_output, prefill, mx_tiles, rows)) return -1;
+      TRY(cudaStreamWaitEvent(l->owner.transfer, l->peer.done));
+      TRY(cudaMemcpyPeerAsync(parts_home+n,home,peer_result,peer,size_t(n)*2,l->owner.transfer));
+      TRY(cudaEventRecord(l->output_ready, l->owner.transfer));
+      TRY(cudaStreamWaitEvent(nullptr, l->output_ready));
+      interleave<<<(n+255)/256,256>>>(parts_home,out,half,n,packed);
+      return cudaGetLastError();
+    };
+    int result = enqueue2();
+    if (result != 0) {
+      cudaSetDevice(peer); cudaDeviceSynchronize();
+      cudaSetDevice(home); cudaDeviceSynchronize();
+    }
+    return result;
+  }
   auto enqueue = [&]() -> int {
     // Every cross-device copy is pushed by the stream that owns its source,
     // so frees of either half stay ordered behind the copy on its own device.

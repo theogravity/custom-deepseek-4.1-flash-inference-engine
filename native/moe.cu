@@ -1219,6 +1219,12 @@ struct PeerEvents {
     cudaStream_t xfer = nullptr;
     cudaEvent_t compact_ready = nullptr, copied = nullptr;
     bool compact_marked = false;
+    // Early x staging (`DS4_EARLY_STAGE`): the half-precision activation goes
+    // to the peer right after the link opens, into its own buffer; the next
+    // `ds_moe_peer_stage_bytes` of the same bytes only sizes the output.
+    void *x_early = nullptr;
+    size_t x_early_capacity = 0, x_early_bytes = 0;
+    const void *x_early_src = nullptr;
 };
 
 // Called on the primary right after the compact buffer is taken from the
@@ -1315,7 +1321,11 @@ extern "C" int ds_moe_peer_reduce(PeerEvents *p, const float *peer_rows, float *
     CHECK(cudaSetDevice(p->peer));
     CHECK(cudaMemcpyAsync(p->peer_meta, offsets, (size_t(tokens) + 1) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
     CHECK(cudaMemcpyAsync(p->peer_meta + tokens + 1, ids, size_t(rows) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
-    reduce_rows<<<dim3((H + 255) / 256, tokens), 256>>>(peer_rows, p->peer_meta, p->peer_meta + tokens + 1, peer_sum, tokens);
+    if (half_collect())
+        reduce_rows_h<<<dim3((H + 255) / 256, tokens), 256>>>(peer_rows, p->peer_meta, p->peer_meta + tokens + 1,
+                                                             reinterpret_cast<__half *>(peer_sum), tokens);
+    else
+        reduce_rows<<<dim3((H + 255) / 256, tokens), 256>>>(peer_rows, p->peer_meta, p->peer_meta + tokens + 1, peer_sum, tokens);
     return int(cudaGetLastError());
 }
 
@@ -1326,14 +1336,63 @@ extern "C" int ds_moe_peer_collect_reduced(PeerEvents *p, const float *peer_sum,
     if (!p || !peer_sum || !compact || tokens <= 0) return int(cudaErrorInvalidValue);
     if (int rc = grow_meta(p->primary, &p->primary_meta, &p->primary_meta_capacity, size_t(tokens) + size_t(n_zero))) return rc;
     CHECK(cudaSetDevice(p->primary));
-    if (int rc = peer_collect_copy(p, compact, peer_sum, size_t(tokens) * H * sizeof(float))) return rc;
+    const bool h16 = half_collect();
+    if (int rc = peer_collect_copy(p, compact, peer_sum, size_t(tokens) * H * (h16 ? sizeof(__half) : sizeof(float)))) return rc;
     CHECK(cudaMemcpyAsync(p->primary_meta, slot, size_t(tokens) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
     if (n_zero > 0) {
         CHECK(cudaMemcpyAsync(p->primary_meta + tokens, zero, size_t(n_zero) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
         zero_slots<<<dim3((H + 255) / 256, n_zero), 256>>>(p->primary_meta + tokens, n_zero, weighted);
         CHECK(cudaGetLastError());
     }
-    scatter_sum<<<dim3((H + 255) / 256, tokens), 256>>>(compact, p->primary_meta, weighted, tokens);
+    if (h16)
+        scatter_sum_h<<<dim3((H + 255) / 256, tokens), 256>>>(reinterpret_cast<const __half *>(compact), p->primary_meta, weighted, tokens);
+    else
+        scatter_sum<<<dim3((H + 255) / 256, tokens), 256>>>(compact, p->primary_meta, weighted, tokens);
+    return int(cudaGetLastError());
+}
+
+// `DS4_FUSED_FINISH=1`: the peer's per-token sums go straight into `finish`.
+// code[t*K+r]: 0 = this device's slot, 1 = the slot that holds the peer sum,
+// 2 = another peer slot (zero). Same values in the same order as zero_slots +
+// scatter_sum + finish, without writing the slots.
+template <int top_k, bool h16>
+__global__ void finish_peer(const float *routed, const void *peer, const unsigned char *code,
+                            float *shared_out, size_t count) {
+    size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    const size_t t = i / H, h = i % H;
+    const size_t base = t * top_k * H + h;
+    float sum = 0.f;
+#pragma unroll
+    for (int r = 0; r < top_k; ++r) {
+        const unsigned char c = code[t * top_k + r];
+        float v;
+        if (c == 0) v = routed[base + size_t(r) * H];
+        else if (c == 1) v = h16 ? __half2float(static_cast<const __half *>(peer)[i])
+                                 : static_cast<const float *>(peer)[i];
+        else v = 0.f;
+        sum = __fadd_rn(sum, v);
+    }
+    shared_out[i] = __bfloat162float(__float2bfloat16_rn(__fadd_rn(sum, shared_out[i])));
+}
+extern "C" int ds_moe_peer_collect_finish(PeerEvents *p, const float *peer_sum, int tokens, float *compact,
+                                          const unsigned char *codes, const float *weighted,
+                                          float *shared_out, int top_k) {
+    if (!p || !peer_sum || !compact || tokens <= 0) return int(cudaErrorInvalidValue);
+    const size_t ncode = size_t(tokens) * top_k;
+    if (int rc = grow_meta(p->primary, &p->primary_meta, &p->primary_meta_capacity, (ncode + 3) / 4)) return rc;
+    CHECK(cudaSetDevice(p->primary));
+    const bool h16 = half_collect();
+    if (int rc = peer_collect_copy(p, compact, peer_sum, size_t(tokens) * H * (h16 ? sizeof(__half) : sizeof(float)))) return rc;
+    auto *dcode = reinterpret_cast<unsigned char *>(p->primary_meta);
+    CHECK(cudaMemcpyAsync(dcode, codes, ncode, cudaMemcpyHostToDevice, nullptr));
+    const size_t count = size_t(tokens) * H;
+    const unsigned blocks = unsigned((count + 255) / 256);
+    if (top_k == 6 && h16) finish_peer<6, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count);
+    else if (top_k == 6) finish_peer<6, false><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count);
+    else if (top_k == 3 && h16) finish_peer<3, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count);
+    else if (top_k == 3) finish_peer<3, false><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count);
+    else return int(cudaErrorInvalidValue);
     return int(cudaGetLastError());
 }
 
@@ -1434,10 +1493,53 @@ extern "C" size_t ds_moe_peer_capacity(const PeerEvents *p) { return p->capacity
 
 // Like ds_moe_peer_stage, but the input is an opaque byte range (a half
 // activation); the output region starts 256-byte aligned after it.
+extern "C" int ds_moe_peer_stage_early(PeerEvents *p, const void *input, size_t bytes) {
+    struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
+    CHECK(cudaSetDevice(p->peer));
+    if (p->x_early_capacity < bytes) {
+        if (p->x_early) {
+            CHECK(cudaStreamSynchronize(nullptr));
+            CHECK(cudaFree(p->x_early));
+        }
+        p->x_early = nullptr;
+        p->x_early_capacity = 0;
+        CHECK(cudaMalloc(&p->x_early, bytes));
+        p->x_early_capacity = bytes;
+    }
+    // Peer null stream: ordered after the link's ready event (the primary's
+    // conversion) and after this layer's previous readers of the buffer.
+    CHECK(cudaMemcpyPeerAsync(p->x_early, p->peer, input, p->primary, bytes));
+    p->x_early_bytes = bytes;
+    p->x_early_src = input;
+    return 0;
+}
+
 extern "C" int ds_moe_peer_stage_bytes(PeerEvents *p, const void *input, size_t bytes,
                                         size_t rows, void **peer_x, float **peer_output) {
     struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
     CHECK(cudaSetDevice(p->peer));
+    if (p->x_early_src == input && p->x_early_bytes == bytes) {
+        // Already staged by ds_moe_peer_stage_early: only the output region.
+        p->x_early_src = nullptr;
+        const size_t size = rows * H;
+        if (p->capacity < size) {
+            if (p->staging) {
+                CHECK(cudaStreamSynchronize(nullptr));
+                CHECK(cudaSetDevice(p->primary));
+                CHECK(cudaStreamSynchronize(nullptr));
+                if (p->xfer) CHECK(cudaStreamSynchronize(p->xfer));
+                CHECK(cudaSetDevice(p->peer));
+                CHECK(cudaFree(p->staging));
+            }
+            p->staging = nullptr;
+            p->capacity = 0;
+            CHECK(cudaMalloc(&p->staging, size * sizeof(float)));
+            p->capacity = size;
+        }
+        *peer_x = p->x_early;
+        *peer_output = p->staging;
+        return 0;
+    }
     size_t head = (bytes + 255) / 256 * 64;   // floats
     size_t size = head + rows * H;
     if (p->capacity < size) {
