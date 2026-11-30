@@ -117,6 +117,7 @@ unsafe extern "C" {
         top_k: i32,
         slots: *const c_void,
         parity: i32,
+        div: i32,
         staged: i32,
         job_size: i32,
         jobs: *mut c_void,
@@ -1607,7 +1608,7 @@ pub(crate) fn load_hot_set(rt: &mut Runtime) -> Result<()> {
             if cold_experts().contains_key(&key) {
                 continue;
             }
-            let device = if expert % 2 == 0 { owner } else { peer };
+            let device = if on_primary(expert) { owner } else { peer };
             cuda(unsafe { cudaSetDevice(device) })?;
             let cache = rt.moe_cache.device(device)?;
             if cache.slots.contains_key(&key) {
@@ -1722,6 +1723,27 @@ fn prompt_groups() -> usize {
             .filter(|&n: &usize| (1..=64).contains(&n))
             .unwrap_or(1)
     })
+}
+
+/// `DS4_OWNER_DIV` (default 2): the layer owner runs the experts with
+/// `expert % div == 0`, the peer the rest. 2 is the even/odd split; a larger
+/// divisor moves expert work to the peer, which otherwise idles while the
+/// owner alone runs attention tails, router, shared expert and residuals
+/// (profile: peer idle 20 % of a prompt chunk while the owner computes). The
+/// pinned hot set follows the same rule, so VRAM stays balanced across the
+/// two owner halves (layers 0–19 / 20–39).
+fn owner_div() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("DS4_OWNER_DIV")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&n: &usize| (2..=16).contains(&n))
+            .unwrap_or(2)
+    })
+}
+fn on_primary(expert: usize) -> bool {
+    expert % owner_div() == 0
 }
 
 fn cold_prompt() -> bool {
@@ -1981,6 +2003,7 @@ fn forward_resident<const E: usize, const K: usize>(
                 K as i32,
                 table.add(layer_base) as *const c_void,
                 parity,
+                owner_div() as i32,
                 staged.into(),
                 16,
                 jobs,
@@ -2018,8 +2041,9 @@ fn forward_resident<const E: usize, const K: usize>(
     let uploads_before =
         rt.moe_cache.device(primary_id)?.uploads + rt.moe_cache.device(peer_id)?.uploads;
     let mut queries = 0;
-    let (local, remote): (Vec<&Route>, Vec<&Route>) =
-        routes.iter().partition(|r| !parallel || r.expert % 2 == 0);
+    let (local, remote): (Vec<&Route>, Vec<&Route>) = routes
+        .iter()
+        .partition(|r| !parallel || on_primary(r.expert));
     for (device, part, parity, staged, jb, rw, ct) in [(
         primary_id,
         &local,
@@ -2240,6 +2264,7 @@ fn verify_device_build<const E: usize, const K: usize>(
             K as i32,
             table,
             parity,
+            owner_div() as i32,
             staged.into(),
             job_size,
             jobs_dev.as_ptr() as *mut c_void,
@@ -2258,7 +2283,7 @@ fn verify_device_build<const E: usize, const K: usize>(
     // Expected rows: the host's partition in expert-major, token-ascending order.
     let mut expected: Vec<&Route> = routes
         .iter()
-        .filter(|r| parity < 0 || (r.expert & 1) as i32 == parity)
+        .filter(|r| parity < 0 || on_primary(r.expert) == (parity == 0))
         .collect();
     expected.sort_by_key(|r| (r.expert, r.token));
     let rows_host = rt.to_host(&rows_dev)?;
@@ -2958,7 +2983,7 @@ fn forward<const E: usize, const K: usize>(
         (primary_rows, peer_rows) = routes
             .iter()
             .copied()
-            .partition::<Vec<Route>, _>(|r| r.expert % 2 == 0);
+            .partition::<Vec<Route>, _>(|r| on_primary(r.expert));
         (&primary_rows, &peer_rows)
     } else {
         (&routes, &[])
@@ -3084,7 +3109,7 @@ fn forward<const E: usize, const K: usize>(
         let nr = if peer.is_some() {
             routes[begin..begin + count]
                 .iter()
-                .filter(|r| r.expert % 2 != 0)
+                .filter(|r| !on_primary(r.expert))
                 .count()
         } else {
             0
@@ -3683,7 +3708,7 @@ mod tests {
                         assert!(cache
                             .slots
                             .keys()
-                            .all(|&Key(_, e, _)| (e % 2 == 0) == (*device == rt.device)));
+                            .all(|&Key(_, e, _)| on_primary(e) == (*device == rt.device)));
                     }
                 }
             }

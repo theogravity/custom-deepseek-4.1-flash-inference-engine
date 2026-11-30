@@ -819,7 +819,7 @@ extern "C" int ds_slot_table_read(int device, const void *table, int entries, un
 // counts[2] = routes whose expert has no slot.
 template <int E, int K>
 __global__ void build_decode_descriptors(const float *packed, int batch, const unsigned long long *slots,
-                                         int parity, int staged, int job_size, Job *jobs,
+                                         int parity, int div, int staged, int job_size, Job *jobs,
                                          RoutedRow *rows, int *counts, int max_jobs, int max_rows) {
     __shared__ int count[E];
     __shared__ int row_off[E];
@@ -828,7 +828,9 @@ __global__ void build_decode_descriptors(const float *packed, int batch, const u
     const int e = threadIdx.x;
     if (e == 0) missing = 0;
     int c = 0;
-    const bool mine = parity < 0 || (e & 1) == parity;
+    // Expert e belongs to the layer owner when e % div == 0 (div 2 = the old
+    // even/odd split); parity 0 = the owner's share, 1 = the peer's.
+    const bool mine = parity < 0 || ((e % div == 0) == (parity == 0));
     if (mine)
         for (int t = 0; t < batch; ++t)
             for (int k = 0; k < K; ++k)
@@ -899,12 +901,12 @@ __global__ void build_decode_descriptors(const float *packed, int batch, const u
 }
 
 extern "C" int ds_moe_build_decode(const float *packed, int batch, int experts, int top_k,
-                                   const void *slots, int parity, int staged, int job_size,
+                                   const void *slots, int parity, int div, int staged, int job_size,
                                    void *jobs, void *rows, int *counts, int max_jobs, int max_rows) {
-    if (!packed || !slots || !jobs || !rows || !counts || batch <= 0) return int(cudaErrorInvalidValue);
+    if (!packed || !slots || !jobs || !rows || !counts || batch <= 0 || div <= 0) return int(cudaErrorInvalidValue);
     if (experts == 384 && top_k == 6)
         build_decode_descriptors<384, 6><<<1, 384>>>(packed, batch,
-            static_cast<const unsigned long long *>(slots), parity, staged, job_size,
+            static_cast<const unsigned long long *>(slots), parity, div, staged, job_size,
             static_cast<Job *>(jobs), static_cast<RoutedRow *>(rows), counts, max_jobs, max_rows);
     else
         return int(cudaErrorInvalidValue);
