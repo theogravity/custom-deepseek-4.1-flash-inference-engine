@@ -1350,6 +1350,12 @@ extern "C" int ds_moe_peer_routes(PeerEvents *p, const float *packed, size_t cou
         CHECK(cudaMalloc(&p->routes, count * sizeof(float)));
         p->routes_capacity = count;
     }
+    // `packed` is written by the router kernel after the link's begin event:
+    // order the copy after the primary's current null-stream position.
+    CHECK(cudaSetDevice(p->primary));
+    CHECK(cudaEventRecord(p->ready, nullptr));
+    CHECK(cudaSetDevice(p->peer));
+    CHECK(cudaStreamWaitEvent(nullptr, p->ready, 0));
     CHECK(cudaMemcpyPeerAsync(p->routes, p->peer, packed, p->primary, count * sizeof(float)));
     *peer_packed = p->routes;
     return 0;
@@ -1496,6 +1502,7 @@ struct PromptDesc {
     int *blk = nullptr;                    // E * nb (counts, then exclusive prefix per expert)
     int *tok_remote = nullptr, *offsets = nullptr, *ids = nullptr, *slot = nullptr, *zero = nullptr, *zero_off = nullptr;
     int *host_counts = nullptr;            // pinned
+    ColdRow *host_cold = nullptr;          // pinned mirror of `cold`, copied with the counts
     cudaEvent_t counts_ready = nullptr;
 };
 PromptDesc prompt_descs[16];
@@ -1623,6 +1630,8 @@ int pd_ensure(PromptDesc &d, int device, int batch) {
     d.offsets = d.tok_remote + batch; d.zero_off = d.offsets + batch + 1; d.slot = d.zero_off + batch + 1;
     d.ids = d.slot + batch; d.zero = d.ids + pairs;
     if (!d.host_counts) CHECK(cudaMallocHost(&d.host_counts, 16 * sizeof(int)));
+    if (d.host_cold) { cudaFreeHost(d.host_cold); d.host_cold = nullptr; }
+    CHECK(cudaMallocHost(&d.host_cold, pairs * sizeof(ColdRow)));
     if (!d.counts_ready) CHECK(cudaEventCreateWithFlags(&d.counts_ready, cudaEventDisableTiming));
     return 0;
 }
@@ -1650,6 +1659,9 @@ extern "C" int ds_prompt_desc_build(int device, const float *packed, int batch, 
                                     d.full_start, d.job_start, d.cold_start, d.rows, d.jobs, d.cold, d.offsets, d.ids,
                                     d.slot, d.zero, d.zero_off);
     auto rc = cudaGetLastError();
+    // The cold rows travel with the counts (bounded by the pair count, <1 MB)
+    // so the host never has to wait behind this layer's expert kernels.
+    if (rc == cudaSuccess) rc = cudaMemcpyAsync(d.host_cold, d.cold, size_t(batch) * PD_K * sizeof(ColdRow), cudaMemcpyDeviceToHost, nullptr);
     if (rc == cudaSuccess) rc = cudaMemcpyAsync(d.host_counts, d.counts, 16 * sizeof(int), cudaMemcpyDeviceToHost, nullptr);
     if (rc == cudaSuccess) rc = cudaEventRecord(d.counts_ready, nullptr);
     *out = PromptDescOut{d.rows, d.jobs, d.cold, d.offsets, d.ids, d.slot, d.zero};
@@ -1667,16 +1679,14 @@ extern "C" int ds_prompt_desc_counts(int device, int *counts) {
     return 0;
 }
 
-// Synchronous read-back of the first n cold rows (after ds_prompt_desc_counts).
+// The first n cold rows from the pinned mirror (valid after ds_prompt_desc_counts).
 extern "C" int ds_prompt_desc_cold(int device, int n, void *host) {
     if (device < 0 || device >= 16 || n < 0 || !host) return int(cudaErrorInvalidValue);
     if (n == 0) return 0;
     PromptDesc &d = prompt_descs[device];
-    int old; CHECK(cudaGetDevice(&old));
-    CHECK(cudaSetDevice(device));
-    auto rc = cudaMemcpy(host, d.cold, size_t(n) * sizeof(ColdRow), cudaMemcpyDeviceToHost);
-    cudaSetDevice(old);
-    return int(rc);
+    if (!d.host_cold || size_t(n) > size_t(d.batch_cap) * PD_K) return int(cudaErrorInvalidValue);
+    std::memcpy(host, d.host_cold, size_t(n) * sizeof(ColdRow));
+    return 0;
 }
 
 // Device-pointer variants of the peer reduce / reduced collect.
