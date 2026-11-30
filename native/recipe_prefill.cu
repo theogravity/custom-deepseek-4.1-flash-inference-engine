@@ -43,12 +43,17 @@ struct RecipeRows {
     half *weights;
     int64_t *gate_in, *up_in, *gate_out, *up_out, *down_in, *down_out;
 };
-template<int I> __global__ void recipe_rows(const RoutedRow *routes, const float *x,
+__device__ __forceinline__ half to_half(float v) { return __float2half_rn(v); }
+__device__ __forceinline__ half to_half(half v) { return v; }
+// `T` = float (the owner's activation) or half (an activation the owner
+// already rounded to half before staging it to the peer: same bits, half the
+// bytes across PCIe).
+template<int I, typename T> __global__ void recipe_rows(const RoutedRow *routes, const T *x,
                             half *input, RecipeRows meta) {
     int r = blockIdx.y, col = blockIdx.x * blockDim.x + threadIdx.x;
     RoutedRow route = routes[r];
     if (col < H) {
-        input[size_t(r) * H + col] = __float2half_rn(x[size_t(route.token) * H + col]);
+        input[size_t(r) * H + col] = to_half(x[size_t(route.token) * H + col]);
     }
     if (!col) {
         meta.tokens[r] = r;
@@ -170,7 +175,7 @@ template<int I> static size_t recipe_bytes(int nj, int rows) {
 }
 
 template<int I> static int recipe_group(void **scratch, size_t *capacity, const Job *jobs, int nj,
-                 const RoutedRow *routes, int rows, const float *x, float *weighted,
+                 const RoutedRow *routes, int rows, const void *x, int x_half, float *weighted,
                  cudaStream_t st = nullptr, int max_ctas = 0) {
     size_t r = size_t(rows);
     constexpr int hs = H/128, is = I/128;
@@ -204,7 +209,10 @@ template<int I> static int recipe_group(void **scratch, size_t *capacity, const 
         reinterpret_cast<half *>(base+weight_off), ptrs+2*r,ptrs+3*r,ptrs+4*r,ptrs+5*r,ptrs+6*r,ptrs+7*r};
     auto starts = reinterpret_cast<int *>(base+jobmeta_off);
     auto tr = reinterpret_cast<int64_t *>(base+tr_off);
-    recipe_rows<I><<<dim3((H+255)/256,rows),256,0,st>>>(rr,x,input,meta);
+    if (x_half)
+        recipe_rows<I, half><<<dim3((H+255)/256,rows),256,0,st>>>(rr,static_cast<const half *>(x),input,meta);
+    else
+        recipe_rows<I, float><<<dim3((H+255)/256,rows),256,0,st>>>(rr,static_cast<const float *>(x),input,meta);
     CHECK(cudaGetLastError());
     recipe_jobs<I><<<(nj+127)/128,128,0,st>>>(j,nj,starts,starts+nj,tr);
     CHECK(cudaGetLastError());
@@ -234,8 +242,8 @@ template<int I> static int recipe_group(void **scratch, size_t *capacity, const 
 }
 
 extern "C" int ds_recipe_group(void **scratch, size_t *capacity, const Job *jobs, int nj,
-        const RoutedRow *routes, int rows, const float *x, float *weighted) {
-    return recipe_group<intermediate>(scratch, capacity, jobs, nj, routes, rows, x, weighted);
+        const RoutedRow *routes, int rows, const void *x, int x_half, float *weighted) {
+    return recipe_group<intermediate>(scratch, capacity, jobs, nj, routes, rows, x, x_half, weighted);
 }
 
 // Side stream for the cold (pinned host) experts of a prompt group: their S8B
@@ -333,7 +341,7 @@ extern "C" int ds_cold_stage(ColdStream *c, const void *const *pinned, int n, vo
 // Current device must be c->device. `staged` > 0: the group's experts were
 // staged by ds_cold_stage, so wait for the copies and release their slots after.
 extern "C" int ds_recipe_group_cold(ColdStream *c, const Job *jobs, int nj, const RoutedRow *routes, int rows,
-                                    const float *x, float *weighted, int max_ctas, int staged) {
+                                    const void *x, int x_half, float *weighted, int max_ctas, int staged) {
     if (!c || !jobs || !routes || nj <= 0 || rows <= 0) return int(cudaErrorInvalidValue);
     // Growing the cold scratch frees the old one through the null-stream
     // deferred free, which does not order after this non-blocking stream:
@@ -342,7 +350,7 @@ extern "C" int ds_recipe_group_cold(ColdStream *c, const Job *jobs, int nj, cons
     CHECK(cudaEventRecord(c->ready, nullptr));
     CHECK(cudaStreamWaitEvent(c->stream, c->ready, 0));
     if (staged > 0) CHECK(cudaStreamWaitEvent(c->stream, c->copied, 0));
-    int status = recipe_group<intermediate>(&c->scratch, &c->capacity, jobs, nj, routes, rows, x, weighted,
+    int status = recipe_group<intermediate>(&c->scratch, &c->capacity, jobs, nj, routes, rows, x, x_half, weighted,
                                             c->stream, max_ctas);
     if (status) return status;
     if (staged > 0) {
@@ -369,7 +377,7 @@ extern "C" int ds_recipe_rank_group(void **scratch, size_t *capacity, const Job 
         covered += job.count;
     }
     if (covered != rows) return int(cudaErrorInvalidValue);
-    return recipe_group<intermediate / 2>(scratch, capacity, jobs, nj, routes, rows, x, weighted);
+    return recipe_group<intermediate / 2>(scratch, capacity, jobs, nj, routes, rows, x, 0, weighted);
 }
 
 // Each rank holds half of the expert intermediate channels in the checkpoint's

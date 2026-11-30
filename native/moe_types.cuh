@@ -12,4 +12,4 @@ struct RoutedRow {
     float weight;
 };
 
-extern "C" int ds_recipe_group(void **, size_t *, const Job *, int, const RoutedRow *, int, const float *, float *);
+extern "C" int ds_recipe_group(void **, size_t *, const Job *, int, const RoutedRow *, int, const void *, int, float *);

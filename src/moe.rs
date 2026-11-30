@@ -75,13 +75,23 @@ unsafe extern "C" {
     ) -> i32;
     fn ds_cold_stream_create(device: i32, out: *mut *mut c_void) -> i32;
     fn ds_cold_stream_destroy(stream: *mut c_void);
+    fn ds_f32_to_half(src: *const f32, dst: *mut c_void, n: usize) -> i32;
+    fn ds_moe_peer_stage_bytes(
+        link: *mut c_void,
+        input: *const c_void,
+        bytes: usize,
+        rows: usize,
+        peer_x: *mut *mut c_void,
+        peer_output: *mut *mut f32,
+    ) -> i32;
     fn ds_recipe_group_cold(
         stream: *mut c_void,
         jobs: *const Job,
         n_jobs: i32,
         routes: *const RoutedRow,
         rows: i32,
-        x: *const f32,
+        x: *const c_void,
+        x_half: i32,
         weighted: *mut f32,
         max_ctas: i32,
         staged: i32,
@@ -195,6 +205,7 @@ unsafe extern "C" {
         inline_metadata: i32,
         fused: i32,
         use_graph: i32,
+        x_half: i32,
     ) -> i32;
     fn ds_moe_graph_release(scratch: *mut c_void);
     #[cfg(test)]
@@ -1693,6 +1704,12 @@ fn gpu_router_full() -> bool {
     *ON.get_or_init(|| std::env::var("DS4_GPU_ROUTER_FULL").as_deref() == Ok("1"))
 }
 
+/// `DS4_HALF_STAGE=1`: stage S8B prompt activations to the peer as half.
+fn half_stage() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_HALF_STAGE").as_deref() == Ok("1"))
+}
+
 fn cold_prompt() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_COLD_PROMPT").as_deref() == Ok("1"))
@@ -1908,6 +1925,7 @@ fn forward_resident<const E: usize, const K: usize>(
         let mut buffers = PeerBuffers {
             x: ptr::null_mut(),
             output: ptr::null_mut(),
+            half: false,
         };
         cuda(unsafe {
             ds_moe_peer_stage(
@@ -2427,12 +2445,17 @@ fn shared(rt: &mut Runtime, base: &str, x: &Dev, batch: usize) -> Result<Dev> {
 struct PeerBuffers {
     x: *mut f32,
     output: *mut f32,
+    /// `x` holds half values (an S8B prompt activation staged at half width).
+    half: bool,
 }
 
 struct Dispatch<'a> {
     weights: &'a Weights,
     layer: Layer,
     x: *const f32,
+    /// The owner's activation already rounded to half (S8B prompt groups
+    /// round it anyway); null when the layer does not stage at half width.
+    x_half: *const c_void,
     weighted: *mut f32,
     top_k: usize,
     recipe_eligible: bool,
@@ -2513,7 +2536,7 @@ impl Dispatch<'_> {
                 cuda(unsafe { ds_cold_ring_init(stream, cold_ring()) })?;
                 device.cold_stream = stream;
             }
-            let x_ptr = staged.map_or(self.x, |p| p.x.cast_const());
+            let (x_ptr, x_half) = self.input(staged, recipe);
             let out_ptr = staged.map_or(self.weighted, |p| p.output);
             // Batches of at most a ring's worth of experts: DMA them into the
             // ring on the copy stream, then run their S8B group from VRAM on
@@ -2550,6 +2573,7 @@ impl Dispatch<'_> {
                         brows.as_ptr(),
                         brows.len() as i32,
                         x_ptr,
+                        x_half,
                         out_ptr,
                         cold_ctas(),
                         batch.len() as i32,
@@ -2582,6 +2606,7 @@ impl Dispatch<'_> {
             );
         }
         let mut scratch = device.scratch as *mut c_void;
+        let (hot_x, hot_x_half) = self.input(staged, recipe);
         let status = unsafe {
             ds_moe_run_dev(
                 &mut scratch,
@@ -2590,7 +2615,7 @@ impl Dispatch<'_> {
                 jobs.len() as i32,
                 rows.as_ptr(),
                 rows.len() as i32,
-                staged.map_or(self.x, |p| p.x.cast_const()),
+                hot_x as *const f32,
                 staged.map_or(self.weighted, |p| p.output),
                 i32::from(matches!(self.layer, Layer::Draft(_))),
                 splits,
@@ -2603,11 +2628,22 @@ impl Dispatch<'_> {
                     0
                 },
                 (self.cuda_graph && !recipe).into(),
+                hot_x_half,
             )
         };
         device.scratch = scratch as usize;
         device.stage_full = false;
         cuda(status)
+    }
+
+    /// The activation a group reads and whether it is half: the peer's staged
+    /// copy as staged, the owner's half copy for S8B groups when present.
+    fn input(&self, staged: Option<PeerBuffers>, recipe: bool) -> (*const c_void, i32) {
+        match staged {
+            Some(p) => (p.x.cast_const().cast(), i32::from(p.half)),
+            None if recipe && !self.x_half.is_null() => (self.x_half, 1),
+            None => (self.x.cast(), 0),
+        }
     }
 }
 
@@ -2695,6 +2731,7 @@ impl Placement {
             let staged = self.staged.map(|p| PeerBuffers {
                 x: p.x,
                 output: unsafe { p.output.add(self.completed_rows * HIDDEN) },
+                half: p.half,
             });
             dispatch.run_group(device, &rows[..n], self.capacity, splits, staged)?;
             self.completed_rows += n;
@@ -2750,6 +2787,26 @@ fn forward<const E: usize, const K: usize>(
     let wide_prefill =
         rt.target_prefill && batch > 128 && !(wide_stage() && matches!(layer, Layer::Backbone(_)));
     let stage_copy = parallel && cache.staged && !wide_prefill;
+    // `DS4_HALF_STAGE=1`: S8B prompt layers stage the activation to the peer
+    // as half (the S8B path rounds it to half first thing anyway): half the
+    // bytes of the largest per-layer PCIe transfer. Converted before the peer
+    // link starts so the peer's copy is ordered after it; declared before
+    // `peer_work` so it outlives the peer's reads.
+    let half_stage = half_stage()
+        && rt.target_prefill
+        && batch >= 128
+        && matches!(layer, Layer::Backbone(_))
+        && cache.recipe_prefill
+        && stage_copy
+        && !tp2;
+    let x_half_dev = if half_stage {
+        let mut buffer = rt.buffer(x.len().div_ceil(2))?;
+        cuda(unsafe { ds_f32_to_half(x.as_ptr(), buffer.as_mut_ptr().cast(), x.len()) })?;
+        Some(buffer)
+    } else {
+        None
+    };
+    let cache = rt.moe_cache.device(rt.device)?;
     let peer_work = if parallel {
         Some(PeerWork::begin(cache, peer_id)?)
     } else {
@@ -2903,7 +2960,12 @@ fn forward<const E: usize, const K: usize>(
     let mut peer = if let Some(work) = &peer_work {
         let buffers = if compact.is_some() {
             let extra_rows = if reduce { batch } else { 0 };
-            let required = x.len() + (remote.len() + extra_rows) * HIDDEN;
+            let x_floats = if x_half_dev.is_some() {
+                (x.len() * 2).div_ceil(256) * 64
+            } else {
+                x.len()
+            };
+            let required = x_floats + (remote.len() + extra_rows) * HIDDEN;
             let allocated = unsafe { ds_moe_peer_capacity(work.0) };
             if required > allocated {
                 cuda(unsafe { cudaSetDevice(peer_id) })?;
@@ -2913,17 +2975,33 @@ fn forward<const E: usize, const K: usize>(
             let mut buffers = PeerBuffers {
                 x: ptr::null_mut(),
                 output: ptr::null_mut(),
+                half: x_half_dev.is_some(),
             };
-            cuda(unsafe {
-                ds_moe_peer_stage(
-                    work.0,
-                    x.as_ptr(),
-                    x.len(),
-                    remote.len() + extra_rows,
-                    &mut buffers.x,
-                    &mut buffers.output,
-                )
-            })?;
+            if let Some(xh) = &x_half_dev {
+                let mut staged_x: *mut c_void = ptr::null_mut();
+                cuda(unsafe {
+                    ds_moe_peer_stage_bytes(
+                        work.0,
+                        xh.as_ptr().cast(),
+                        x.len() * 2,
+                        remote.len() + extra_rows,
+                        &mut staged_x,
+                        &mut buffers.output,
+                    )
+                })?;
+                buffers.x = staged_x.cast();
+            } else {
+                cuda(unsafe {
+                    ds_moe_peer_stage(
+                        work.0,
+                        x.as_ptr(),
+                        x.len(),
+                        remote.len() + extra_rows,
+                        &mut buffers.x,
+                        &mut buffers.output,
+                    )
+                })?;
+            }
             Some(buffers)
         } else {
             None
@@ -2939,6 +3017,9 @@ fn forward<const E: usize, const K: usize>(
         weights: &rt.weights,
         layer,
         x: x.as_ptr(),
+        x_half: x_half_dev
+            .as_ref()
+            .map_or(ptr::null(), |b| b.as_ptr().cast()),
         weighted: weighted.as_mut_ptr(),
         top_k: K,
         recipe_eligible: rt.target_prefill && batch >= 128 && matches!(layer, Layer::Backbone(_)),

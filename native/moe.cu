@@ -1069,9 +1069,22 @@ extern "C" int ds_moe_finish(const float *routed, float *shared_out, size_t coun
 // Only the job and route descriptors cross PCIe. Input, rotated activations,
 // split-K partials and weighted outputs stay on the current GPU. The next
 // group also uses the default stream, including uploads into reused slots.
+// fp32 -> half on the null stream (the activation an S8B prompt group would
+// round anyway; staged to the peer at half the bytes).
+__global__ void f32_to_half_kernel(const float *src, half *dst, size_t n) {
+    size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < n) dst[i] = __float2half_rn(src[i]);
+}
+extern "C" int ds_f32_to_half(const float *src, void *dst, size_t n) {
+    if (!src || !dst || !n) return int(cudaErrorInvalidValue);
+    f32_to_half_kernel<<<unsigned((n + 255) / 256), 256>>>(src, static_cast<half *>(dst), n);
+    return int(cudaGetLastError());
+}
 extern "C" int ds_moe_run_dev(void **scratch, size_t *scratch_bytes, const Job *jobs, int n_jobs,
                               const RoutedRow *routes, int rows, const float *x, float *weighted,
-                              int mcg, int splits, int inline_metadata, int fused, int use_graph) {
+                              int mcg, int splits, int inline_metadata, int fused, int use_graph,
+                              int x_half) {
+    if (x_half && fused != 3) return int(cudaErrorInvalidValue);
     // Verifying several positions must use the same K-reduction boundaries as
     // serial decoding, even if the block touches 32 or more distinct experts.
     if (splits != 2 && splits != 8) return int(cudaErrorInvalidValue);
@@ -1079,7 +1092,7 @@ extern "C" int ds_moe_run_dev(void **scratch, size_t *scratch_bytes, const Job *
     if (fused == 3) {
 #ifdef DS4_RECIPE_PREFILL
         if (mcg) return int(cudaErrorInvalidValue);
-        return ds_recipe_group(scratch, scratch_bytes, jobs, n_jobs, routes, rows, x, weighted);
+        return ds_recipe_group(scratch, scratch_bytes, jobs, n_jobs, routes, rows, x, x_half, weighted);
 #else
         return int(cudaErrorNotSupported);
 #endif
@@ -1169,7 +1182,7 @@ extern "C" int ds_moe_run(void **scratch, size_t *scratch_bytes, const Job *jobs
     CHECK(cudaMalloc(&io.ptr, 2 * count * sizeof(float)));
     CHECK(cudaMemcpy(io.ptr, x, count * sizeof(float), cudaMemcpyHostToDevice));
     int code = ds_moe_run_dev(scratch, scratch_bytes, jobs, n_jobs, routes.data(), rows,
-                              io.ptr, io.ptr + count, 0, n_jobs < 32 ? 8 : 2, 1, 0, 0);
+                              io.ptr, io.ptr + count, 0, n_jobs < 32 ? 8 : 2, 1, 0, 0, 0);
     if (code)
         return code;
     return int(cudaMemcpy(y, io.ptr + count, count * sizeof(float), cudaMemcpyDeviceToHost));
@@ -1341,6 +1354,33 @@ extern "C" int ds_moe_peer_end(PeerEvents *p) {
 }
 
 extern "C" size_t ds_moe_peer_capacity(const PeerEvents *p) { return p->capacity; }
+
+// Like ds_moe_peer_stage, but the input is an opaque byte range (a half
+// activation); the output region starts 256-byte aligned after it.
+extern "C" int ds_moe_peer_stage_bytes(PeerEvents *p, const void *input, size_t bytes,
+                                        size_t rows, void **peer_x, float **peer_output) {
+    struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
+    CHECK(cudaSetDevice(p->peer));
+    size_t head = (bytes + 255) / 256 * 64;   // floats
+    size_t size = head + rows * H;
+    if (p->capacity < size) {
+        if (p->staging) {
+            CHECK(cudaStreamSynchronize(nullptr));
+            CHECK(cudaSetDevice(p->primary));
+            CHECK(cudaStreamSynchronize(nullptr));
+            CHECK(cudaSetDevice(p->peer));
+            CHECK(cudaFree(p->staging));
+        }
+        p->staging = nullptr;
+        p->capacity = 0;
+        CHECK(cudaMalloc(&p->staging, size * sizeof(float)));
+        p->capacity = size;
+    }
+    CHECK(cudaMemcpyPeerAsync(p->staging, p->peer, input, p->primary, bytes));
+    *peer_x = p->staging;
+    *peer_output = p->staging + head;
+    return 0;
+}
 
 extern "C" int ds_moe_peer_stage(PeerEvents *p, const float *input, size_t nx,
                                   size_t rows, float **peer_x, float **peer_output) {
