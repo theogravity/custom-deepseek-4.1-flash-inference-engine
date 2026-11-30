@@ -561,11 +561,31 @@ static int graph_run(void *scratch, int device, const Job *jobs, int n_jobs,
 } // namespace
 
 extern "C" const char *ds_moe_error(int e) { return cudaGetErrorString(cudaError_t(e)); }
+// Free VRAM as the expert cache should see it: the driver's free bytes plus
+// the slack the stream-ordered slot pool holds (freed slots stay reserved in
+// the mempool, invisible to cudaMemGetInfo, but the next slot allocation
+// reuses them). Without the correction a churning LFU makes "free" shrink,
+// capacity() then reclaims pooled transients every layer (device syncs) and
+// decode slows down after any prompt that touched many experts.
+static bool slot_async();
 extern "C" int ds_moe_free_bytes(int device, size_t *free_bytes) {
     auto status = cudaSetDevice(device);
     if (status != cudaSuccess) return int(status);
     size_t total;
-    return int(cudaMemGetInfo(free_bytes, &total));
+    status = cudaMemGetInfo(free_bytes, &total);
+    if (status != cudaSuccess) return int(status);
+    if (slot_async()) {
+        cudaMemPool_t pool;
+        cuuint64_t reserved = 0, used = 0;
+        if (cudaDeviceGetDefaultMemPool(&pool, device) == cudaSuccess &&
+            cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, &reserved) == cudaSuccess &&
+            cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used) == cudaSuccess &&
+            reserved > used)
+            *free_bytes += size_t(reserved - used);
+        else
+            cudaGetLastError();
+    }
+    return 0;
 }
 extern "C" int ds_moe_alloc(void **allocation) { return int(cudaMalloc(allocation, EXPERT)); }
 extern "C" void ds_free(int device, void *ptr);
