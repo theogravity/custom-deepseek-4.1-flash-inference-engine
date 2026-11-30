@@ -723,7 +723,9 @@ extern "C" int ds_moe_stage_full_commit(FullUploads *state, void *slot) {
 // Pinned, portable, mapped host memory for cold experts: kernels on either
 // GPU read it over PCIe through UVA; nothing is uploaded per chunk.
 extern "C" int ds_cold_alloc(size_t bytes, void **ptr) {
-    return int(cudaHostAlloc(ptr, bytes, cudaHostAllocPortable | cudaHostAllocMapped));
+    // Portable but not mapped: the cold experts are only DMA sources now, and
+    // mapping ~60 GB into both GPUs' address spaces is unnecessary.
+    return int(cudaHostAlloc(ptr, bytes, cudaHostAllocPortable));
 }
 extern "C" void ds_cold_free(void *ptr) {
     if (ptr) cudaFreeHost(ptr);
