@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round19-20261129}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round20-20261129}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -61,6 +61,8 @@ services:
       DS4_GPU_ROUTER: "${DS4_GPU_ROUTER:-1}"
       # Prompts shorter than three chunks (24,576 tokens) run their expert layers on the full-format (decode) slots instead of re-staging TP2 rank shards (round 15: 1k-4k tails after decode 2-3x faster). Wide backbone batches stage through the peer's compact buffers.
       DS4_RECIPE_PREFILL: "${DS4_RECIPE_PREFILL:-1}"
+      DS4_GPU_ROUTER_FULL: "${DS4_GPU_ROUTER_FULL:-1}"
+      DS4_OVERLAP_PREFILL_ENGRAM: "${DS4_OVERLAP_PREFILL_ENGRAM:-1}"
       DS4_COLD_PLAN: "${DS4_COLD_PLAN:-/plans/cold-local.json}"
       DS4_COLD_PROMPT: "${DS4_COLD_PROMPT:-1}"
       DS4_HOT_PIN: "${DS4_HOT_PIN:-1}"
