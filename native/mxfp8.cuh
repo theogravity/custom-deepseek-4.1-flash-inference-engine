@@ -22,9 +22,16 @@ __device__ __forceinline__ unsigned mx_bf_pair(unsigned short q, __nv_bfloat162 
     __nv_bfloat162_raw pair=__hmul2(__nv_bfloat162(raw),scale);
     return (unsigned(pair.y)<<16)|pair.x;
 }
-template<bool PerRowScale, int TokenTiles = 1>
+// Fused variant (`Fused`): the B operand is read as FP32 and rounded to BF16
+// on the fly (what `prepare` did in its own launch), and the last-arriving
+// split CTA of each (row tile, token tile) sums the split partials in order
+// 0..splits-1 and writes the result (what `mx_sum` did), so one launch
+// replaces three with the same arithmetic. `counters` holds one int per
+// (row tile, token tile), zero between launches (the last CTA resets it).
+template<bool PerRowScale, int TokenTiles = 1, bool Fused = false>
 __global__ void mx_project(const uint2 *weights,const unsigned char *scales,
-        const __nv_bfloat16 *input,float *partial,int rows,int cols,int batch,int groups,int splits) {
+        const __nv_bfloat16 *input,float *partial,int rows,int cols,int batch,int groups,int splits,
+        const float *x32 = nullptr, float *result = nullptr, int *counters = nullptr, int round = 0) {
     int lane=threadIdx.x%32,warp=threadIdx.x/32;
     int row=blockIdx.x*64+warp*16;
     int group=row/(rows/groups);
@@ -52,10 +59,21 @@ __global__ void mx_project(const uint2 *weights,const unsigned char *scales,
             int token = first_token + 8 * t + lane / 4;
             unsigned b0 = 0, b1 = 0;
             if (token < batch) {
-                const auto *v = input + (size_t(token) * groups + group) * cols
-                                + tile * 16 + 2 * (lane % 4);
-                b0 = *reinterpret_cast<const unsigned *>(v);
-                b1 = *reinterpret_cast<const unsigned *>(v + 8);
+                if constexpr (Fused) {
+                    const float *v = x32 + (size_t(token) * groups + group) * cols
+                                     + tile * 16 + 2 * (lane % 4);
+                    const float2 p0 = *reinterpret_cast<const float2 *>(v);
+                    const float2 p1 = *reinterpret_cast<const float2 *>(v + 8);
+                    __nv_bfloat162_raw r0 = __floats2bfloat162_rn(p0.x, p0.y);
+                    __nv_bfloat162_raw r1 = __floats2bfloat162_rn(p1.x, p1.y);
+                    b0 = (unsigned(r0.y) << 16) | r0.x;
+                    b1 = (unsigned(r1.y) << 16) | r1.x;
+                } else {
+                    const auto *v = input + (size_t(token) * groups + group) * cols
+                                    + tile * 16 + 2 * (lane % 4);
+                    b0 = *reinterpret_cast<const unsigned *>(v);
+                    b1 = *reinterpret_cast<const unsigned *>(v + 8);
+                }
             }
             asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
                          "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
@@ -76,6 +94,30 @@ __global__ void mx_project(const uint2 *weights,const unsigned char *scales,
                 out[rows + 8] = c[t][3];
             }
         }
+    }
+    if constexpr (Fused) {
+        __shared__ int last;
+        __threadfence();
+        __syncthreads();
+        if (threadIdx.x == 0) {
+            const int slot = blockIdx.y * gridDim.x + blockIdx.x;
+            last = atomicAdd(counters + slot, 1) == splits - 1;
+        }
+        __syncthreads();
+        if (!last) return;
+        __threadfence();
+        const int row0 = blockIdx.x * 64;
+        constexpr int tokens = 8 * TokenTiles;
+        for (int i = threadIdx.x; i < 64 * tokens; i += blockDim.x) {
+            const int r = i % 64, token = first_token + i / 64;
+            if (token >= batch) continue;
+            float v = 0;
+            for (int k = 0; k < splits; ++k)
+                v += __ldcg(partial + (size_t(k) * batch + token) * rows + row0 + r);
+            result[size_t(token) * rows + row0 + r] =
+                round ? __bfloat162float(__float2bfloat16_rn(v)) : v;
+        }
+        if (threadIdx.x == 0) counters[blockIdx.y * gridDim.x + blockIdx.x] = 0;
     }
 }
 __global__ void mx_sum(const float *parts,float *result,size_t count,int splits,bool round) {

@@ -62,7 +62,7 @@ struct Context {
   bool wide_blas = false;
   int device;
   cublasHandle_t blas = nullptr;
-  Buffer input, short_input, output, partial;
+  Buffer input, short_input, output, partial, counters;
   ~Context() {
     if (blas)
       cublasDestroy(blas);
@@ -284,9 +284,51 @@ extern "C" int ds_alloc_f32(int device, float **out, size_t n) {
   }
   return 0;
 }
+// `DS4_PINNED_H2D` (default 1): small host-to-device uploads go through a
+// per-device pinned ring and a stream-ordered copy instead of a synchronous
+// cudaMemcpy that drains the stream (the C6 profile had ~30 such copies per
+// decode step). The host copies into a free ring slot and may drop its source
+// at once; a slot is reused only after its copy's event has completed.
+namespace {
+struct PinnedRing {
+  static constexpr int SLOTS = 16;
+  static constexpr size_t BYTES = 256 << 10;
+  unsigned char *base = nullptr;
+  cudaEvent_t ev[SLOTS] = {};
+  int next = 0;
+};
+PinnedRing pinned_rings[16];
+bool pinned_h2d_on() {
+  static const bool on = [] {
+    const char *v = std::getenv("DS4_PINNED_H2D");
+    return !v || v[0] != '0';
+  }();
+  return on;
+}
+} // namespace
+extern "C" int ds_pinned_h2d(int device, void *dst, const void *src, size_t bytes) {
+  if (device < 0 || device >= 16 || bytes > PinnedRing::BYTES || !pinned_h2d_on()) return -1;
+  auto &r = pinned_rings[device];
+  CUDA(cudaSetDevice(device));
+  if (!r.base) {
+    CUDA(cudaHostAlloc(reinterpret_cast<void **>(&r.base), PinnedRing::SLOTS * PinnedRing::BYTES,
+                       cudaHostAllocPortable));
+    for (auto &event : r.ev) CUDA(cudaEventCreateWithFlags(&event, cudaEventDisableTiming));
+  }
+  const int s = r.next;
+  r.next = (s + 1) % PinnedRing::SLOTS;
+  CUDA(cudaEventSynchronize(r.ev[s]));
+  memcpy(r.base + size_t(s) * PinnedRing::BYTES, src, bytes);
+  CUDA(cudaMemcpyAsync(dst, r.base + size_t(s) * PinnedRing::BYTES, bytes,
+                       cudaMemcpyHostToDevice, nullptr));
+  CUDA(cudaEventRecord(r.ev[s], nullptr));
+  return 0;
+}
+
 extern "C" int ds_copy_f32(int device, float *dst, const float *src, size_t n,
                            int to_host) {
   CUDA(cudaSetDevice(device));
+  if (to_host == 0 && ds_pinned_h2d(device, dst, src, n * sizeof(float)) == 0) return 0;
   CUDA(cudaMemcpy(dst, src, n * sizeof(float),
                   to_host == 2 ? cudaMemcpyDeviceToDevice :
                   to_host == 1 ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice));
@@ -369,7 +411,15 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
   }
   const void *a = x;
   auto kind = CUDA_R_32F;
-  if (mode) {
+  // `DS4_FUSED_GEMV` (default 1): packed MXFP8 projections without the
+  // prefill-only MX input quantisation run as one fused launch.
+  static const bool fused_on = [] {
+    const char *v = std::getenv("DS4_FUSED_GEMV");
+    return !v || v[0] != '0';
+  }();
+  const bool quant_input = prefill && (mode == 2 || mode == 4) && batch > 128;
+  const bool fused = fused_on && (mode == 4 || mode == 7) && !quant_input && cols % 16 == 0;
+  if (mode && !fused) {
     if (c->short_input.resize(nx * 2))
       return -1;
     prepare<<<(nx + 255) / 256, 256>>>((float *)a,
@@ -390,6 +440,31 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
     // weight across independent eight-token fragments.
     const int tiles = (mode == 7 || batch >= 32) ? mx_tiles : 1;
     dim3 grid(rows / 64, (batch + tiles * 8 - 1) / (tiles * 8), splits);
+    if (fused) {
+      // One launch: FP32 input rounded in the kernel, split partials summed
+      // by the last CTA of each tile (`prepare` + `mx_project` + `mx_sum`).
+      const size_t slots = size_t(grid.x) * grid.y * sizeof(int);
+      if (c->counters.cap < slots) {
+        if (c->counters.resize(slots)) return -1;
+        CUDA(cudaMemsetAsync(c->counters.ptr, 0, c->counters.cap, nullptr));
+      }
+      auto counters = static_cast<int *>(c->counters.ptr);
+      const int round = round_output || mode == 7;
+      if (mode == 7 && tiles == 4)
+        mx_project<true,4,true><<<grid,128>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
+      else if (mode == 7 && tiles == 2)
+        mx_project<true,2,true><<<grid,128>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
+      else if (mode == 7)
+        mx_project<true,1,true><<<grid,128>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
+      else if (tiles == 4)
+        mx_project<false,4,true><<<grid,128>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
+      else if (tiles == 2)
+        mx_project<false,2,true><<<grid,128>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
+      else
+        mx_project<false,1,true><<<grid,128>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
+      CUDA(cudaGetLastError());
+      return 0;
+    }
     if (mode == 7 && tiles == 4)
         mx_project<true,4><<<grid,128>>>(weights,scales,values,parts,rows,cols,batch,groups,splits);
     else if (mode == 7 && tiles == 2)

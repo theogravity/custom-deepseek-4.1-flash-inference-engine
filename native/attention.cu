@@ -321,12 +321,14 @@ extern "C" void ds4_attn_buffer_free(int dev, void *buffer) {
     delete static_cast<Buffer *>(buffer);
     if (prior != dev) cudaSetDevice(prior);
 }
+extern "C" int ds_pinned_h2d(int device, void *dst, const void *src, size_t bytes);
 extern "C" int ds4_attn_upload(int dev, void *buffer, const uint8_t *bytes,
                                 size_t old, size_t n) {
     TRY(cudaSetDevice(dev));
     auto *b = static_cast<Buffer *>(buffer);
     TRY(b->grow(old + n, old));
-    if (n) TRY(cudaMemcpy(at<uint8_t>(b, old), bytes, n, cudaMemcpyHostToDevice));
+    if (n && ds_pinned_h2d(dev, at<uint8_t>(b, old), bytes, n) != 0)
+        TRY(cudaMemcpy(at<uint8_t>(b, old), bytes, n, cudaMemcpyHostToDevice));
     return 0;
 }
 

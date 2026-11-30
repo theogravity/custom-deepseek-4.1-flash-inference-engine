@@ -137,3 +137,27 @@ expert pass and the two exchanges add nothing. Single home measured flat
   concurrent prompts on different homes would each want the other GPU's help.
   Serve them in turn first.
 - Engram: the gather is per token on the host; `apply` runs on the home.
+
+## Step 3 result (2026-11-30 11:00–11:30)
+
+Implemented: per-session homes (`DS4_HOMES=2`), home-bound entry points, home-major
+decode lanes, per-home drafts, and the merged expert pass (`DS4_HOMES_MERGE=1`,
+`native/homes.cu`). Correct: all 60 C4/C6 outputs identical to the layer-staged
+run. Slower: C4 / C6 497 / 484 vs 574 / 544.
+
+Why: the profile of the merged path still shows ~60 % single-GPU time. One host
+thread issues lane A's ~100 kernels per layer (1–30 µs each), then lane B's; each
+lane's GPU time is about equal to its host issue time, so GPU A finishes as the
+host turns to lane B and idles until the MoE. The two attention phases never
+overlap. The merged path also adds a second router read-back wait and the
+exchange bookkeeping.
+
+Consequence: the design is sound but gated on host issue time. The levers, in
+order: (1) fewer launches per layer (fuse the dense GEMV trio `prepare` →
+`mx_project` → `mx_sum`, one launch per projection instead of three; batch the
+per-session `fast_*` attention kernels), (2) no synchronous host calls inside the
+layer (pinned uploads, pool reuse — both measured on the single path first),
+(3) a host thread per home so the two lanes are issued concurrently (needs a
+split of `Runtime` into shared read-only weights and per-thread device cursors),
+(4) CUDA graphs for the per-lane attention segment. With (1)–(3) the two-home
+path should realise the −30 % step time the alone-time budget promises.

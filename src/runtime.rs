@@ -345,8 +345,31 @@ impl Pool {
     fn fits(&self, allocation: usize, requested: usize) -> bool {
         allocation >= requested
             && (self.limit <= (64 << 20)
-                || allocation <= requested.saturating_add((requested / 4).max(16384)))
+                || allocation <= requested.saturating_add((requested / 4).max(16384))
+                || (pool_classes() && allocation == class_capacity(requested)))
     }
+}
+/// `DS4_POOL_CLASSES` (default 1): transient buffers are allocated with a
+/// size-class capacity (geometric steps of 2^(1/4), ≤ 19 % slack above 16k
+/// elements) so decode steps with varying row counts reuse idle buffers
+/// instead of pairing a cudaMalloc with a device-synchronising cudaFree per
+/// layer (the round-22 C6 profile: ~2 of each per layer, 13 % of the window).
+pub(crate) fn pool_classes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_POOL_CLASSES").as_deref() != Ok("0"))
+}
+pub(crate) fn class_capacity(len: usize) -> usize {
+    if len <= 16384 {
+        return len;
+    }
+    // Smallest 2^(k/4) step at or above len, rounded to 256 elements.
+    let mut cap = 16384usize;
+    let mut k = 0u32;
+    while cap < len {
+        k += 1;
+        cap = ((16384f64 * 2f64.powf(k as f64 / 4.)).ceil() as usize).div_ceil(256) * 256;
+    }
+    cap
 }
 pub struct Dev {
     allocation: Option<Allocation>,
@@ -377,6 +400,24 @@ impl Drop for Dev {
             return;
         };
         let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        if pool_classes() && a.capacity <= pool.limit {
+            // A full pool keeps the most recent working set: drop the largest
+            // idle allocations (prompt-sized leftovers) until this one fits,
+            // instead of freeing every decode transient on every layer.
+            while a.capacity > pool.limit - pool.elements {
+                let Some((i, _)) = pool
+                    .idle
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(_, x)| x.capacity)
+                else {
+                    break;
+                };
+                let victim = pool.idle.swap_remove(i);
+                pool.elements -= victim.capacity;
+                drop(victim);
+            }
+        }
         if a.capacity <= pool.limit - pool.elements {
             pool.elements += a.capacity;
             pool.idle.push(a);
@@ -690,13 +731,18 @@ impl Runtime {
         let allocation = if let Some(a) = cached {
             a
         } else {
-            self.moe_cache.reserve(self.device, len * 4)?;
+            let capacity = if pool_classes() {
+                class_capacity(len)
+            } else {
+                len
+            };
+            self.moe_cache.reserve(self.device, capacity * 4)?;
             let mut raw = ptr::null_mut();
-            checked(unsafe { ds_alloc_f32(self.device, &mut raw, len) })?;
+            checked(unsafe { ds_alloc_f32(self.device, &mut raw, capacity) })?;
             Allocation {
                 device: self.device,
                 ptr: raw,
-                capacity: len,
+                capacity,
             }
         };
         // `DS4_BUFFER_FILL=zero|nan` (diagnostic): overwrite every handed-out
