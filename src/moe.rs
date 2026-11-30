@@ -1605,10 +1605,10 @@ pub(crate) fn load_hot_set(rt: &mut Runtime) -> Result<()> {
             loaded += 1;
         }
     }
-    // The drafter's experts (3 stages x 128) run on whichever device the last
-    // backbone layer left current; pin them on both so they never thrash in
-    // the small LFU remainder (they are 5 GiB per device).
-    for &device in &devices {
+    // `DS4_PIN_DRAFTS=1`: also pin the drafter's experts (3 stages x 128,
+    // 5 GiB) on both devices; otherwise the LFU remainder holds them as before.
+    let pin_drafts = std::env::var("DS4_PIN_DRAFTS").as_deref() == Ok("1");
+    for &device in devices.iter().filter(|_| pin_drafts) {
         cuda(unsafe { cudaSetDevice(device) })?;
         for stage in 0..3 {
             for expert in 0..DRAFT_EXPERTS {
