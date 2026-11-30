@@ -73,6 +73,13 @@ in decode and the C6 profile shows 28 % idle on each GPU, much of it inter-kerne
   expert kernels without waiting for routes, read `counts[2]` (missing) at the layer end; with the
   pinned hot set, ~1.7 misses per step today. Removes the per-layer D2H bubble.
 
+**Measured (02:00):** the deferred miss check (`DS4_RESIDENT_NOWAIT`) is implemented, bit-identical,
+and flat at C4/C6 (478 / 502 vs 477 / 508). The host wait was not the bottleneck; the remaining
+decode floor is expert weight reads (~150 distinct experts × 12.7 MB per layer per six-client step
+≈ 22 ms of the ~40 ms step across both GPUs) plus the owner/peer alternation. Graphs and fusion
+would only trim the ~4 % both-idle share. That makes speculation (tokens per weight read) the one
+decode lever left.
+
 ## 3. Speculation: chains are leaving tokens on the table
 
 Our DSpark drafter accepts ~3.4 tokens per round at K=7; K=5 and K=10 were no better. The C2T
