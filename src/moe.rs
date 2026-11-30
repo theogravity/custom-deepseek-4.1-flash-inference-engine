@@ -1605,6 +1605,30 @@ pub(crate) fn load_hot_set(rt: &mut Runtime) -> Result<()> {
             loaded += 1;
         }
     }
+    // The drafter's experts (3 stages x 128) run on whichever device the last
+    // backbone layer left current; pin them on both so they never thrash in
+    // the small LFU remainder (they are 5 GiB per device).
+    for &device in &devices {
+        cuda(unsafe { cudaSetDevice(device) })?;
+        for stage in 0..3 {
+            for expert in 0..DRAFT_EXPERTS {
+                let key = Key(Layer::Draft(stage), expert, SlotFormat::Full);
+                let cache = rt.moe_cache.device(device)?;
+                if cache.slots.contains_key(&key) {
+                    cache.pinned.insert(key);
+                    continue;
+                }
+                let parts = checkpoint_parts(&weights, key)?;
+                let capacity = cache.capacity(SLOT_BYTES)?;
+                let group_start = cache.clock;
+                cache.acquire(&weights, key, capacity, group_start)?;
+                cache.pinned.insert(key);
+                #[cfg(feature = "recipe-prefill")]
+                tp2::drop_host_pages(&weights, &parts);
+                loaded += 1;
+            }
+        }
+    }
     cuda(unsafe { cudaSetDevice(rt.device) })?;
     let mut per_device = Vec::new();
     for &d in &devices {
