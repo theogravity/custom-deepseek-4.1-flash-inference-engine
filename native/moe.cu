@@ -1202,7 +1202,44 @@ struct PeerEvents {
     // primary (destination slot per token + slots to zero).
     int *peer_meta = nullptr; size_t peer_meta_capacity = 0;
     int *primary_meta = nullptr; size_t primary_meta_capacity = 0;
+    // Transfer stream on the primary for the collect copy: when the caller has
+    // marked the compact buffer free (`ds_moe_peer_mark_compact`) the peer's
+    // results cross while the primary's own expert kernels still run.
+    cudaStream_t xfer = nullptr;
+    cudaEvent_t compact_ready = nullptr, copied = nullptr;
+    bool compact_marked = false;
 };
+
+// Called on the primary right after the compact buffer is taken from the
+// pool and before this layer's expert kernels are enqueued: the null stream
+// at this point covers every earlier use of that memory.
+extern "C" int ds_moe_peer_mark_compact(PeerEvents *p) {
+    if (!p) return int(cudaErrorInvalidValue);
+    static const bool on = [] { const char *v = std::getenv("DS4_XFER_COLLECT"); return !v || v[0] != '0'; }();
+    if (!on) return 0;
+    CHECK(cudaSetDevice(p->primary));
+    if (!p->xfer) CHECK(cudaStreamCreateWithFlags(&p->xfer, cudaStreamNonBlocking));
+    if (!p->compact_ready) CHECK(cudaEventCreateWithFlags(&p->compact_ready, cudaEventDisableTiming));
+    if (!p->copied) CHECK(cudaEventCreateWithFlags(&p->copied, cudaEventDisableTiming));
+    CHECK(cudaEventRecord(p->compact_ready, nullptr));
+    p->compact_marked = true;
+    return 0;
+}
+
+// The collect copy: on the transfer stream when marked (ordered after the
+// peer's `done` and the compact buffer's last use), else on the null stream.
+static int peer_collect_copy(PeerEvents *p, float *dst, const float *src, size_t bytes) {
+    if (p->compact_marked && p->xfer) {
+        p->compact_marked = false;
+        CHECK(cudaStreamWaitEvent(p->xfer, p->done, 0));
+        CHECK(cudaStreamWaitEvent(p->xfer, p->compact_ready, 0));
+        CHECK(cudaMemcpyPeerAsync(dst, p->primary, src, p->peer, bytes, p->xfer));
+        CHECK(cudaEventRecord(p->copied, p->xfer));
+        return int(cudaStreamWaitEvent(nullptr, p->copied, 0));
+    }
+    p->compact_marked = false;
+    return int(cudaMemcpyPeerAsync(dst, p->primary, src, p->peer, bytes));
+}
 
 namespace {
 int grow_meta(int device, int **buf, size_t *cap, size_t need) {
@@ -1258,7 +1295,7 @@ extern "C" int ds_moe_peer_collect_reduced(PeerEvents *p, const float *peer_sum,
     if (!p || !peer_sum || !compact || tokens <= 0) return int(cudaErrorInvalidValue);
     if (int rc = grow_meta(p->primary, &p->primary_meta, &p->primary_meta_capacity, size_t(tokens) + size_t(n_zero))) return rc;
     CHECK(cudaSetDevice(p->primary));
-    CHECK(cudaMemcpyPeerAsync(compact, p->primary, peer_sum, p->peer, size_t(tokens) * H * sizeof(float)));
+    if (int rc = peer_collect_copy(p, compact, peer_sum, size_t(tokens) * H * sizeof(float))) return rc;
     CHECK(cudaMemcpyAsync(p->primary_meta, slot, size_t(tokens) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
     if (n_zero > 0) {
         CHECK(cudaMemcpyAsync(p->primary_meta + tokens, zero, size_t(n_zero) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
@@ -1275,6 +1312,9 @@ extern "C" void ds_moe_peer_free(PeerEvents *p) {
     if (cudaGetDevice(&old) == cudaSuccess) {
         cudaSetDevice(p->primary);
         if (p->staging) cudaStreamSynchronize(nullptr); // retire the return DMA
+        if (p->xfer) { cudaStreamSynchronize(p->xfer); cudaStreamDestroy(p->xfer); }
+        if (p->compact_ready) cudaEventDestroy(p->compact_ready);
+        if (p->copied) cudaEventDestroy(p->copied);
         if (p->ready) cudaEventDestroy(p->ready);
         cudaSetDevice(p->peer);
         if (p->done) cudaEventDestroy(p->done);
@@ -1368,6 +1408,7 @@ extern "C" int ds_moe_peer_stage_bytes(PeerEvents *p, const void *input, size_t 
             CHECK(cudaStreamSynchronize(nullptr));
             CHECK(cudaSetDevice(p->primary));
             CHECK(cudaStreamSynchronize(nullptr));
+            if (p->xfer) CHECK(cudaStreamSynchronize(p->xfer));
             CHECK(cudaSetDevice(p->peer));
             CHECK(cudaFree(p->staging));
         }
@@ -1395,6 +1436,7 @@ extern "C" int ds_moe_peer_stage(PeerEvents *p, const float *input, size_t nx,
             CHECK(cudaStreamSynchronize(nullptr));
             CHECK(cudaSetDevice(p->primary));
             CHECK(cudaStreamSynchronize(nullptr));
+            if (p->xfer) CHECK(cudaStreamSynchronize(p->xfer));
             CHECK(cudaSetDevice(p->peer));
             CHECK(cudaFree(p->staging));
         }
@@ -1420,7 +1462,7 @@ extern "C" int ds_moe_peer_collect(PeerEvents *p, const float *peer_output, floa
                                     const int *ids, int rows, float *weighted) {
     CHECK(cudaSetDevice(p->primary));
     // ds_moe_peer_end has made every peer result visible to the primary stream.
-    CHECK(cudaMemcpyPeerAsync(compact, p->primary, peer_output, p->peer, size_t(rows) * H * sizeof(float)));
+    if (int rc = peer_collect_copy(p, compact, peer_output, size_t(rows) * H * sizeof(float))) return rc;
     for (int begin = 0; begin < rows; begin += 256) {
         int count = std::min(256, rows-begin);
         Destinations targets{};

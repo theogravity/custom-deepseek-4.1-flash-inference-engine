@@ -170,6 +170,7 @@ unsafe extern "C" {
     fn ds_alloc_f32(device: i32, out: *mut *mut f32, len: usize) -> i32;
     fn ds_free(device: i32, ptr: *mut c_void);
     fn ds_moe_peer_begin(link: *mut *mut c_void, primary: i32, peer: i32) -> i32;
+    fn ds_moe_peer_mark_compact(link: *mut c_void) -> i32;
     fn ds_moe_peer_end(link: *mut c_void) -> i32;
     fn ds_moe_peer_free(link: *mut c_void);
     fn ds_moe_peer_capacity(link: *mut c_void) -> usize;
@@ -2970,6 +2971,14 @@ fn forward<const E: usize, const K: usize>(
     } else {
         None
     };
+    // Prompt layers: let the collect copy run on the link's transfer stream
+    // while this device's expert kernels still run (the buffer's earlier uses
+    // are all behind the null stream at this point).
+    if let (Some(work), Some(_)) = (&peer_work, &compact) {
+        if rt.target_prefill && batch >= 128 {
+            cuda(unsafe { ds_moe_peer_mark_compact(work.0) })?;
+        }
+    }
     if gpu_dispatch_verify() && !rt.target_prefill && E == EXPERTS && K == TOP_K && gpu_slot_table()
     {
         verify_device_build::<E, K>(
