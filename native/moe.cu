@@ -1546,6 +1546,9 @@ __global__ void pd_scan(const unsigned long long *slots, int batch, int nb, int 
             f += cnt[i]; h += hot[i]; j += jobs[i]; k += cold[i]; ce += (cold[i] > 0);
         }
         counts[0] = h; counts[1] = j; counts[2] = k; counts[3] = ce; counts[5] = f;
+        unsigned long long dummy = 0ull;
+        for (int i = 0; i < E && !dummy; ++i) dummy = slots[i];
+        counts[6] = int(dummy & 0xffffffffu); counts[7] = int(dummy >> 32);
         int nz = 0;
         if (staged) {
             int o = 0;
@@ -1608,6 +1611,18 @@ __global__ void pd_scatter(const float *packed, int batch, const unsigned long l
     }
 }
 
+// Rows [n, max_rows) and jobs [nj, max_jobs) become harmless dummies (a
+// resident expert, weight 0, the sink output row; zero-row jobs), so the
+// group can be launched with upper-bound sizes before the counts are known.
+__global__ void pd_pad(const int *counts, int max_rows, int max_jobs, int sink, RoutedRow *rows, Job *jobs) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned long long dummy = (unsigned long long)(unsigned)counts[6] | ((unsigned long long)(unsigned)counts[7] << 32);
+    const char *ptr = reinterpret_cast<const char *>(dummy);
+    const int n = counts[0], nj = counts[1];
+    if (i >= n && i < max_rows) rows[i] = RoutedRow{ptr, 0, sink, 0.f};
+    if (i >= nj && i < max_jobs) jobs[i] = Job{ptr, 0, 0};
+}
+
 int pd_ensure(PromptDesc &d, int device, int batch) {
     const int nb = (batch + PD_TB - 1) / PD_TB;
     if (d.device == device && d.batch_cap >= batch && d.nb_cap >= nb) return 0;
@@ -1619,7 +1634,7 @@ int pd_ensure(PromptDesc &d, int device, int batch) {
     d.device = device; d.batch_cap = batch; d.nb_cap = nb;
     const size_t pairs = size_t(batch) * PD_K;
     CHECK(cudaMalloc(&d.rows, pairs * sizeof(RoutedRow)));
-    CHECK(cudaMalloc(&d.jobs, (pairs / 128 + 384 + 1) * sizeof(Job)));
+    CHECK(cudaMalloc(&d.jobs, (pairs / 128 + 384 + 8) * sizeof(Job)));
     CHECK(cudaMalloc(&d.cold, pairs * sizeof(ColdRow)));
     CHECK(cudaMalloc(&d.counts, 16 * sizeof(int)));
     CHECK(cudaMalloc(&d.expert_cnt, 5 * 384 * sizeof(int)));
@@ -1643,7 +1658,8 @@ struct PromptDescOut {
 
 // Build on `device`'s null stream and start the counts read-back.
 extern "C" int ds_prompt_desc_build(int device, const float *packed, int batch, const void *slots_layer,
-                                    int parity, int div, int staged, PromptDescOut *out) {
+                                    int parity, int div, int staged, int max_rows, int max_jobs, int sink,
+                                    PromptDescOut *out) {
     if (device < 0 || device >= 16 || !packed || batch <= 0 || !slots_layer || div <= 0 || !out)
         return int(cudaErrorInvalidValue);
     int old; CHECK(cudaGetDevice(&old));
@@ -1658,6 +1674,10 @@ extern "C" int ds_prompt_desc_build(int device, const float *packed, int batch, 
     pd_scatter<384, 6><<<nb, 384>>>(packed, batch, slots, parity, div, staged, d.blk, nb, d.expert_cnt, d.hot_start,
                                     d.full_start, d.job_start, d.cold_start, d.rows, d.jobs, d.cold, d.offsets, d.ids,
                                     d.slot, d.zero, d.zero_off);
+    if (max_rows > 0) {
+        const int span = max(max_rows, max_jobs);
+        pd_pad<<<(span + 255) / 256, 256>>>(d.counts, max_rows, max_jobs, sink, d.rows, d.jobs);
+    }
     auto rc = cudaGetLastError();
     // The cold rows travel with the counts (bounded by the pair count, <1 MB)
     // so the host never has to wait behind this layer's expert kernels.

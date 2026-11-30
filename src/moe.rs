@@ -214,6 +214,9 @@ unsafe extern "C" {
         parity: i32,
         div: i32,
         staged: i32,
+        max_rows: i32,
+        max_jobs: i32,
+        sink: i32,
         out: *mut PromptDescOut,
     ) -> i32;
     fn ds_prompt_desc_counts(device: i32, counts: *mut i32) -> i32;
@@ -1824,6 +1827,17 @@ fn forward_prompt_device<const E: usize, const K: usize>(
     //    then both builders; the counts read-backs start right after.
     let mut peer_packed: *mut f32 = ptr::null_mut();
     cuda(unsafe { ds_moe_peer_routes(link, packed.as_ptr(), batch * K * 2, &mut peer_packed) })?;
+    // Upper bounds: every route could land on one device. Rows and jobs beyond
+    // the real counts are dummies (weight 0, sink row), so the hot groups are
+    // launched right away and the host never waits for this layer's routing
+    // before the expert kernels are queued.
+    let max_rows = batch * K;
+    let max_jobs = 384 + max_rows / 128;
+    let sink = max_rows as i32;
+    ensure!(
+        weighted.len() >= (max_rows + 1) * HIDDEN,
+        "device prompt path needs the sink row in `weighted`"
+    );
     let (mut pdesc, mut rdesc) = (PromptDescOut::default(), PromptDescOut::default());
     cuda(unsafe {
         ds_prompt_desc_build(
@@ -1834,6 +1848,9 @@ fn forward_prompt_device<const E: usize, const K: usize>(
             0,
             div,
             0,
+            max_rows as i32,
+            max_jobs as i32,
+            sink,
             &mut pdesc,
         )
     })?;
@@ -1846,25 +1863,18 @@ fn forward_prompt_device<const E: usize, const K: usize>(
             1,
             div,
             1,
+            max_rows as i32,
+            max_jobs as i32,
+            sink,
             &mut rdesc,
         )
     })?;
     cuda(unsafe { cudaSetDevice(primary_id) })?;
-    // 2. Shared expert on the primary meanwhile.
-    let t = crate::runtime::phase::start();
-    let mut shared_out = shared(rt, base, x, batch)?;
-    crate::runtime::phase::add(crate::runtime::phase::SHARED, t);
-    // 3. Counts (the only host wait on this layer's routing).
-    let t = crate::runtime::phase::start();
-    let (mut pc, mut rc) = ([0i32; 16], [0i32; 16]);
-    cuda(unsafe { ds_prompt_desc_counts(primary_id, pc.as_mut_ptr()) })?;
-    cuda(unsafe { ds_prompt_desc_counts(peer_id, rc.as_mut_ptr()) })?;
-    crate::runtime::phase::add(crate::runtime::phase::ROUTER_WAIT, t);
-    let remote_rows = rc[5] as usize;
-    // 4. Stage the activation to the peer (sized by its share) and mark the
-    //    compact buffer for the transfer-stream collect.
+    // 2. Stage the activation to the peer (upper-bound size: rows + sink + the
+    //    per-token sums) and mark the compact buffer for the transfer-stream
+    //    collect.
     let x_floats = x_half.map_or(x.len(), |_| (x.len() * 2).div_ceil(256) * 64);
-    let required = x_floats + (remote_rows + batch) * HIDDEN;
+    let required = x_floats + (max_rows + 1 + batch) * HIDDEN;
     let allocated = unsafe { ds_moe_peer_capacity(link) };
     if required > allocated {
         cuda(unsafe { cudaSetDevice(peer_id) })?;
@@ -1884,7 +1894,7 @@ fn forward_prompt_device<const E: usize, const K: usize>(
                 link,
                 xh.as_ptr().cast(),
                 x.len() * 2,
-                remote_rows + batch,
+                max_rows + 1 + batch,
                 &mut staged_x,
                 &mut buffers.output,
             )
@@ -1896,7 +1906,7 @@ fn forward_prompt_device<const E: usize, const K: usize>(
                 link,
                 x.as_ptr(),
                 x.len(),
-                remote_rows + batch,
+                max_rows + 1 + batch,
                 &mut buffers.x,
                 &mut buffers.output,
             )
@@ -1917,9 +1927,9 @@ fn forward_prompt_device<const E: usize, const K: usize>(
                 &mut scratch,
                 &mut cache.scratch_bytes,
                 pdesc.jobs,
-                pc[1],
+                max_jobs as i32,
                 pdesc.rows,
-                pc[0],
+                max_rows as i32,
                 px,
                 pxh,
                 weighted.as_mut_ptr(),
@@ -1937,9 +1947,9 @@ fn forward_prompt_device<const E: usize, const K: usize>(
                 &mut scratch,
                 &mut cache.scratch_bytes,
                 rdesc.jobs,
-                rc[1],
+                max_jobs as i32,
                 rdesc.rows,
-                rc[0],
+                max_rows as i32,
                 buffers.x.cast_const().cast(),
                 i32::from(buffers.half),
                 buffers.output,
@@ -1949,6 +1959,17 @@ fn forward_prompt_device<const E: usize, const K: usize>(
         cuda(unsafe { cudaSetDevice(primary_id) })?;
         cuda(status)?;
     }
+    // 4. Shared expert on the primary (queued behind its hot group).
+    let t = crate::runtime::phase::start();
+    let mut shared_out = shared(rt, base, x, batch)?;
+    crate::runtime::phase::add(crate::runtime::phase::SHARED, t);
+    // 5. Counts and cold rows: the hot kernels are already running.
+    let t = crate::runtime::phase::start();
+    let (mut pc, mut rc) = ([0i32; 16], [0i32; 16]);
+    cuda(unsafe { ds_prompt_desc_counts(primary_id, pc.as_mut_ptr()) })?;
+    cuda(unsafe { ds_prompt_desc_counts(peer_id, rc.as_mut_ptr()) })?;
+    crate::runtime::phase::add(crate::runtime::phase::ROUTER_WAIT, t);
+    let remote_rows = rc[5] as usize;
     // 6. Cold rows (host RAM experts) through each device's ring.
     let weights = rt.weights.clone();
     for (dev, counts, out, cx, cxh, cout) in [
@@ -1984,7 +2005,7 @@ fn forward_prompt_device<const E: usize, const K: usize>(
     }
     // 7. Peer reduce on the peer, then the collect into the primary's slots.
     if remote_rows > 0 {
-        let peer_sum = unsafe { buffers.output.add(remote_rows * HIDDEN) };
+        let peer_sum = unsafe { buffers.output.add((max_rows + 1) * HIDDEN) };
         cuda(unsafe {
             ds_moe_peer_reduce_dev(
                 link,
@@ -3273,7 +3294,14 @@ fn forward<const E: usize, const K: usize>(
     let base = layer.base();
     // Reserve the output before recording readiness: a pooled allocation may
     // still have ordered uses from the previous layer on the primary stream.
-    let mut weighted = rt.buffer(x.len().checked_mul(K).context("routed output overflow")?)?;
+    let mut weighted = rt.buffer(
+        x.len().checked_mul(K).context("routed output overflow")?
+            + if gpu_prompt_desc() && rt.target_prefill && batch >= 128 {
+                HIDDEN
+            } else {
+                0
+            },
+    )?;
     let peer_id = rt.peer_device();
     let cache = rt.moe_cache.device(rt.device)?;
     #[cfg(feature = "recipe-prefill")]
