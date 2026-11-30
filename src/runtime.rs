@@ -354,9 +354,12 @@ impl Pool {
 /// elements) so decode steps with varying row counts reuse idle buffers
 /// instead of pairing a cudaMalloc with a device-synchronising cudaFree per
 /// layer (the round-22 C6 profile: ~2 of each per layer, 13 % of the window).
+/// Default OFF: decode was flat, but fresh 196k prompts were 6 % slower with
+/// classes on (20.63 -> 21.95 s, 2026-11-30): rounded-up prompt-sized buffers
+/// keep the cache from reclaiming the pool slack.
 pub(crate) fn pool_classes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("DS4_POOL_CLASSES").as_deref() != Ok("0"))
+    *ON.get_or_init(|| std::env::var("DS4_POOL_CLASSES").as_deref() == Ok("1"))
 }
 pub(crate) fn class_capacity(len: usize) -> usize {
     if len <= 16384 {

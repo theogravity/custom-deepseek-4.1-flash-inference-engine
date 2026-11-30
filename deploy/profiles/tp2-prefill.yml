@@ -75,6 +75,8 @@ services:
       # Round 24: grouped query/output rotations, window packing and window-ring writes for all decode spans.
       DS4_GROUP_ROT: "${DS4_GROUP_ROT:-1}"
       DS4_GROUP_WIN: "${DS4_GROUP_WIN:-1}"
+      # Size-class transient buffers cost fresh 196k prompts 6 % (decode flat): off.
+      DS4_POOL_CLASSES: "${DS4_POOL_CLASSES:-0}"
       DS4_COLD_PLAN: "${DS4_COLD_PLAN:-/plans/cold-local.json}"
       DS4_COLD_PROMPT: "${DS4_COLD_PROMPT:-1}"
       DS4_HOT_PIN: "${DS4_HOT_PIN:-1}"

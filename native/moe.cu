@@ -1273,6 +1273,26 @@ __global__ void reduce_rows(const float *rows, const int *offsets, const int *id
     sum[size_t(t) * H + h] = acc;
 }
 // weighted[slot[t]] = sum[t] for tokens with a peer slot (slot >= 0).
+// `DS4_HALF_COLLECT=1`: the peer's per-token sums cross the link as FP16
+// (saturated to the FP16 range) and widen back on the primary. The primary's
+// `finish` rounds the K-slot total to BF16, so the 11-bit sum rounding is far
+// below the output rounding; a separate output class (quality-probed).
+static bool half_collect() {
+    static const bool on = [] { const char *v = std::getenv("DS4_HALF_COLLECT"); return v && v[0] == '1'; }();
+    return on;
+}
+__global__ void reduce_rows_h(const float *rows, const int *offsets, const int *ids, __half *sum, int tokens) {
+    int t = blockIdx.y, h = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= tokens || h >= H) return;
+    float acc = 0.f;
+    for (int i = offsets[t]; i < offsets[t + 1]; ++i) acc += rows[size_t(ids[i]) * H + h];
+    sum[size_t(t) * H + h] = __float2half_rn(fminf(fmaxf(acc, -65504.f), 65504.f));
+}
+__global__ void scatter_sum_h(const __half *sum, const int *slot, float *weighted, int tokens) {
+    int t = blockIdx.y, h = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= tokens || h >= H || slot[t] < 0) return;
+    weighted[size_t(slot[t]) * H + h] = __half2float(sum[size_t(t) * H + h]);
+}
 __global__ void scatter_sum(const float *sum, const int *slot, float *weighted, int tokens) {
     int t = blockIdx.y, h = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= tokens || h >= H || slot[t] < 0) return;
@@ -1765,18 +1785,26 @@ extern "C" int ds_moe_peer_reduce_dev(PeerEvents *p, const float *peer_rows, flo
     if (!p || !peer_rows || !peer_sum || tokens <= 0) return int(cudaErrorInvalidValue);
     struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
     CHECK(cudaSetDevice(p->peer));
-    reduce_rows<<<dim3((H + 255) / 256, tokens), 256>>>(peer_rows, offsets_dev, ids_dev, peer_sum, tokens);
+    if (half_collect())
+        reduce_rows_h<<<dim3((H + 255) / 256, tokens), 256>>>(peer_rows, offsets_dev, ids_dev,
+                                                             reinterpret_cast<__half *>(peer_sum), tokens);
+    else
+        reduce_rows<<<dim3((H + 255) / 256, tokens), 256>>>(peer_rows, offsets_dev, ids_dev, peer_sum, tokens);
     return int(cudaGetLastError());
 }
 extern "C" int ds_moe_peer_collect_reduced_dev(PeerEvents *p, const float *peer_sum, int tokens, float *compact,
                                                const int *slot_dev, const int *zero_dev, int n_zero, float *weighted) {
     if (!p || !peer_sum || !compact || tokens <= 0) return int(cudaErrorInvalidValue);
     CHECK(cudaSetDevice(p->primary));
-    if (int rc = peer_collect_copy(p, compact, peer_sum, size_t(tokens) * H * sizeof(float))) return rc;
+    const bool h16 = half_collect();
+    if (int rc = peer_collect_copy(p, compact, peer_sum, size_t(tokens) * H * (h16 ? sizeof(__half) : sizeof(float)))) return rc;
     if (n_zero > 0) {
         zero_slots<<<dim3((H + 255) / 256, n_zero), 256>>>(zero_dev, n_zero, weighted);
         CHECK(cudaGetLastError());
     }
-    scatter_sum<<<dim3((H + 255) / 256, tokens), 256>>>(compact, slot_dev, weighted, tokens);
+    if (h16)
+        scatter_sum_h<<<dim3((H + 255) / 256, tokens), 256>>>(reinterpret_cast<const __half *>(compact), slot_dev, weighted, tokens);
+    else
+        scatter_sum<<<dim3((H + 255) / 256, tokens), 256>>>(compact, slot_dev, weighted, tokens);
     return int(cudaGetLastError());
 }
