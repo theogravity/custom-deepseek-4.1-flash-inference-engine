@@ -713,6 +713,24 @@ pub(super) fn build_shard(cache: &mut DeviceCache, key: Key, slot: *mut c_void) 
     Ok(true)
 }
 
+/// Compare a resident full slot with a fresh synchronous upload of the same
+/// checkpoint bytes; returns the number of mismatching bytes.
+pub(super) fn verify_full(weights: &Weights, key: Key, slot: usize, device: i32) -> Result<usize> {
+    let parts = checkpoint_parts(weights, key)?;
+    let mut reference = ptr::null_mut();
+    cuda(unsafe { ds_slot_alloc(device, &mut reference, SLOT_BYTES) })?;
+    let result = (|| {
+        cuda(unsafe { ds_moe_upload_parts(reference, parts.as_ptr(), 1) })?;
+        let mut mismatch = 0;
+        cuda(unsafe {
+            ds_compare_device(slot as *const c_void, reference, SLOT_BYTES, &mut mismatch)
+        })?;
+        Ok(mismatch)
+    })();
+    unsafe { ds_slot_free(device, reference) };
+    result
+}
+
 /// `DS4_SHARD_VERIFY=N`: compare the first N GPU-built shards with host-built ones.
 pub(super) fn verify_shard(
     weights: &Weights,

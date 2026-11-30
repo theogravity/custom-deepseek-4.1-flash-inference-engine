@@ -1562,9 +1562,19 @@ fn cold_ring() -> i32 {
 /// device's full slots at startup and pin it there (even experts on the
 /// layer owner, odd on the peer, as the expert-parallel split routes them).
 pub(crate) fn load_hot_set(rt: &mut Runtime) -> Result<()> {
-    if std::env::var("DS4_HOT_PIN").as_deref() != Ok("1") {
-        return Ok(());
-    }
+    // 1 = load and pin; 2 = load only (diagnostic: the LFU may evict them).
+    let mode = std::env::var("DS4_HOT_PIN").ok();
+    let pin = match mode.as_deref() {
+        Some("1") => true,
+        Some("2") => false,
+        _ => return Ok(()),
+    };
+    // `DS4_HOT_VERIFY=N`: re-upload every Nth loaded expert and compare bytes.
+    let verify_stride = std::env::var("DS4_HOT_VERIFY")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    let (mut verified, mut mismatched) = (0usize, 0usize);
     ensure!(
         !cold_experts().is_empty(),
         "DS4_HOT_PIN needs DS4_COLD_PLAN"
@@ -1597,8 +1607,19 @@ pub(crate) fn load_hot_set(rt: &mut Runtime) -> Result<()> {
             tp2::warm_expert(&weights, &parts);
             let capacity = cache.capacity(SLOT_BYTES)?;
             let group_start = cache.clock;
-            cache.acquire(&weights, key, capacity, group_start)?;
-            cache.pinned.insert(key);
+            let slot = cache.acquire(&weights, key, capacity, group_start)?;
+            if pin {
+                cache.pinned.insert(key);
+            }
+            #[cfg(feature = "recipe-prefill")]
+            if verify_stride > 0 && loaded % verify_stride == 0 {
+                let bad = tp2::verify_full(&weights, key, slot, device)?;
+                verified += 1;
+                if bad != 0 {
+                    mismatched += 1;
+                    eprintln!("hot verify: layer {layer} expert {expert} device {device}: {bad} bytes differ");
+                }
+            }
             // The upload above is synchronous; these pages are never read again.
             #[cfg(feature = "recipe-prefill")]
             tp2::drop_host_pages(&weights, &parts);
@@ -1640,10 +1661,14 @@ pub(crate) fn load_hot_set(rt: &mut Runtime) -> Result<()> {
         ));
     }
     eprintln!(
-        "hot set: {loaded} experts loaded and pinned in {:.0} s; {}",
+        "hot set: {loaded} experts loaded{} in {:.0} s; {}",
+        if pin { " and pinned" } else { " (not pinned)" },
         started.elapsed().as_secs_f64(),
         per_device.join(", ")
     );
+    if verify_stride > 0 {
+        eprintln!("hot verify: {verified} slots checked, {mismatched} mismatched");
+    }
     Ok(())
 }
 
