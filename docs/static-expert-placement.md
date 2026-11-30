@@ -94,6 +94,24 @@ or better (no reloads after prompts).
   the 82 GiB cache limit the hot set can be ~12,600 experts (18% cold) instead of 66%.
 - Pinning 70 GB shrinks the page cache the LFU churn still depends on, so phase 1 alone looks
   worse than the baseline; only the combination (pinned hot set + ring) is meaningful.
+- The layout changes the prompt arithmetic, not its correctness. The same greedy request gives
+  one byte-exact answer per prompt kernel family: TP2 rank shards (a fresh boot, nothing resident
+  yet), full-slot `project` kernels (a warm production server) and full-slot S8B (this layout).
+  Preloaded slot bytes verified against fresh uploads (1,046 of 10,460, 0 mismatches); decode
+  reproduces a fresh-boot answer exactly when given that boot's prompt KV; layer-boundary syncs
+  and `CUDA_LAUNCH_BLOCKING=1` change nothing. A fresh-boot baseline is therefore the wrong
+  yardstick for bit-identity — compare like with like.
+- Decode is not slower, it is faster when the two arms start from the same state (prefix tier
+  cleared, 7 waves, median of waves 2–7): with the drafter C4 503 / C6 545 vs 480 / 475 for the
+  production config; without the drafter 337 / 392 vs 328 / 360. The earlier "522 vs 605" and the
+  shipped 605 / 574 depend on the persistent prefix tier: its stored C4 prefixes make the model
+  write code-heavier edits (3.7 kB code / 1.3 kB reasoning per edit vs 3.0 / 2.0 with fresh KV),
+  which the drafter accepts far more often. The static layout's prefix namespace is separate, so
+  against that tier it shows 518 / 538 — output text, not engine speed.
+- Found while gating: resident decode launched a GPU's expert kernels even when that GPU had no
+  routes for the layer, running stale or (right after a descriptor-storage growth) uninitialized
+  descriptors — a deterministic Xid 31 after a 7.3k-token prompt on every image back to 18c.
+  Fixed (`300290c`), shipped as round 18d before this layout.
 
 ## Risks
 
