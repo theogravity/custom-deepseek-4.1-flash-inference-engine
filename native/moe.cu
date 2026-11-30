@@ -576,7 +576,7 @@ extern "C" int ds_moe_free_bytes(int device, size_t *free_bytes) {
     if (status != cudaSuccess) return int(status);
     if (slot_async()) {
         cudaMemPool_t pool;
-        cuuint64_t reserved = 0, used = 0;
+        unsigned long long reserved = 0, used = 0;
         if (cudaDeviceGetDefaultMemPool(&pool, device) == cudaSuccess &&
             cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, &reserved) == cudaSuccess &&
             cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used) == cudaSuccess &&
