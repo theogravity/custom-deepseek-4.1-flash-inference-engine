@@ -205,6 +205,14 @@ unsafe extern "C" {
         batch: i32,
         out: *mut f32,
     ) -> i32;
+    fn ds4_attn_sparse_group_bytes(cols: i32, total: i32) -> usize;
+    fn ds4_attn_sparse_fast_group(
+        device: i32,
+        scratch: *mut c_void,
+        tok: *const c_void,
+        total: i32,
+        cols: i32,
+    ) -> i32;
     fn ds4_attn_sparse_fast(
         device: i32,
         scratch: *mut c_void,
@@ -1996,7 +2004,13 @@ pub(crate) fn forward_group(
     };
     let mut o = rt.buffer(q.len())?;
     let mut start = 0;
-    for s in spans {
+    // Decode: the sessions' attention cores are collected into one grouped
+    // launch per kernel; each span's window update and output rotation
+    // follow it.
+    let grouping = group_attn() && !rt.target_prefill;
+    let mut toks: Vec<FastTok> = Vec::new();
+    let mut pending: Vec<(usize, Deferred)> = Vec::new();
+    for (i, s) in spans.iter_mut().enumerate() {
         let count = s.rows * HEADS * DIM;
         let out_ptr = unsafe { o.as_mut_ptr().add(start * HEADS * DIM) };
         if s.error.is_none() {
@@ -2016,13 +2030,18 @@ pub(crate) fn forward_group(
                 }),
                 out_ptr,
                 None,
+                if grouping { Some(&mut toks) } else { None },
             );
-            if let Err(err) = result {
-                if !request_local(&err) {
-                    return Err(err);
+            match result {
+                Ok(Some(d)) => pending.push((i, d)),
+                Ok(None) => {}
+                Err(err) => {
+                    if !request_local(&err) {
+                        return Err(err);
+                    }
+                    *s.error = Some(err);
+                    *s.state = AttentionState::default();
                 }
-                *s.error = Some(err);
-                *s.state = AttentionState::default();
             }
         }
         if s.error.is_some() {
@@ -2032,6 +2051,45 @@ pub(crate) fn forward_group(
             )?;
         }
         start += s.rows;
+    }
+    if !toks.is_empty() {
+        let cols = toks
+            .iter()
+            .map(|t| ((t.span + t.width) as usize).next_multiple_of(64))
+            .max()
+            .unwrap_or(64);
+        // The descriptors travel through the f32 upload path as raw words.
+        let words: Vec<f32> = {
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    toks.as_ptr().cast::<u8>(),
+                    toks.len() * size_of::<FastTok>(),
+                )
+            };
+            bytes
+                .chunks_exact(4)
+                .map(|c| f32::from_bits(u32::from_ne_bytes([c[0], c[1], c[2], c[3]])))
+                .collect()
+        };
+        let tok_dev = rt.to_device(&words)?;
+        let needed = unsafe { ds4_attn_sparse_group_bytes(cols as i32, toks.len() as i32) };
+        let work = scratch(rt, needed)?;
+        cuda_ok(
+            unsafe {
+                ds4_attn_sparse_fast_group(
+                    rt.device,
+                    work,
+                    tok_dev.as_ptr().cast(),
+                    toks.len() as i32,
+                    cols as i32,
+                )
+            },
+            "grouped sparse attention",
+        )?;
+        for (i, d) in pending {
+            let s = &mut spans[i];
+            finish_span(rt, s.state, layer, s.pos, s.rows, d)?;
+        }
     }
     drop((q, kv, qr));
     let down = project(rt, &prefix, "wo_a", &o, batch, 8 * 1024, 8)?;
@@ -2088,7 +2146,9 @@ fn forward_head_parallel(
             q: q_peer.as_mut_ptr(),
             out: o_peer.as_mut_ptr(),
         }),
-    );
+        None,
+    )
+    .map(|_| ());
     if let Err(err) = result {
         if !request_local(&err) {
             return Err(err);
@@ -2124,6 +2184,100 @@ fn forward_head_parallel(
     .context("head-parallel wo_b unavailable")
 }
 
+/// One decode token row of the grouped attention launch (mirrors `FastTok`
+/// in `attention_fast.cuh`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct FastTok {
+    prior: *const u16,
+    current: *const u16,
+    cache: *const c_void,
+    picks: *const i32,
+    sink: *const f32,
+    q: *const f32,
+    out: *mut f32,
+    width: i32,
+    pos: i32,
+    tile: i32,
+    span: i32,
+    decode: i32,
+    pad: i32,
+}
+
+/// `DS4_GROUP_ATTN` (default 0): decode steps run one grouped launch per
+/// attention kernel for all sessions instead of four launches per session.
+pub(crate) fn group_attn() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_GROUP_ATTN").as_deref() == Ok("1"))
+}
+
+/// A span whose attention core was deferred to the grouped launch: its
+/// window update and output rotation run after it (`finish_span`).
+struct Deferred {
+    current: Dev,
+    freqs: *const f32,
+    local_heads: usize,
+    out_ptr: *mut f32,
+}
+
+fn finish_span(
+    rt: &mut Runtime,
+    state: &mut AttentionState,
+    layer: usize,
+    pos: usize,
+    batch: usize,
+    d: Deferred,
+) -> Result<()> {
+    let Deferred {
+        mut current,
+        freqs,
+        local_heads,
+        out_ptr,
+    } = d;
+    let window = state
+        .windows
+        .get_mut(&layer)
+        .ok_or_else(|| state_error("missing attention window"))?;
+    let ring = window.on(rt.device, Some(&mut rt.moe_cache))?;
+    let kept = batch.min(2 * WINDOW);
+    cuda_ok(
+        unsafe {
+            ds4_attn_window(
+                rt.device,
+                ring.ptr.as_ptr(),
+                (pos + batch - kept) as i32,
+                kept as i32,
+                current
+                    .as_mut_ptr()
+                    .cast::<u16>()
+                    .add((batch - kept) * DIM)
+                    .cast(),
+                DEVICE_TO_DEVICE,
+            )
+        },
+        "updating attention window",
+    )?;
+    drop(current);
+    cuda_ok(
+        unsafe {
+            ds4_attn_transform(
+                rt.device,
+                out_ptr,
+                ptr::null_mut(),
+                freqs,
+                local_heads as i32,
+                DIM as i32,
+                32,
+                1,
+                batch as i32,
+            )
+        },
+        "rotating and quantizing attention output",
+    )?;
+    window.next_pos = pos + batch;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_span(
     rt: &mut Runtime,
@@ -2139,7 +2293,8 @@ fn apply_span(
     kv_ptr: *mut f32,
     out_ptr: *mut f32,
     peer: Option<PeerHeads>,
-) -> Result<()> {
+    mut collect: Option<&mut Vec<FastTok>>,
+) -> Result<Option<Deferred>> {
     // Head-parallel prefill: this device owns heads [0, 32) at q_ptr/out_ptr
     // and the peer heads [32, 64); KV-side work stays here.
     let local_heads = if peer.is_some() { HEADS / 2 } else { HEADS };
@@ -2451,11 +2606,42 @@ fn apply_span(
         "head-parallel attention requires the FlashInfer prompt path"
     );
     let mut t = if used_flash { batch } else { 0 };
+    let mut collected = false;
     while t < batch {
         // Short contexts fit the original single CTA per head. Choose by
         // absolute position so a verification block uses the same kernel as
         // decoding each of its tokens separately.
         let use_tensor = fast && pos + t >= 64;
+        if use_tensor && peer.is_none() {
+            if let Some(c) = collect.as_deref_mut() {
+                // The compressed source arrives as a buffer handle; the
+                // kernels need its device data.
+                let cache_data: *const c_void = if values.is_null() {
+                    ptr::null()
+                } else {
+                    unsafe { ds4_attn_data(values) }
+                };
+                for r in t..batch {
+                    c.push(FastTok {
+                        prior: ring.data::<u16>(),
+                        current: current.as_ptr().cast(),
+                        cache: cache_data,
+                        picks: ids.wrapping_add(r * width),
+                        sink,
+                        q: unsafe { q_ptr.add(r * HEADS * DIM) },
+                        out: unsafe { out_ptr.add(r * HEADS * DIM) },
+                        width: width as i32,
+                        pos: window_pos as i32,
+                        tile: r as i32,
+                        span: span as i32,
+                        decode: i32::from(decode),
+                        pad: 0,
+                    });
+                }
+                collected = true;
+                break;
+            }
+        }
         let sparse = if use_tensor {
             ds4_attn_sparse_fast
         } else {
@@ -2500,6 +2686,14 @@ fn apply_span(
         t += n;
     }
 
+    if collected {
+        return Ok(Some(Deferred {
+            current,
+            freqs,
+            local_heads,
+            out_ptr,
+        }));
+    }
     let kept = batch.min(2 * WINDOW);
     cuda_ok(
         unsafe {
@@ -2554,7 +2748,7 @@ fn apply_span(
         )?;
     }
     window.next_pos = pos + batch;
-    Ok(())
+    Ok(None)
 }
 
 /// The peer device's half of the query heads in a head-parallel prompt chunk.
@@ -3056,6 +3250,159 @@ mod tests {
         let buf = GpuBuffer::new(device)?;
         buf.write(host)?;
         Ok(buf)
+    }
+
+    /// The grouped multi-session decode launch reproduces the per-session
+    /// kernels bit for bit: two sessions with different row counts and pick
+    /// widths, real windows (span 128, decode), and a shared compressed cache.
+    #[test]
+    #[ignore = "requires DS4_TEST_DEVICE"]
+    fn cuda_grouped_sparse_fast_matches_per_session() -> Result<()> {
+        let dev: i32 = std::env::var("DS4_TEST_DEVICE")?.parse()?;
+        let sample = |i: usize| {
+            let z = (i as u32).wrapping_mul(0x9e3779b9);
+            let z = (z ^ (z >> 15)).wrapping_mul(0x735a2d97);
+            b16(((z >> 16) as f32 - 32768.) / 24491.)
+        };
+        let mut compressed: Vec<f32> = (0..(512 + 5) * DIM).map(|j| sample(j + 341)).collect();
+        for row in compressed.chunks_exact_mut(DIM) {
+            fp8_qdq(&mut row[..NOPE], 64);
+        }
+        let mut source = Rows::default();
+        pack_values(&compressed, source.packed.for_append());
+        let cache = source.on(dev, None)?;
+        let sinks: Vec<f32> = (0..HEADS).map(|h| sample(h + 119) * 4.).collect();
+        let sink = upload(dev, &sinks)?;
+        let scratch = GpuBuffer::new(dev)?;
+        let span = WINDOW;
+        struct Sess {
+            rows: usize,
+            width: usize,
+            pos: usize,
+            q: GpuBuffer,
+            prior: GpuBuffer,
+            current: GpuBuffer,
+            ids: GpuBuffer,
+            out_ref: GpuBuffer,
+            out_grp: GpuBuffer,
+        }
+        let mut sess = Vec::new();
+        for (k, (rows, width, pos)) in [(5usize, 512usize, 1000usize), (9, 448, 2300), (1, 64, 777)]
+            .into_iter()
+            .enumerate()
+        {
+            let seed = 1000 * k;
+            let to_bf16 = |w: &[f32]| upload(dev, &w.iter().map(|&x| bf16::from_f32(x).to_bits()).collect::<Vec<_>>());
+            let prior: Vec<f32> = (0..2 * WINDOW * DIM).map(|j| sample(j + seed + 3)).collect();
+            let current: Vec<f32> = (0..rows * DIM).map(|j| sample(j + seed + 11)).collect();
+            let queries: Vec<f32> = (0..rows * HEADS * DIM).map(|j| sample(j + seed + 97)).collect();
+            let ids: Vec<i32> = (0..rows * width)
+                .map(|i| {
+                    let (t, j) = (i / width, i % width);
+                    if (t + j + k) % 13 == 0 {
+                        -1
+                    } else {
+                        ((j * 57 + t + k) % (width + 5)) as i32
+                    }
+                })
+                .collect();
+            sess.push(Sess {
+                rows,
+                width,
+                pos,
+                q: upload(dev, &queries)?,
+                prior: to_bf16(&prior)?,
+                current: to_bf16(&current)?,
+                ids: upload(dev, &ids)?,
+                out_ref: upload(dev, &vec![f32::NAN; queries.len()])?,
+                out_grp: upload(dev, &vec![f32::NAN; queries.len()])?,
+            });
+        }
+        for s in &sess {
+            cuda_ok(
+                unsafe {
+                    ds4_attn_sparse_fast(
+                        dev,
+                        scratch.ptr.as_ptr(),
+                        s.q.data(),
+                        s.prior.data(),
+                        s.current.data(),
+                        s.pos as i32,
+                        0,
+                        span as i32,
+                        1,
+                        cache,
+                        s.ids.data(),
+                        s.width as i32,
+                        sink.data(),
+                        s.rows as i32,
+                        s.out_ref.data(),
+                    )
+                },
+                "per-session sparse attention",
+            )?;
+        }
+        let mut toks = Vec::new();
+        let cache_data: *const c_void = unsafe { ds4_attn_data(cache) };
+        for s in &sess {
+            for r in 0..s.rows {
+                toks.push(FastTok {
+                    prior: s.prior.data::<u16>(),
+                    current: s.current.data::<u16>(),
+                    cache: cache_data,
+                    picks: unsafe { s.ids.data::<i32>().add(r * s.width) },
+                    sink: sink.data(),
+                    q: unsafe { s.q.data::<f32>().add(r * HEADS * DIM) },
+                    out: unsafe { s.out_grp.data::<f32>().add(r * HEADS * DIM) },
+                    width: s.width as i32,
+                    pos: s.pos as i32,
+                    tile: r as i32,
+                    span: span as i32,
+                    decode: 1,
+                    pad: 0,
+                });
+            }
+        }
+        let cols = toks
+            .iter()
+            .map(|t| ((t.span + t.width) as usize).next_multiple_of(64))
+            .max()
+            .unwrap();
+        let words: Vec<f32> = {
+            let bytes = unsafe {
+                std::slice::from_raw_parts(toks.as_ptr().cast::<u8>(), toks.len() * size_of::<FastTok>())
+            };
+            bytes
+                .chunks_exact(4)
+                .map(|c| f32::from_bits(u32::from_ne_bytes([c[0], c[1], c[2], c[3]])))
+                .collect()
+        };
+        let tok_dev = upload(dev, &words)?;
+        let scratch2 = GpuBuffer::new(dev)?;
+        let needed = unsafe { ds4_attn_sparse_group_bytes(cols as i32, toks.len() as i32) };
+        unsafe { ds4_attn_prepare_tail(dev, scratch2.ptr.as_ptr(), 0, needed) };
+        cuda_ok(
+            unsafe {
+                ds4_attn_sparse_fast_group(
+                    dev,
+                    scratch2.ptr.as_ptr(),
+                    tok_dev.data(),
+                    toks.len() as i32,
+                    cols as i32,
+                )
+            },
+            "grouped sparse attention",
+        )?;
+        for (k, s) in sess.iter().enumerate() {
+            let n = s.rows * HEADS * DIM;
+            let (mut a, mut b) = (vec![0f32; n], vec![0f32; n]);
+            read(&s.out_ref, &mut a)?;
+            read(&s.out_grp, &mut b)?;
+            let diff = a.iter().zip(&b).filter(|(x, y)| x.to_bits() != y.to_bits()).count();
+            assert_eq!(diff, 0, "session {k}: {diff} of {n} outputs differ");
+            assert!(a.iter().all(|v| v.is_finite()), "session {k}: non-finite reference");
+        }
+        Ok(())
     }
 
     fn read<T: Copy>(buf: &GpuBuffer, host: &mut [T]) -> Result<()> {

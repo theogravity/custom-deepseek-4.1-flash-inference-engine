@@ -988,6 +988,7 @@ mod tests {
     fn target_input_checks_engram_history_and_token_bounds() {
         let mut cache = AttentionState::default();
         let mut item = ForwardItem {
+            home: None,
             cache: &mut cache,
             ids: &[129280, 10, 20, 30, 40],
             pos: 4,

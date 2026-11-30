@@ -441,6 +441,30 @@ extern "C" int ds4_attn_sparse_fast(int dev, void *scratch, const float *queries
     return (int)cudaGetLastError();
 }
 
+extern "C" size_t ds4_attn_sparse_group_bytes(int cols, int total) {
+    return FastWorkspace(cols, 0, total).layout.used;
+}
+// Grouped decode attention over the step's sessions (see FastTok); `cols` is
+// the common padded column count (the maximum over the tokens).
+extern "C" int ds4_attn_sparse_fast_group(int dev, void *scratch, const void *tok, int total, int cols) {
+    TRY(cudaSetDevice(dev));
+    auto *buf = static_cast<Buffer *>(scratch);
+    FastWorkspace work(cols, 0, total);
+    int tiles = work.tiles;
+    TRY(buf->grow(work.layout.used));
+    auto *keys = at<__nv_bfloat16>(buf,work.ko), *probs = at<__nv_bfloat16>(buf,work.po);
+    auto *scores = at<float>(buf,work.so), *scales = at<float>(buf,work.mo), *norm = at<float>(buf,work.no);
+    auto *d = static_cast<const FastTok *>(tok);
+    fast_keys_g<<<dim3(cols,total),block>>>(d, keys);
+    TRY(cudaGetLastError());
+    fast_qk_g<<<dim3(tiles,heads/16,total),block>>>(d, keys, cols, scores);
+    TRY(cudaGetLastError());
+    fast_softmax_g<<<dim3(heads,total),block>>>(d, scores, cols, probs, scales, norm);
+    TRY(cudaGetLastError());
+    fast_pv_g<<<dim3(dim/64,heads/16,total),block>>>(d, keys, probs, scales, norm, cols);
+    return (int)cudaGetLastError();
+}
+
 // Tree verification: `n_tent` tentative node rows in `current` (by node
 // index), `depth[t]` and ancestor bitmasks `anc[t]` (bit j = node j visible,
 // including the node itself). The window has `span - n_tent` committed columns.
