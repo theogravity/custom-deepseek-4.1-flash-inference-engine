@@ -30,6 +30,83 @@ __global__ void fast_keys(const __nv_bfloat16 *prior, const __nv_bfloat16 *curre
     }
 }
 
+// Tree verification (speculative branches): the window columns are the last
+// `span - n_tent` committed positions followed by one column per tentative
+// node (gathered by node index from `current`). A node at depth d sees the
+// committed positions inside its 128-token window and its ancestors (bit j of
+// anc[t] = node j visible). Picks are over committed positions as before.
+__device__ bool fast_valid_tree(int p, int t, int span, int n_tent, int pos, const int *depth,
+                                const unsigned *anc, const int *picks, int width) {
+    const int committed = span - n_tent;
+    if (p < committed) {
+        const int position = pos - committed + p;
+        return position >= 0 && position + win > pos + depth[t];
+    }
+    if (p < span) return (anc[t] >> (p - committed)) & 1u;
+    return p < span + width && picks[t * width + p - span] >= 0;
+}
+
+__global__ void fast_keys_tree(const __nv_bfloat16 *prior, const __nv_bfloat16 *current,
+                               const uint8_t *cache, const int *picks, int width, int pos,
+                               int span, int n_tent, const int *depth, const unsigned *anc,
+                               __nv_bfloat16 *packed) {
+    const int p = blockIdx.x, t = blockIdx.y, committed = span - n_tent;
+    auto *out = packed + (size_t(t) * gridDim.x + p) * dim;
+    const bool valid = fast_valid_tree(p, t, span, n_tent, pos, depth, anc, picks, width);
+    if (valid && p < committed) {
+        const auto *v = window_row(prior, current, pos, pos - committed + p);
+        for (int d = threadIdx.x; d < dim; d += blockDim.x) out[d] = v[d];
+    } else if (valid && p < span) {
+        const auto *v = current + size_t(p - committed) * dim;
+        for (int d = threadIdx.x; d < dim; d += blockDim.x) out[d] = v[d];
+    } else if (valid) {
+        const auto *v = cache + size_t(picks[t * width + p - span]) * 584;
+        for (int d = threadIdx.x; d < dim; d += blockDim.x)
+            out[d] = __float2bfloat16_rn(unpack_value(v, d));
+    } else {
+        for (int d = threadIdx.x; d < dim; d += blockDim.x) out[d] = __float2bfloat16_rn(0.f);
+    }
+}
+
+__global__ void fast_softmax_tree(const float *scores, const int *picks, int width, int pos,
+                                  int span, int n_tent, const int *depth, const unsigned *anc,
+                                  int cols, const float *sink, __nv_bfloat16 *probs,
+                                  float *scales, float *divisors) {
+    const int h = blockIdx.x, t = blockIdx.y, tid = threadIdx.x;
+    const int tiles = cols / 64;
+    const size_t row = size_t(t) * heads + h;
+    __shared__ float s[win+top+64], maxima[(win+top+64)/64], final_max, partial[block/32];
+    for (int p = tid; p < cols; p += block)
+        s[p] = fast_valid_tree(p, t, span, n_tent, pos, depth, anc, picks, width) ? scores[row*cols+p] : -INFINITY;
+    __syncthreads();
+    if (tid < tiles) {
+        float m = -INFINITY;
+        for (int j = 0; j < 64; ++j) m = fmaxf(m, s[tid*64+j]);
+        maxima[tid] = m;
+    }
+    __syncthreads();
+    if (!tid) {
+        float m = -1e30f;
+        for (int j = 0; j < tiles; ++j) { m = fmaxf(m, maxima[j]); maxima[j] = m; }
+        final_max = fmaxf(m, sink[h]);
+    }
+    __syncthreads();
+    if (tid < tiles) scales[row*tiles+tid] = expf(maxima[tid] - final_max);
+    float sum = 0.f;
+    for (int p = tid; p < cols; p += block) {
+        probs[row*cols+p] = __float2bfloat16_rn(expf(s[p] - maxima[p/64]));
+        sum += expf(s[p] - final_max);
+    }
+    sum = warp_sum(sum);
+    if (tid % 32 == 0) partial[tid/32] = sum;
+    __syncthreads();
+    if (!tid) {
+        sum = expf(sink[h] - final_max);
+        for (int j = 0; j < block/32; ++j) sum += partial[j];
+        divisors[row] = sum;
+    }
+}
+
 __device__ __forceinline__ unsigned fast_bf_pair(float a, float b) {
     return unsigned(__bfloat16_as_ushort(__float2bfloat16_rn(a))) |
            (unsigned(__bfloat16_as_ushort(__float2bfloat16_rn(b))) << 16);

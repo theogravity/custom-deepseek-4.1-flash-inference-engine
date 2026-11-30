@@ -419,3 +419,137 @@ fn cuda_sparse_fast_split_kv_merge_matches_single_pass() -> Result<()> {
     }
     Ok(())
 }
+
+// Tree verification attention: node rows with ancestor masks and per-node
+// depth against the host mean oracle (zero query head, zero sink).
+#[test]
+#[ignore = "requires DS4_TEST_DEVICE"]
+fn cuda_sparse_fast_tree_matches_host_mean() -> Result<()> {
+    let dev: i32 = std::env::var("DS4_TEST_DEVICE")?.parse()?;
+    let sample = |i: usize| {
+        let z = (i as u32).wrapping_mul(0x9e3779b9);
+        let z = (z ^ (z >> 15)).wrapping_mul(0x735a2d97);
+        b16(((z >> 16) as f32 - 32768.) / 24491.)
+    };
+    let window = |rows: usize, seed: usize| {
+        let mut v: Vec<f32> = (0..rows * DIM).map(|j| sample(j + seed)).collect();
+        for row in v.chunks_exact_mut(DIM) {
+            fp8_qdq(&mut row[..NOPE], 64);
+        }
+        v
+    };
+    // depth per node and ancestor sets (bit j = node j, including itself)
+    let depth: Vec<i32> = vec![0, 1, 1, 2, 2, 3];
+    let anc: Vec<u32> = vec![
+        0b000001,
+        0b000011,
+        0b000101,
+        0b001011,
+        0b010101,
+        0b110101,
+    ];
+    for (pos, width) in [(313usize, 65usize), (90, 0), (5000, 448)] {
+        let n = depth.len();
+        let committed = pos.min(WINDOW);
+        let span = committed + n;
+        let prior = window(2 * WINDOW, 3);
+        let current = window(n, 11);
+        let compressed = window(width + 5, 341);
+        let mut source = Rows::default();
+        pack_values(&compressed, source.packed.for_append());
+        let cache = source.on(dev, None)?;
+        let to_device_window = |w: &[f32]| {
+            upload(
+                dev,
+                &w.iter()
+                    .map(|&x| bf16::from_f32(x).to_bits())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let prior_gpu = to_device_window(&prior)?;
+        let current_gpu = to_device_window(&current)?;
+        let queries: Vec<f32> = (0..n * HEADS * DIM)
+            .map(|j| if (j / DIM) % HEADS == 0 { 0. } else { sample(j + 97) })
+            .collect();
+        let sinks: Vec<f32> = (0..HEADS)
+            .map(|h| if h == 0 { 0. } else { sample(h + 119) * 4. })
+            .collect();
+        let ids: Vec<i32> = (0..n * width)
+            .map(|i| {
+                let (t, j) = (i / width, i % width);
+                if (t + j) % 7 == 0 {
+                    -1
+                } else {
+                    ((j * 57 + t) % (width + 5)) as i32
+                }
+            })
+            .collect();
+        let q = upload(dev, &queries)?;
+        let sink = upload(dev, &sinks)?;
+        let ids_gpu = upload(dev, &ids)?;
+        let depth_gpu = upload(dev, &depth)?;
+        let anc_gpu = upload(dev, &anc)?;
+        let out = upload(dev, &vec![f32::NAN; queries.len()])?;
+        let scratch = GpuBuffer::new(dev)?;
+        cuda_ok(
+            unsafe {
+                ds4_attn_sparse_fast_tree(
+                    dev,
+                    scratch.ptr.as_ptr(),
+                    q.data(),
+                    prior_gpu.data(),
+                    current_gpu.data(),
+                    pos as i32,
+                    span as i32,
+                    n as i32,
+                    depth_gpu.data(),
+                    anc_gpu.data(),
+                    cache,
+                    if width > 0 { ids_gpu.data() } else { ptr::null() },
+                    width as i32,
+                    sink.data(),
+                    n as i32,
+                    out.data(),
+                )
+            },
+            "tree sparse attention",
+        )?;
+        let mut actual = vec![0f32; queries.len()];
+        read(&out, &mut actual)?;
+        for t in 0..n {
+            let mut mean = [0f32; DIM];
+            let mut count = 1usize; // the zero sink
+            let mut add = |row: &[f32]| {
+                for (a, b) in mean.iter_mut().zip(row) {
+                    *a += b;
+                }
+                count += 1;
+            };
+            for p in 0..committed {
+                let position = pos - committed + p;
+                if position + WINDOW > pos + depth[t] as usize {
+                    add(&prior[(position % (2 * WINDOW)) * DIM..][..DIM]);
+                }
+            }
+            for j in 0..n {
+                if (anc[t] >> j) & 1 == 1 {
+                    add(&current[j * DIM..][..DIM]);
+                }
+            }
+            for &id in &ids[t * width..(t + 1) * width] {
+                if id >= 0 {
+                    add(&compressed[id as usize * DIM..][..DIM]);
+                }
+            }
+            let mut worst = 0f32;
+            for (j, a) in mean.into_iter().enumerate() {
+                let b = actual[t * HEADS * DIM + j];
+                assert!(b.is_finite(), "non-finite output pos={pos} node={t}");
+                worst = worst.max((a / count as f32 - b).abs());
+            }
+            assert!(worst < 0.004, "tree mean pos={pos} node={t}: worst diff {worst} over {count} rows");
+        }
+        eprintln!("tree attention pos={pos} width={width}: {n} nodes match the host mean");
+    }
+    Ok(())
+}

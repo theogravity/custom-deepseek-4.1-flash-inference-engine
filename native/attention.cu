@@ -439,6 +439,32 @@ extern "C" int ds4_attn_sparse_fast(int dev, void *scratch, const float *queries
     return (int)cudaGetLastError();
 }
 
+// Tree verification: `n_tent` tentative node rows in `current` (by node
+// index), `depth[t]` and ancestor bitmasks `anc[t]` (bit j = node j visible,
+// including the node itself). The window has `span - n_tent` committed columns.
+extern "C" int ds4_attn_sparse_fast_tree(int dev, void *scratch, const float *queries, const uint16_t *prior,
+        const uint16_t *current, int pos, int span, int n_tent, const int *depth, const unsigned *anc,
+        const void *cache, const int *ids, int width, const float *sinks, int batch, float *out) {
+    if (n_tent <= 0 || n_tent > 32 || span < n_tent || batch != n_tent) return (int)cudaErrorInvalidValue;
+    TRY(cudaSetDevice(dev));
+    auto *buf = static_cast<Buffer *>(scratch);
+    FastWorkspace work(span,width,batch);
+    int cols=work.cols, tiles=work.tiles;
+    TRY(buf->grow(work.layout.used));
+    auto *keys = at<__nv_bfloat16>(buf,work.ko), *probs = at<__nv_bfloat16>(buf,work.po);
+    auto *scores = at<float>(buf,work.so), *scales = at<float>(buf,work.mo), *norm = at<float>(buf,work.no);
+    const auto *kv = width ? static_cast<const uint8_t *>(static_cast<const Buffer *>(cache)->ptr) : nullptr;
+    fast_keys_tree<<<dim3(cols,batch),block>>>(reinterpret_cast<const __nv_bfloat16 *>(prior),
+        reinterpret_cast<const __nv_bfloat16 *>(current),kv,ids,width,pos,span,n_tent,depth,anc,keys);
+    TRY(cudaGetLastError());
+    fast_qk<<<dim3(tiles,heads/16,batch),block>>>(queries,keys,cols,scores);
+    TRY(cudaGetLastError());
+    fast_softmax_tree<<<dim3(heads,batch),block>>>(scores,ids,width,pos,span,n_tent,depth,anc,cols,sinks,probs,scales,norm);
+    TRY(cudaGetLastError());
+    fast_pv<<<dim3(dim/64,heads/16,batch),block>>>(keys,probs,scales,norm,cols,out);
+    return (int)cudaGetLastError();
+}
+
 // Partial pass over a key subset (context-parallel attention): the same
 // pipeline, but it exports per (row, head) the maximum and divisor and leaves
 // the output unnormalized (fp32). A pass that must not see the sink passes

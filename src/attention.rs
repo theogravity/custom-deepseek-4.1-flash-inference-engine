@@ -222,6 +222,24 @@ unsafe extern "C" {
         batch: i32,
         out: *mut f32,
     ) -> i32;
+    fn ds4_attn_sparse_fast_tree(
+        device: i32,
+        scratch: *mut c_void,
+        q: *const f32,
+        prior: *const u16,
+        current: *const u16,
+        pos: i32,
+        span: i32,
+        n_tent: i32,
+        depth: *const i32,
+        anc: *const u32,
+        kv: *const c_void,
+        selected: *const i32,
+        width: i32,
+        sink: *const f32,
+        batch: i32,
+        out: *mut f32,
+    ) -> i32;
     fn ds4_attn_sparse_fast_partial(
         device: i32,
         scratch: *mut c_void,
