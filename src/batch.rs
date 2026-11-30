@@ -432,6 +432,7 @@ impl Model {
             if let Some(engram) = gathered.take() {
                 engram.apply(&mut self.rt, &mut h)?;
                 self.rt.debug_sync(&format!("engram layer {layer}"))?;
+                self.rt.trace_act(&format!("engram layer {layer}"), &h)?;
             }
             if capture && layer >= 37 {
                 if layer == 37 {
@@ -466,6 +467,7 @@ impl Model {
             crate::runtime::phase::add(crate::runtime::phase::ATTENTION, t);
             self.rt
                 .debug_sync(&format!("attention layer {layer} rows {rows}"))?;
+            self.rt.trace_act(&format!("attention layer {layer}"), &y)?;
             if errors.iter().all(Option::is_some) {
                 return Ok(errors.into_iter().map(|e| Err(e.unwrap())).collect());
             }
@@ -496,7 +498,9 @@ impl Model {
             crate::runtime::phase::add(crate::runtime::phase::MOE, t);
             self.rt
                 .debug_sync(&format!("moe layer {layer} rows {rows}"))?;
+            self.rt.trace_act(&format!("moe layer {layer}"), &y)?;
             residual::expand(&self.rt, &mut h, &y, &mix, rows)?;
+            self.rt.trace_act(&format!("residual layer {layer}"), &h)?;
         }
 
         for (s, error) in items.iter_mut().zip(&errors) {

@@ -530,6 +530,26 @@ impl Runtime {
         Ok(())
     }
 
+    /// `DS4_ACT_TRACE=1` (diagnostic): print a checksum of a device tensor.
+    pub(crate) fn trace_act(&self, label: &str, t: &Dev) -> Result<()> {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var("DS4_ACT_TRACE").as_deref() == Ok("1")) {
+            return Ok(());
+        }
+        let host = self.to_host(t)?;
+        let (mut sum, mut abs, mut hash) = (0f64, 0f64, 0xcbf29ce484222325u64);
+        for &v in &host {
+            sum += v as f64;
+            abs += (v as f64).abs();
+            hash = (hash ^ v.to_bits() as u64).wrapping_mul(0x100000001b3);
+        }
+        eprintln!(
+            "act-trace {label}: n={} sum={sum:.6e} abs={abs:.6e} hash={hash:016x}",
+            host.len()
+        );
+        Ok(())
+    }
+
     pub(crate) fn debug_sync(&self, stage: &str) -> Result<()> {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if !*ON.get_or_init(|| std::env::var("DS4_DEBUG_SYNC").as_deref() == Ok("1")) {
