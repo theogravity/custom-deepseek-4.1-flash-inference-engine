@@ -820,7 +820,8 @@ extern "C" int ds_slot_table_read(int device, const void *table, int entries, un
 template <int E, int K>
 __global__ void build_decode_descriptors(const float *packed, int batch, const unsigned long long *slots,
                                          int parity, int div, int staged, int job_size, Job *jobs,
-                                         RoutedRow *rows, int *counts, int max_jobs, int max_rows) {
+                                         RoutedRow *rows, int *counts, int max_jobs, int max_rows,
+                                         int skip_missing, int *dest) {
     __shared__ int count[E];
     __shared__ int row_off[E];
     __shared__ int job_off[E];
@@ -835,6 +836,12 @@ __global__ void build_decode_descriptors(const float *packed, int batch, const u
         for (int t = 0; t < batch; ++t)
             for (int k = 0; k < K; ++k)
                 if (__float_as_int(packed[(size_t(t) * K + k) * 2]) == e) ++c;
+    // `skip_missing`: routes to experts without a slot are left out of the
+    // lists (the host runs them after a fix-up upload) and counted instead.
+    if (skip_missing && c > 0 && slots[e] == 0ull) {
+        atomicAdd(&missing, c);
+        c = 0;
+    }
     count[e] = c;
     __syncthreads();
     // Exclusive prefix sums (serial on thread 0; E is small).
@@ -866,6 +873,7 @@ __global__ void build_decode_descriptors(const float *packed, int batch, const u
                 row.token = t;
                 row.output = staged ? r : t * K + rank;
                 row.weight = __half2float(__float2half(packed[(size_t(t) * K + k) * 2 + 1]));
+                if (dest) dest[r] = t * K + rank;
                 rows[r++] = row;
             }
         }
@@ -902,12 +910,13 @@ __global__ void build_decode_descriptors(const float *packed, int batch, const u
 
 extern "C" int ds_moe_build_decode(const float *packed, int batch, int experts, int top_k,
                                    const void *slots, int parity, int div, int staged, int job_size,
-                                   void *jobs, void *rows, int *counts, int max_jobs, int max_rows) {
+                                   void *jobs, void *rows, int *counts, int max_jobs, int max_rows,
+                                   int skip_missing, int *dest) {
     if (!packed || !slots || !jobs || !rows || !counts || batch <= 0 || div <= 0) return int(cudaErrorInvalidValue);
     if (experts == 384 && top_k == 6)
         build_decode_descriptors<384, 6><<<1, 384>>>(packed, batch,
             static_cast<const unsigned long long *>(slots), parity, div, staged, job_size,
-            static_cast<Job *>(jobs), static_cast<RoutedRow *>(rows), counts, max_jobs, max_rows);
+            static_cast<Job *>(jobs), static_cast<RoutedRow *>(rows), counts, max_jobs, max_rows, skip_missing, dest);
     else
         return int(cudaErrorInvalidValue);
     return int(cudaGetLastError());
@@ -1479,6 +1488,47 @@ extern "C" int ds_moe_peer_collect(PeerEvents *p, const float *peer_output, floa
         CHECK(cudaGetLastError());
     }
     return 0;
+}
+
+// Per-device pinned mirror of the decode descriptor counts, recorded right
+// after the builder so the host learns about misses while the kernels run.
+namespace {
+struct CountsMirror { int *host = nullptr; cudaEvent_t ready = nullptr; };
+CountsMirror counts_mirrors[16];
+}
+extern "C" int ds_desc_counts_begin(int device, const int *counts_dev) {
+    if (device < 0 || device >= 16 || !counts_dev) return int(cudaErrorInvalidValue);
+    int old; CHECK(cudaGetDevice(&old));
+    CHECK(cudaSetDevice(device));
+    CountsMirror &m = counts_mirrors[device];
+    if (!m.host) CHECK(cudaMallocHost(&m.host, 16 * sizeof(int)));
+    if (!m.ready) CHECK(cudaEventCreateWithFlags(&m.ready, cudaEventDisableTiming));
+    auto rc = cudaMemcpyAsync(m.host, counts_dev, 4 * sizeof(int), cudaMemcpyDeviceToHost, nullptr);
+    if (rc == cudaSuccess) rc = cudaEventRecord(m.ready, nullptr);
+    cudaSetDevice(old);
+    return int(rc);
+}
+extern "C" int ds_desc_counts_wait(int device, int *out) {
+    if (device < 0 || device >= 16 || !out) return int(cudaErrorInvalidValue);
+    CountsMirror &m = counts_mirrors[device];
+    if (!m.ready) return int(cudaErrorInvalidValue);
+    CHECK(cudaEventSynchronize(m.ready));
+    for (int i = 0; i < 4; ++i) out[i] = m.host[i];
+    return 0;
+}
+
+// Collect with device-resident destinations (written by the builder).
+__global__ void scatter_peer_dev(const int *dest, const float *compact, float *weighted) {
+    size_t c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c < H) weighted[size_t(dest[blockIdx.y]) * H + c] = compact[size_t(blockIdx.y) * H + c];
+}
+extern "C" int ds_moe_peer_collect_dev(PeerEvents *p, const float *peer_output, float *compact,
+                                        const int *dest_dev, int rows, float *weighted) {
+    if (rows <= 0) return 0;
+    CHECK(cudaSetDevice(p->primary));
+    if (int rc = peer_collect_copy(p, compact, peer_output, size_t(rows) * H * sizeof(float))) return rc;
+    scatter_peer_dev<<<dim3((H + 255) / 256, rows), 256>>>(dest_dev, compact, weighted);
+    return int(cudaGetLastError());
 }
 
 // ---------------------------------------------------------------------------
