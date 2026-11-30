@@ -169,6 +169,122 @@ __global__ void prepare(const float *h, float *mix, const float *projection,
   }
 }
 
+// Fused residual expand of one branch and the prepare of the next. The new
+// streams are computed in registers and written once; the collapsed input,
+// the energies and the normalized output follow in prepare's exact order.
+// The next branch's mix update needs the hyper-connection projection of the
+// new streams (a GEMM between the two kernels), so it runs in mix_update.
+template <bool ParallelRms>
+__global__ void expand_prepare(float *h, const float *x, const float *mix, const float *norm,
+                               float *out, float *h_inv_out) {
+  const int t = blockIdx.x;
+  const int tid = threadIdx.x;
+  h += t * channels * width;
+  x += t * width;
+  mix += t * controls;
+  out += t * width;
+  __shared__ float m[controls];
+  __shared__ float squares[ParallelRms ? 1 : width];
+  __shared__ float warp_h[threads / 32], warp_collapsed[threads / 32];
+  __shared__ float h_inv, collapsed_inv;
+  if (tid < controls)
+    m[tid] = mix[tid];
+  __syncthreads();
+  float fresh[channels][width / threads];
+#pragma unroll
+  for (int j = 0; j < width / threads; ++j) {
+    const int d = tid + j * threads;
+    const float y = x[d];
+    float old[channels];
+#pragma unroll
+    for (int c = 0; c < channels; ++c)
+      old[c] = h[c * width + d];
+#pragma unroll
+    for (int c = 0; c < channels; ++c) {
+      float sum = 0.f;
+#pragma unroll
+      for (int k = 0; k < channels; ++k)
+        sum = __fadd_rn(sum, __fmul_rn(old[k], m[8 + channels * k + c]));
+      const float v = bf(__fadd_rn(__fmul_rn(y, m[4 + c]), sum));
+      fresh[c][j] = v;
+      h[c * width + d] = v;
+    }
+  }
+  float values[width / threads] = {};
+  float energy = 0.f;
+#pragma unroll
+  for (int c = 0; c < channels; ++c) {
+    const float p = m[c];
+#pragma unroll
+    for (int j = 0; j < width / threads; ++j) {
+      const float v = fresh[c][j];
+      values[j] = __fadd_rn(values[j], __fmul_rn(p, v));
+      const float square = __fmul_rn(v, v);
+      if constexpr (ParallelRms)
+        energy += square;
+      else
+        squares[tid + j * threads] = square;
+    }
+    if constexpr (!ParallelRms) {
+      __syncthreads();
+      if (tid == 0)
+        energy = add_squares(energy, squares);
+      __syncthreads();
+    }
+  }
+  float collapsed_energy = 0.f;
+#pragma unroll
+  for (int j = 0; j < width / threads; ++j) {
+    float v = bf(values[j]);
+    values[j] = v;
+    const float square = __fmul_rn(v, v);
+    if constexpr (ParallelRms)
+      collapsed_energy += square;
+    else
+      squares[tid + j * threads] = square;
+  }
+  if constexpr (ParallelRms) {
+    energy = warp_sum(energy);
+    collapsed_energy = warp_sum(collapsed_energy);
+    if (tid % 32 == 0) {
+      warp_h[tid / 32] = energy;
+      warp_collapsed[tid / 32] = collapsed_energy;
+    }
+    __syncthreads();
+    if (tid == 0) {
+      energy = collapsed_energy = 0.f;
+#pragma unroll
+      for (int w = 0; w < threads / 32; ++w) {
+        energy += warp_h[w];
+        collapsed_energy += warp_collapsed[w];
+      }
+      h_inv = inverse_rms(energy, channels * width);
+      collapsed_inv = inverse_rms(collapsed_energy, width);
+    }
+  } else {
+    __syncthreads();
+    if (tid == 0) {
+      h_inv = inverse_rms(energy, channels * width);
+      collapsed_inv = inverse_rms(add_squares(0.f, squares), width);
+    }
+  }
+  __syncthreads();
+  if (tid == 0)
+    h_inv_out[t] = h_inv;
+#pragma unroll
+  for (int j = 0; j < width / threads; ++j) {
+    const int d = tid + j * threads;
+    out[d] = bf(__fmul_rn(__fmul_rn(values[j], collapsed_inv), norm[d]));
+  }
+}
+
+// The deferred mix update of expand_prepare, once the projection exists.
+__global__ void mix_update(float *mix, const float *projection, const float *h_inv,
+                           const float *scale, const float *base) {
+  const int t = blockIdx.x;
+  update_mix(projection + t * controls, h_inv[t], scale, base, mix + t * controls);
+}
+
 __global__ void expand(float *h, const float *x, const float *mix) {
   const int t = blockIdx.y;
   const int d = blockIdx.x * blockDim.x + threadIdx.x;
@@ -302,5 +418,26 @@ extern "C" int ds_hc_gather_embed(int device, const void *table, const unsigned 
     return status;
   gather_embed<<<dim3((width + threads - 1) / threads, batch), threads>>>(
       static_cast<const unsigned short *>(table), ids, h);
+  return cudaGetLastError();
+}
+
+extern "C" int ds_hc_expand_prepare(int device, float *h, const float *x, const float *mix,
+                                    const float *norm, float *out, float *h_inv, int batch,
+                                    int parallel_rms) {
+  if (auto status = cudaSetDevice(device); status != cudaSuccess)
+    return status;
+  if (parallel_rms)
+    expand_prepare<true><<<batch, threads>>>(h, x, mix, norm, out, h_inv);
+  else
+    expand_prepare<false><<<batch, threads>>>(h, x, mix, norm, out, h_inv);
+  return cudaGetLastError();
+}
+
+extern "C" int ds_hc_mix_update(int device, float *mix, const float *projection,
+                                const float *h_inv, const float *scale, const float *base,
+                                int batch) {
+  if (auto status = cudaSetDevice(device); status != cudaSuccess)
+    return status;
+  mix_update<<<batch, 64>>>(mix, projection, h_inv, scale, base);
   return cudaGetLastError();
 }

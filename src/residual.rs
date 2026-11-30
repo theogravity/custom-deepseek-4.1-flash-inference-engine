@@ -30,6 +30,26 @@ extern "C" {
         mix: *const f32,
         batch: c_int,
     ) -> c_int;
+    fn ds_hc_expand_prepare(
+        device: c_int,
+        h: *mut f32,
+        x: *const f32,
+        mix: *const f32,
+        norm: *const f32,
+        out: *mut f32,
+        h_inv: *mut f32,
+        batch: c_int,
+        fast: c_int,
+    ) -> c_int;
+    fn ds_hc_mix_update(
+        device: c_int,
+        mix: *mut f32,
+        projection: *const f32,
+        h_inv: *const f32,
+        scale: *const f32,
+        base: *const f32,
+        batch: c_int,
+    ) -> c_int;
     fn ds_hc_final(
         device: c_int,
         h: *const f32,
@@ -230,6 +250,72 @@ pub(crate) fn prepare(
             )
         },
         "prepare residual branch",
+    )?;
+    Ok(input)
+}
+
+/// `DS4_FUSE_RESIDUAL=1`: one kernel expands a branch output into the streams
+/// and prepares the next branch's input (same arithmetic, one pass over h).
+pub(crate) fn fuse_residual() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("DS4_FUSE_RESIDUAL").as_deref() == Ok("1"))
+}
+
+/// `expand(h, y, mix)` followed by `prepare(stem, branch, h, mix)` in one pass
+/// over the streams. The hyper-connection projection of the new streams runs
+/// between the fused kernel and the deferred mix update, exactly as before.
+pub(crate) fn expand_prepare(
+    rt: &mut Runtime,
+    stem: &str,
+    branch: &str,
+    h: &mut Dev,
+    y: &Dev,
+    mix: &mut Dev,
+    batch: usize,
+) -> Result<Dev> {
+    ensure!(
+        h.len() == batch * 4 * DIM && y.len() == batch * DIM && mix.len() == batch * CONTROLS,
+        "invalid fused residual dimensions at {stem}.{branch}"
+    );
+    let norm = rt.vector_ptr(&format!("{stem}.{branch}_norm.weight"), DIM)?;
+    let mut input = rt.buffer(batch * DIM)?;
+    let mut h_inv = rt.buffer(batch)?;
+    checked(
+        unsafe {
+            ds_hc_expand_prepare(
+                rt.device,
+                h.as_mut_ptr(),
+                y.as_ptr(),
+                mix.as_ptr(),
+                norm,
+                input.as_mut_ptr(),
+                h_inv.as_mut_ptr(),
+                batch.try_into()?,
+                fast_rms().into(),
+            )
+        },
+        "expand residual branch and prepare the next",
+    )?;
+    let projection = rt.linear_dev(&format!("{stem}.hc_{branch}_fn"), h, batch, 1)?;
+    ensure!(
+        projection.len() == batch * CONTROLS,
+        "invalid hyper-connection projection at {stem}.{branch}"
+    );
+    let scale = rt.vector_ptr(&format!("{stem}.hc_{branch}_scale"), 3)?;
+    let base = rt.vector_ptr(&format!("{stem}.hc_{branch}_base"), CONTROLS)?;
+    checked(
+        unsafe {
+            ds_hc_mix_update(
+                rt.device,
+                mix.as_mut_ptr(),
+                projection.as_ptr(),
+                h_inv.as_ptr(),
+                scale,
+                base,
+                batch.try_into()?,
+            )
+        },
+        "update residual mix",
     )?;
     Ok(input)
 }

@@ -623,6 +623,11 @@ impl Model {
         let mut mix = residual::initial_mix(&mut self.rt, rows)?;
         crate::runtime::phase::add(crate::runtime::phase::EMBED, t);
         let mut gathered: Option<EngramRows> = None;
+        // Fused residual path: the previous layer's expand already prepared
+        // this layer's attention input (never across an Engram apply, the
+        // layer-20 device move or a decoder skip).
+        let fuse = residual::fuse_residual();
+        let mut prepared: Option<Dev> = None;
         for layer in 0..40 {
             if layer == attention::FIRST_LOCAL_DECODER && skip_decoder && !bounded {
                 for s in items.iter_mut() {
@@ -664,7 +669,10 @@ impl Model {
                 residual::capture(&self.rt, &h, features.as_mut().unwrap(), layer - 37, rows)?;
             }
             let t = crate::runtime::phase::start();
-            let mut x = residual::prepare(&mut self.rt, &stem, "attn", &h, &mut mix, rows)?;
+            let mut x = match prepared.take() {
+                Some(x) => x,
+                None => residual::prepare(&mut self.rt, &stem, "attn", &h, &mut mix, rows)?,
+            };
             crate::runtime::phase::add(crate::runtime::phase::HC_ATTN, t);
             if bounded && layer + 1 == attention::FIRST_LOCAL_DECODER {
                 let [s] = &mut *items else {
@@ -697,7 +705,20 @@ impl Model {
                 return Ok(errors.into_iter().map(|e| Err(e.unwrap())).collect());
             }
             let t = crate::runtime::phase::start();
-            residual::expand(&self.rt, &mut h, &y, &mix, rows)?;
+            let mut fused_ffn = None;
+            if fuse {
+                fused_ffn = Some(residual::expand_prepare(
+                    &mut self.rt,
+                    &stem,
+                    "ffn",
+                    &mut h,
+                    &y,
+                    &mut mix,
+                    rows,
+                )?);
+            } else {
+                residual::expand(&self.rt, &mut h, &y, &mix, rows)?;
+            }
             drop((x, y));
             crate::runtime::phase::add(crate::runtime::phase::EXPAND, t);
             let t = crate::runtime::phase::start();
@@ -715,7 +736,10 @@ impl Model {
             }
             crate::runtime::phase::add(crate::runtime::phase::ENGRAM, t);
             let t = crate::runtime::phase::start();
-            let x = residual::prepare(&mut self.rt, &stem, "ffn", &h, &mut mix, rows)?;
+            let x = match fused_ffn.take() {
+                Some(x) => x,
+                None => residual::prepare(&mut self.rt, &stem, "ffn", &h, &mut mix, rows)?,
+            };
             crate::runtime::phase::add(crate::runtime::phase::RESIDUAL, t);
             let t = crate::runtime::phase::start();
             let y = {
@@ -727,7 +751,26 @@ impl Model {
                 .debug_sync(&format!("moe layer {layer} rows {rows}"))?;
             self.rt.trace_act(&format!("moe layer {layer}"), &y)?;
             let t = crate::runtime::phase::start();
-            residual::expand(&self.rt, &mut h, &y, &mix, rows)?;
+            let next = layer + 1;
+            let next_breaks = next == attention::FIRST_LOCAL_DECODER && skip_decoder && !bounded;
+            let fuse_next = fuse
+                && next < 40
+                && !next_breaks
+                && next != 20
+                && !(matches!(next, 1 | 14) && (engram_rows.is_some() || gathered.is_some()));
+            if fuse_next {
+                prepared = Some(residual::expand_prepare(
+                    &mut self.rt,
+                    &format!("layers.{next}"),
+                    "attn",
+                    &mut h,
+                    &y,
+                    &mut mix,
+                    rows,
+                )?);
+            } else {
+                residual::expand(&self.rt, &mut h, &y, &mix, rows)?;
+            }
             crate::runtime::phase::add(crate::runtime::phase::EXPAND, t);
             self.rt.trace_act(&format!("residual layer {layer}"), &h)?;
         }
