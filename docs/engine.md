@@ -71,6 +71,7 @@ The deployed profile uses the code-tuned DSpark drafter with up to seven proposa
 | `DS4_OWNER_DIV` | `2` | The layer owner runs experts with `expert % div == 0`, the peer the rest; the pinned hot set follows the rule. 2 = even/odd. Larger values measured slower (ledger). |
 | `DS4_PROMPT_GROUPS` | `1` | Slices per device per layer for the static layout's whole-layer prompt group, cut at expert boundaries (deployed: 4). |
 | `DS4_XFER_COLLECT` | `1` | Prompt layers run the peer collect copy on the link's transfer stream, overlapped with the owner's expert kernels. |
+| `DS4_GPU_EMBED` | `0` | Token embeddings are gathered on the GPU from a pinned, mapped copy of the BF16 table (1.23 GiB host RAM, pinned at startup) instead of converted on the host and uploaded per chunk. Bit-identical. Deployed: 1 (round 21: fresh 196k 21.7 → 20.8 s). |
 | `DS4_HALF_STAGE` | `0` | S8B prompt layers stage the owner's activation to the peer as half (rounded once on the owner; the S8B path rounds it anyway). Round 20c: −2–3 % on fresh prompts, bit-identical output. |
 | `DS4_PEER_REDUCE` | 1 | On the full-slot prompt path the peer sums its expert outputs per token before the collect (batch × H floats cross instead of rows × H). Deterministic; the K-way sum order differs from the serial finish |
 | `DS4_EXPERT_STATS` | unset | Path for per-(layer, expert) routing counts (decode and prompt rows), written every 60 s; input for `tools/make_plan.py` |

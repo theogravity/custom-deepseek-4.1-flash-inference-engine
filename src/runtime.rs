@@ -167,7 +167,14 @@ pub(crate) mod phase {
     pub(crate) const CAP_EVICT: usize = 28;
     pub(crate) const CAP_RECLAIMED: usize = 29;
     pub(crate) const COLD_HITS: usize = 30;
-    const NAMES: [&str; 31] = [
+    pub(crate) const EMBED: usize = 31;
+    pub(crate) const ENGRAM_WAIT: usize = 32;
+    pub(crate) const ENGRAM_APPLY: usize = 33;
+    pub(crate) const MOVE20: usize = 34;
+    pub(crate) const HC_ATTN: usize = 35;
+    pub(crate) const EXPAND: usize = 36;
+    pub(crate) const TAIL: usize = 37;
+    const NAMES: [&str; 38] = [
         "attention",
         "moe",
         "router_wait",
@@ -199,8 +206,15 @@ pub(crate) mod phase {
         "cap_evict_sum",
         "cap_reclaimed_x1000",
         "cold_hits_x1000",
+        "embed",
+        "engram_wait",
+        "engram_apply",
+        "move20",
+        "hc_attn",
+        "expand",
+        "tail",
     ];
-    static NS: [AtomicU64; 31] = [const { AtomicU64::new(0) }; 31];
+    static NS: [AtomicU64; 38] = [const { AtomicU64::new(0) }; 38];
     /// Counts appear in the report divided by 1000 (`uploads_x1000_ms` = count).
     pub(crate) fn count(id: usize) {
         if start().is_some() {

@@ -453,6 +453,9 @@ impl Model {
             max_ctx,
             chunk,
         };
+        // Pin the token embedding table before serving so the first prompt
+        // does not pay for it.
+        residual::warm_embed_table(&model.rt)?;
         #[cfg(feature = "recipe-prefill")]
         let mut model = model;
         #[cfg(feature = "recipe-prefill")]

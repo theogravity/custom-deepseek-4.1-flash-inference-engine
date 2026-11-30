@@ -48,6 +48,14 @@ extern "C" {
         batch: c_int,
     ) -> c_int;
     fn ds_hc_broadcast(device: c_int, embeddings: *const f32, h: *mut f32, batch: c_int) -> c_int;
+    fn ds_embed_table(src: *const u8, bytes: usize, out: *mut *const std::ffi::c_void) -> c_int;
+    fn ds_hc_gather_embed(
+        device: c_int,
+        table: *const std::ffi::c_void,
+        ids: *const u32,
+        h: *mut f32,
+        batch: c_int,
+    ) -> c_int;
     fn cudaGetErrorString(code: c_int) -> *const c_char;
 }
 
@@ -59,12 +67,73 @@ fn checked(code: c_int, op: &str) -> Result<()> {
     Ok(())
 }
 
+/// `DS4_GPU_EMBED=1`: gather token embeddings on the device from a pinned copy
+/// of the BF16 table instead of converting and uploading rows on the host.
+fn gpu_embed() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("DS4_GPU_EMBED").as_deref() == Ok("1"))
+}
+
+// One process-wide pinned table (1.3 GiB); both GPUs read it over PCIe.
+static EMBED_TABLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+fn embed_table(rt: &Runtime) -> Result<*const std::ffi::c_void> {
+    if let Some(&p) = EMBED_TABLE.get() {
+        return Ok(p as *const std::ffi::c_void);
+    }
+    let e = rt.weights.tensor("embed.weight")?;
+    let started = std::time::Instant::now();
+    let mut out: *const std::ffi::c_void = std::ptr::null();
+    checked(
+        unsafe { ds_embed_table(e.data.as_ptr(), e.data.len(), &mut out) },
+        "pin token embedding table",
+    )?;
+    eprintln!(
+        "embedding table pinned: {:.2} GiB in {:.1} s",
+        e.data.len() as f64 / (1u64 << 30) as f64,
+        started.elapsed().as_secs_f64()
+    );
+    let _ = EMBED_TABLE.set(out as usize);
+    Ok(out)
+}
+
+/// Pin the embedding table at startup when the device gather is enabled.
+pub(crate) fn warm_embed_table(rt: &Runtime) -> Result<()> {
+    if gpu_embed() {
+        embed_table(rt)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn embed(rt: &mut Runtime, ids: &[u32]) -> Result<Dev> {
     let e = rt.weights.tensor("embed.weight")?;
     ensure!(
         e.dtype == "BF16" && e.shape == [129280, DIM],
         "invalid token embedding"
     );
+    if gpu_embed() {
+        for &id in ids {
+            ensure!((id as usize) < e.shape[0], "invalid embedding token {id}");
+        }
+        let table = embed_table(rt)?;
+        // Token ids travel as raw 32-bit patterns through the f32 upload path.
+        let bits: Vec<f32> = ids.iter().map(|&id| f32::from_bits(id)).collect();
+        let ids_dev = rt.to_device(&bits)?;
+        let mut h = rt.buffer(ids.len() * 4 * DIM)?;
+        checked(
+            unsafe {
+                ds_hc_gather_embed(
+                    rt.device,
+                    table,
+                    ids_dev.as_ptr().cast(),
+                    h.as_mut_ptr(),
+                    ids.len().try_into()?,
+                )
+            },
+            "gather token embeddings",
+        )?;
+        return Ok(h);
+    }
     let mut values = Vec::with_capacity(ids.len() * DIM);
     for &id in ids {
         ensure!((id as usize) < e.shape[0], "invalid embedding token {id}");

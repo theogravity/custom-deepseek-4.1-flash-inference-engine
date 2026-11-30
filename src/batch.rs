@@ -618,8 +618,10 @@ impl Model {
         let capture = items.iter().any(|s| s.capture_features);
         let mut features = None;
         self.rt.layer(0)?;
+        let t = crate::runtime::phase::start();
         let mut h = residual::embed(&mut self.rt, ids)?;
         let mut mix = residual::initial_mix(&mut self.rt, rows)?;
+        crate::runtime::phase::add(crate::runtime::phase::EMBED, t);
         let mut gathered: Option<EngramRows> = None;
         for layer in 0..40 {
             if layer == attention::FIRST_LOCAL_DECODER && skip_decoder && !bounded {
@@ -630,24 +632,30 @@ impl Model {
             }
             let stem = format!("layers.{layer}");
             if layer == 20 {
+                let t = crate::runtime::phase::start();
                 self.rt.layer(layer)?;
                 h = self.rt.move_activation(h)?;
                 mix = self.rt.move_activation(mix)?;
                 self.rt.debug_sync("layer-20 activation move")?;
+                crate::runtime::phase::add(crate::runtime::phase::MOVE20, t);
             }
             if matches!(layer, 1 | 14) {
                 if let Some(source) = &engram_rows {
+                    let t = crate::runtime::phase::start();
                     gathered = Some(
                         source
                             .recv()
                             .context("prefill Engram worker ended early")??,
                     );
+                    crate::runtime::phase::add(crate::runtime::phase::ENGRAM_WAIT, t);
                 }
             }
             if let Some(engram) = gathered.take() {
+                let t = crate::runtime::phase::start();
                 engram.apply(&mut self.rt, &mut h)?;
                 self.rt.debug_sync(&format!("engram layer {layer}"))?;
                 self.rt.trace_act(&format!("engram layer {layer}"), &h)?;
+                crate::runtime::phase::add(crate::runtime::phase::ENGRAM_APPLY, t);
             }
             if capture && layer >= 37 {
                 if layer == 37 {
@@ -655,7 +663,9 @@ impl Model {
                 }
                 residual::capture(&self.rt, &h, features.as_mut().unwrap(), layer - 37, rows)?;
             }
+            let t = crate::runtime::phase::start();
             let mut x = residual::prepare(&mut self.rt, &stem, "attn", &h, &mut mix, rows)?;
+            crate::runtime::phase::add(crate::runtime::phase::HC_ATTN, t);
             if bounded && layer + 1 == attention::FIRST_LOCAL_DECODER {
                 let [s] = &mut *items else {
                     anyhow::bail!("source-only replay expects one prefill");
@@ -686,8 +696,10 @@ impl Model {
             if errors.iter().all(Option::is_some) {
                 return Ok(errors.into_iter().map(|e| Err(e.unwrap())).collect());
             }
+            let t = crate::runtime::phase::start();
             residual::expand(&self.rt, &mut h, &y, &mix, rows)?;
             drop((x, y));
+            crate::runtime::phase::add(crate::runtime::phase::EXPAND, t);
             let t = crate::runtime::phase::start();
             if engram_rows.is_none() && matches!(layer, 0 | 13) {
                 for s in items.iter() {
@@ -714,9 +726,12 @@ impl Model {
             self.rt
                 .debug_sync(&format!("moe layer {layer} rows {rows}"))?;
             self.rt.trace_act(&format!("moe layer {layer}"), &y)?;
+            let t = crate::runtime::phase::start();
             residual::expand(&self.rt, &mut h, &y, &mix, rows)?;
+            crate::runtime::phase::add(crate::runtime::phase::EXPAND, t);
             self.rt.trace_act(&format!("residual layer {layer}"), &h)?;
         }
+        let tail_timer = crate::runtime::phase::start();
 
         for (s, error) in items.iter_mut().zip(&errors) {
             if error.is_some() {
@@ -765,6 +780,7 @@ impl Model {
                     .linear_dev("head.weight", &inputs, logits_to_return, 1)?,
             );
         }
+        crate::runtime::phase::add(crate::runtime::phase::TAIL, tail_timer);
         if items.len() == 1 {
             PEAK_BATCH.fetch_max(1, Ordering::Relaxed);
             return Ok(vec![Ok(Target { logits, features })]);

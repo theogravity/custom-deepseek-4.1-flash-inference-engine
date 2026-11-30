@@ -1,5 +1,6 @@
 // Four-stream manifold hyper-connections. Each token keeps its previous
 // pre-weights until its branch input has been collapsed.
+#include <cstring>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <math_constants.h>
@@ -205,6 +206,21 @@ __global__ void capture_features(const float *h, float *features, int slot) {
   features[(t * 3 + slot) * width + d] = bf(sum / channels);
 }
 
+// Token embeddings gathered straight from the pinned BF16 table (host memory
+// read over PCIe): no host-side conversion or staging copy per chunk.
+__global__ void gather_embed(const unsigned short *table, const unsigned int *ids, float *h) {
+  const int t = blockIdx.y;
+  const int d = blockIdx.x * blockDim.x + threadIdx.x;
+  if (d >= width)
+    return;
+  const unsigned short bits = table[size_t(ids[t]) * width + d];
+  const float x = __uint_as_float(static_cast<unsigned int>(bits) << 16);
+  h += t * channels * width + d;
+#pragma unroll
+  for (int c = 0; c < channels; ++c)
+    h[c * width] = x;
+}
+
 __global__ void broadcast(const float *embedding, float *h) {
   const int t = blockIdx.y;
   const int d = blockIdx.x * blockDim.x + threadIdx.x;
@@ -262,5 +278,29 @@ extern "C" int ds_hc_broadcast(int device, const float *embedding, float *h, int
   if (auto status = cudaSetDevice(device); status != cudaSuccess)
     return status;
   broadcast<<<dim3((width + threads - 1) / threads, batch), threads>>>(embedding, h);
+  return cudaGetLastError();
+}
+
+// Pinned, portable, mapped copy of the token embedding table. Returns the
+// pointer kernels on either GPU use (identical to the host pointer under UVA).
+extern "C" int ds_embed_table(const void *src, size_t bytes, void **out) {
+  void *host = nullptr;
+  if (auto status = cudaHostAlloc(&host, bytes, cudaHostAllocPortable | cudaHostAllocMapped);
+      status != cudaSuccess)
+    return status;
+  memcpy(host, src, bytes);
+  void *dev = nullptr;
+  if (auto status = cudaHostGetDevicePointer(&dev, host, 0); status != cudaSuccess)
+    return status;
+  *out = dev;
+  return cudaSuccess;
+}
+
+extern "C" int ds_hc_gather_embed(int device, const void *table, const unsigned int *ids,
+                                  float *h, int batch) {
+  if (auto status = cudaSetDevice(device); status != cudaSuccess)
+    return status;
+  gather_embed<<<dim3((width + threads - 1) / threads, batch), threads>>>(
+      static_cast<const unsigned short *>(table), ids, h);
   return cudaGetLastError();
 }
