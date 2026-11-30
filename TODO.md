@@ -21,7 +21,7 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
   | round 20d (start) | 477* | 502* | 7.78 / 21.68 s |
   | round 22 | 570 | 542 | 7.44 / 20.59 s |
   | round 23 | 581–585 | 551–554 | (unchanged) |
-  | round 24 (live: + grouped rotations / window writes) | 586–587 | 559–560 | (unchanged) |
+  | round 24 (live: + grouped rotations / window writes, pool classes off) | 588 | 554–560 | 7.50 / 20.63 s |
   | vLLM recipe, base state | 497 | 547 | 4.7 / 14.9 s |
 
   *depressed by host contention during the run (see "traps").
@@ -76,7 +76,7 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
 
 ## Rejected today — do not redo (details in the ledger)
 
-- Fused GEMV (`DS4_FUSED_GEMV`): last-CTA ordered split sum and cooperative grid-sync forms are
+- FP16 peer-sum collect on prompts (`DS4_HALF_COLLECT`): no gain. Fused GEMV (`DS4_FUSED_GEMV`): last-CTA ordered split sum and cooperative grid-sync forms are
   4–25 % slower. Transient pool size classes / eviction (`DS4_POOL_CLASSES`), pinned H2D ring
   (`DS4_PINNED_H2D`): flat (left on, harmless). `DS4_HEAD_PARALLEL_PREFILL=0`: 17–23 % slower.
   `DS4_TP_DENSE=0`: invalid above chunk 512. Single home (`DS4_HOME=0`): flat on prompts and
@@ -86,6 +86,9 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
   FP8 staging: all earlier rows.
 
 ## Traps
+
+- A change measured only on decode can regress prompts: pool size classes were flat on C4/C6
+  but cost fresh 196k +6 %. Run `pt.sh` too for anything that touches allocation or copies.
 
 - Decode numbers taken while a `cargo build`, image build or the quality probe's sandboxes run
   on the host are 15–20 % low. Only compare back-to-back arms on an idle host.
