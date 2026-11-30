@@ -124,3 +124,11 @@ attention diverging once chunk B has run layers 0–2 between A's layers — som
 is shared across layers in a way sequential chunks never exercise. Left off. The prompt-side gap to
 vLLM is therefore kernel time on the owner (attention, dense, S8B experts, copies), not scheduling.
 
+Likely cause of the layer-3 divergence under two-chunk pipelining (03:30): CSA2 shares one compressed
+KV source between several layers (`group = (owner, ratio)`), and `finish_verify` shows the
+compressor combines position pairs (`ratio == 2`) with a pending odd row carried between appends.
+When chunk B's layer-l attention appends its rows to a shared source before chunk A's layer l+1
+reads it, the pair straddling the A/B boundary and the pending-row state differ from the sequential
+order, so A's later layers in that group see different compressed rows. Any interleaving of two
+chunks would need per-chunk compressor state or group-boundary synchronisation.
+
