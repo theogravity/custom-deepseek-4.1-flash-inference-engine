@@ -353,13 +353,15 @@ __global__ void round_bf16(float *data, size_t n) {
 static int mx_splits(int rows, int cols) {
   return std::max(1, std::min(cols / 32, (512 * 64 + rows - 1) / rows));
 }
-// `DS4_FUSED_GEMV` (default 1): the stable split dot and the packed MXFP8
+// `DS4_FUSED_GEMV` (default 0): the stable split dot and the packed MXFP8
 // projections sum their split partials in the same launch (ordered, by the
-// last CTA of each tile) instead of a separate `mx_sum`.
+// last CTA of each tile) instead of a separate `mx_sum`. Measured 4–5 % slower
+// at C4/C6 (2026-11-30): the last CTA's serial sum over ~26 splits is a longer
+// tail than the parallel `mx_sum`, and the FP32 B operand doubles its L2 reads.
 static bool fused_gemv_on() {
   static const bool on = [] {
     const char *v = std::getenv("DS4_FUSED_GEMV");
-    return !v || v[0] != '0';
+    return v && v[0] == '1';
   }();
   return on;
 }
