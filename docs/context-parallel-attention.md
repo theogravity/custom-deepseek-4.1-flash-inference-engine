@@ -81,3 +81,36 @@ also raises the context the engine can hold before swapping.
   only through a conversion path or expire.
 - The two-GPU exchange per layer adds synchronization points; the transfer-stream pattern from
   round 20d (events, no null-stream copies) is the model.
+
+## Re-estimate after phase 0 (2026-11-30, 01:00)
+
+Two facts change the arithmetic. (1) The KV rows are host-resident (`Rows.packed`) and mirrored to
+whichever device asks (`Rows::on(dev)`), so placing halves on each GPU is an upload policy, not a
+format change — phase 1 is cheap. (2) Decode attention is DeepSeek sparse attention: per row it
+gathers a fixed `TOP = 512` selected records plus the 128-token window, independent of context
+length. In the six-client profile attention and indexer together are ~11 % of each GPU's time and
+the dense GEMVs ~8 %; that ~20 % owner-only share is what the peer idles on. Splitting attention
+and dense across the GPUs can at best halve it (~10 %) and pays ~3.9 MB of partial-output
+exchange per layer (~5 % of a step at six clients). **Net decode gain ≈ 5 %, not the 20–40 %
+implied above.** On prompts, attention is already head-parallel and dense already TP; the
+context-parallel split would only change what crosses PCIe.
+
+The phase-0 kernels (`ds4_attn_sparse_fast_partial`, `ds4_attn_merge`, tested) stay in the tree.
+The rest of this plan is not worth weeks for ~5 %.
+
+## What the prompt profile says to do instead: pipeline two chunks
+
+The prompt windows on round 20d show GPU 1 idle 24 % and GPU 2 idle 36 %, mostly one GPU
+waiting for the other's phase of the same chunk (attention/dense on the owner, experts and
+collect on the peer). Two prompt chunks in flight, interleaved layer by layer (chunk B's layer l
+enqueued right after chunk A's layer l; B's attention attends to A's rows through the KV that
+A's layer l appended on the same stream), fill those gaps: while the peer runs A's experts the
+owner runs B's attention. Fixed costs per chunk are negligible against 8,192 rows, unlike the
+two-lane decode. Prerequisite: the host must not block per layer, or B's enqueue waits behind
+A's router read-back — exactly what the device-built descriptors (`DS4_GPU_PROMPT_DESC`, bit-
+identical, in the tree) remove when combined with the count wait moved to the end of the layer
+pair. Costs: a second set of transients (~5 GiB; fall back to one chunk above ~400k tokens),
+cold-expert staging shared between the two chunks of a layer (the ring must serve both before
+recycling slots). Expected: up to the measured idle, i.e. 196k from ~22 s toward ~17 s; decode
+untouched. This is the next item; estimated a few days with the gate suite.
+
