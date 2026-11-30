@@ -157,6 +157,7 @@ unsafe extern "C" {
     ) -> i32;
     fn ds_homes_release(link: *mut c_void, slot: i32, src_dev: i32) -> i32;
     fn ds_homes_zero(device: i32, p: *mut f32, n: usize) -> i32;
+    fn ds_homes_copy(device: i32, dst: *mut f32, src: *const f32, n: usize) -> i32;
     fn ds_homes_add(device: i32, dst: *mut f32, src: *const f32, n: usize) -> i32;
     fn ds_moe_build_decode(
         packed: *const f32,
@@ -3795,7 +3796,7 @@ pub fn forward_two_homes(
         let mut w = rt.buffer(total * K * HIDDEN)?;
         cuda(unsafe { ds_homes_zero(devs[s], w.as_mut_ptr(), w.len()) })?;
         let mut x = rt.buffer(total * HIDDEN)?;
-        rt.copy_into(&mut x, 0, xs[s])?;
+        cuda(unsafe { ds_homes_copy(devs[s], x.as_mut_ptr(), xs[s].as_ptr(), xs[s].len()) })?;
         weighted.push(w);
         shared_out.push(so);
         xc.push(x);

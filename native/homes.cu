@@ -54,13 +54,15 @@ extern "C" int ds_homes_pull(void *link, int slot, int dst_dev, void *dst, int s
     auto *l = static_cast<HomesLink *>(link);
     if (!l || slot < 0 || slot > 1) return int(cudaErrorInvalidValue);
     Restore restore;
-    const int s = side_of(l, src_dev);
+    // Events are recorded only on streams of the device they were created on:
+    // `ready` by the source side, `done` by the consumer side.
+    const int s = side_of(l, src_dev), d = side_of(l, dst_dev);
     CHECK(cudaSetDevice(src_dev));
     CHECK(cudaEventRecord(l->ready[slot][s], nullptr));
     CHECK(cudaSetDevice(dst_dev));
     CHECK(cudaStreamWaitEvent(nullptr, l->ready[slot][s], 0));
     if (bytes) CHECK(cudaMemcpyPeerAsync(dst, dst_dev, src, src_dev, bytes, nullptr));
-    CHECK(cudaEventRecord(l->done[slot][s], nullptr));
+    CHECK(cudaEventRecord(l->done[slot][d], nullptr));
     return 0;
 }
 
@@ -70,9 +72,19 @@ extern "C" int ds_homes_release(void *link, int slot, int src_dev) {
     auto *l = static_cast<HomesLink *>(link);
     if (!l || slot < 0 || slot > 1) return int(cudaErrorInvalidValue);
     Restore restore;
+    // The consumer (the other side) recorded `done` after its pull.
     const int s = side_of(l, src_dev);
     CHECK(cudaSetDevice(src_dev));
-    CHECK(cudaStreamWaitEvent(nullptr, l->done[slot][s], 0));
+    CHECK(cudaStreamWaitEvent(nullptr, l->done[slot][1 - s], 0));
+    return 0;
+}
+
+// Stream-ordered device-to-device copy on the device's null stream (the
+// synchronous cudaMemcpy would drain the stream and stall the host).
+extern "C" int ds_homes_copy(int device, float *dst, const float *src, size_t n) {
+    Restore restore;
+    CHECK(cudaSetDevice(device));
+    CHECK(cudaMemcpyAsync(dst, src, n * sizeof(float), cudaMemcpyDeviceToDevice, nullptr));
     return 0;
 }
 
