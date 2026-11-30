@@ -1,0 +1,74 @@
+# Design: context-parallel attention and tensor-parallel dense (both GPUs in every layer)
+
+Status: design, 2026-11-30. Not started. Follows `static-expert-placement.md` ("Where the remaining
+time goes"): the remaining prompt and decode gaps to vLLM are the owner-only phases of each layer
+(attention, dense, router, residual) during which the peer GPU idles — 42 % of a six-client decode
+window, ~20 % of a prompt chunk.
+
+## Why not the obvious (vLLM's) layout
+
+vLLM runs tensor parallelism over everything and, for MLA, replicates the compressed KV on both
+ranks. Here that does not fit: the KV record is 584 bytes per token per layer (fp8 latent + BF16
+rope) plus a 132-byte indexer key, for the 21 full-attention layers (`FIRST_LOCAL_DECODER = 21`;
+layers 21–39 keep a 128-token window): ~15 KB per token. Six agents at 400k tokens are ~36 GB,
+which today sits almost entirely on GPU 1 (owner of layers 0–19) next to its 65 GiB pinned hot
+set. Replicating it on GPU 2 needs ~36 GB that GPU 2 does not have. Sharding the experts across
+GPUs (rank shards) changes nothing about this phase, measured and reasoned in the static-placement
+doc.
+
+## The layout that fits: shard the context, not the heads
+
+Each GPU keeps the KV (latent + indexer keys) of **alternating 8192-token chunks** of every
+session, for all 40 layers. Memory per GPU halves and is balanced (today GPU 1 carries all of it).
+Attention for a set of query rows runs on both GPUs over their own keys and the two partial results
+are merged (flash-decoding style: per row and head a running max, a sum and an unnormalized output).
+The sparse indexer does the same: each GPU scores its own keys, keeps its local top candidates,
+the two candidate lists are merged into the global top `TOP_BLOCKS` and each GPU attends its share.
+
+Per layer and step the exchange is small: 30 rows × 64 heads × (512 + 2) floats ≈ 3.9 MB per GPU
+in fp32 (half that in fp16) plus ~250 KB of candidate scores — ~1–2 ms per 40-layer step at
+40 GB/s, against today's ~40 ms steps at six clients, and it replaces today's one-way owner
+phase (attention ~0.35 ms per layer at 30 rows, while the peer idles) with two half-size
+attentions in parallel.
+
+Dense projections (q/kv/o, shared expert, router) become tensor-parallel on both GPUs with the
+residual stream replicated: each GPU holds half of every dense weight for all 40 layers (dense is
+a few GiB in total; per GPU it does not grow), the two halves are summed per layer. Experts stay
+expert-parallel on the pinned full slots exactly as today (that split is already balanced and
+weight-bandwidth-optimal); their per-token sums are exchanged symmetrically instead of collected
+to an owner. Engram rows are gathered once on the host and uploaded to both GPUs. Nothing is left
+that only one GPU does per layer.
+
+## Phases (each gated: fresh 60k/196k, agent-turn tails, C4/C6 equal-state, needles, quality suite)
+
+0. **Prototype the split-KV merge for decode.** Partial sparse-MLA attention over a key subset
+   returning (m, l, O) per row and head, a merge kernel, and the candidate-list merge for the
+   indexer. Measure the exchange and merge cost at 1/30/60 rows on both GPUs. Kill criterion:
+   merged decode attention over two halves slower than today's single-GPU attention at 30 rows.
+1. **KV placement by alternating chunk.** Prefill writes each chunk's latent/index keys to the
+   chunk's GPU; the prefix tier stores and restores both halves; the live-disk swap moves whole
+   chunks. Attention still computed by one GPU reading the remote half over PCIe (correctness
+   first, slower) behind a flag.
+2. **Context-parallel decode attention** using phase 0 on phase 1's layout; owner still runs the
+   dense and MoE. Expect the alternation idle to drop from 42 % toward the dense-only share.
+3. **Context-parallel prefill attention**: both GPUs compute partials over their chunks for the
+   current chunk's queries (replaces head-parallel prefill, which reads the owner's KV over PCIe).
+4. **Tensor-parallel dense + replicated residual**: dense weights of all layers sharded on both
+   GPUs, router and norms computed on both, MoE sums exchanged symmetrically; the layer-range
+   ownership (`Runtime::layer`) disappears from the prompt and decode loops.
+
+Estimated effort: phases 0–2 one to two weeks, 3–4 another two to three. Expected outcome: decode
+toward and past vLLM at six clients (today 481 vs 547; our one- and four-client lead is kept),
+prompts toward vLLM's 15 s at 196k (today 22 s), and KV memory balanced across the GPUs, which
+also raises the context the engine can hold before swapping.
+
+## Risks
+
+- Numerics: the merged softmax changes rounding; outputs will form a new class. Gate on needles,
+  GSM8K/HumanEval and the class-comparison tests, not on bit-identity.
+- The sparse indexer's global top-k after a two-way merge must equal the single-GPU top-k when
+  scores are exact; ties must be broken identically on both GPUs (position order).
+- Prefix-tier format change (two halves) needs a namespace bump; old entries stay restorable
+  only through a conversion path or expire.
+- The two-GPU exchange per layer adds synchronization points; the transfer-stream pattern from
+  round 20d (events, no null-stream copies) is the model.
