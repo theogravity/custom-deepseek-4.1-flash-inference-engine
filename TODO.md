@@ -5,7 +5,7 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
 
 ## State
 
-- Production: `dsv41-flash-rust`, image `ds4-flash-rs:tp2-round23-20261130`, launched by
+- Production: `dsv41-flash-rust`, image `ds4-flash-rs:tp2-round24-20261130`, launched by
   `model-cli switch dsv41-flash-rust` from the generated `~/llm/models/dsv41-flash-rust.yml`
   (source of truth: `~/llm/model-cli/templates/models/dsv41-flash-rust.yml`; after editing it run
   `cd ~/llm/model-cli && go run . sync`). Engine deploy profile: `deploy/profiles/tp2-prefill.yml`.
@@ -20,7 +20,8 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
   |---|---|---|---|
   | round 20d (start) | 477* | 502* | 7.78 / 21.68 s |
   | round 22 | 570 | 542 | 7.44 / 20.59 s |
-  | round 23 (live) | 581–585 | 551–554 | (unchanged) |
+  | round 23 | 581–585 | 551–554 | (unchanged) |
+  | round 24 (live: + grouped rotations / window writes) | 586–587 | 559–560 | (unchanged) |
   | vLLM recipe, base state | 497 | 547 | 4.7 / 14.9 s |
 
   *depressed by host contention during the run (see "traps").
