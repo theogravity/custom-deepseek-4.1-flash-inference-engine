@@ -502,6 +502,8 @@ impl Model {
                         attention::forward_dev(&mut self.rt, item.cache, layer, pos, &x_a, na)?
                     };
                     crate::runtime::phase::add(crate::runtime::phase::ATTENTION, t);
+                    self.rt
+                        .trace_act(&format!("A attention layer {layer}"), &y_a)?;
                     residual::expand(
                         &self.rt,
                         h_a.as_mut().unwrap(),
@@ -551,6 +553,8 @@ impl Model {
             crate::runtime::phase::add(crate::runtime::phase::ATTENTION, t);
             self.rt
                 .debug_sync(&format!("attention layer {layer} rows {rows_b}"))?;
+            self.rt
+                .trace_act(&format!("B attention layer {layer}"), &y_b)?;
             residual::expand(&self.rt, &mut h_b, &y_b, &mix_b, rows_b)?;
             drop((x_b, y_b));
             // MoE of A then B.
@@ -560,6 +564,7 @@ impl Model {
                     let _r = crate::runtime::phase::range(c"moe");
                     moe::forward_dev(&mut self.rt, layer, &x_a, na)?
                 };
+                self.rt.trace_act(&format!("A moe layer {layer}"), &y_a)?;
                 residual::expand(&self.rt, h, &y_a, m, na)?;
             }
             let x_b = residual::prepare(&mut self.rt, &stem, "ffn", &h_b, &mut mix_b, rows_b)?;
@@ -570,6 +575,7 @@ impl Model {
             crate::runtime::phase::add(crate::runtime::phase::MOE, t);
             self.rt
                 .debug_sync(&format!("moe layer {layer} rows {rows_b}"))?;
+            self.rt.trace_act(&format!("B moe layer {layer}"), &y_b)?;
             residual::expand(&self.rt, &mut h_b, &y_b, &mix_b, rows_b)?;
         }
         let mut logits = None;

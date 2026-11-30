@@ -114,3 +114,13 @@ cold-expert staging shared between the two chunks of a layer (the ring must serv
 recycling slots). Expected: up to the measured idle, i.e. 196k from ~22 s toward ~17 s; decode
 untouched. This is the next item; estimated a few days with the gate suite.
 
+### Two-chunk pipelining: tried (2026-11-30, 01:10)
+
+Implemented as `forward_layers_two_chunks` (`DS4_PIPELINE_PREFILL=1`) with a router prelaunch so
+chunk B's attention is queued between chunk A's router and A's experts. Result: no gain (8,700 vs
+8,855 tok/s on the same seed); the host's router waits halved but the owner GPU's own stream is the
+critical path and its work is unchanged. Per-lane activation traces also show chunk A's layer-3
+attention diverging once chunk B has run layers 0–2 between A's layers — some attention-cache state
+is shared across layers in a way sequential chunks never exercise. Left off. The prompt-side gap to
+vLLM is therefore kernel time on the owner (attention, dense, S8B experts, copies), not scheduling.
+
