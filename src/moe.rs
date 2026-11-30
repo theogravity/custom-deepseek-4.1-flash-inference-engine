@@ -1710,6 +1710,19 @@ fn half_stage() -> bool {
     *ON.get_or_init(|| std::env::var("DS4_HALF_STAGE").as_deref() == Ok("1"))
 }
 
+/// `DS4_PROMPT_GROUPS` (default 1): slices per device per layer on the static
+/// layout (1 = one whole-layer group).
+fn prompt_groups() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("DS4_PROMPT_GROUPS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&n: &usize| (1..=64).contains(&n))
+            .unwrap_or(1)
+    })
+}
+
 fn cold_prompt() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_COLD_PROMPT").as_deref() == Ok("1"))
@@ -2722,8 +2735,23 @@ impl Placement {
             && cold_prompt()
             && !cold_experts().is_empty()
             && whole_groups();
+        // `DS4_PROMPT_GROUPS=N` (default 1): split the whole-layer group into N
+        // slices at expert boundaries so the GPU starts on the first slice
+        // while the host still builds the rest.
+        let slices = prompt_groups();
+        let total = rows.len();
         while !rows.is_empty() {
-            let n = if whole {
+            let n = if whole && slices > 1 {
+                let target = total.div_ceil(slices).max(1);
+                let mut n = 0;
+                for group in rows.chunk_by(|a, b| a.expert == b.expert) {
+                    if n > 0 && n + group.len() > target {
+                        break;
+                    }
+                    n += group.len();
+                }
+                n.max(1)
+            } else if whole {
                 rows.len()
             } else {
                 group_shape(rows, self.capacity).0
