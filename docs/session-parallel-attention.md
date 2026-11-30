@@ -70,20 +70,44 @@ similarly, C1 unchanged (one home). Prompts: flat except the removed move
 1. **Per-device weight caches** — `matrices`/`upper_rows` keyed by
    `name@device` like `vectors` already are; `linear_dev` uploads on the current
    device when missing. No behaviour change under the layer-staged policy, so
-   zero VRAM change and bit-identical. (Done 2026-11-30, `DS4` default.)
-2. **Home plumbing with one home.** `rt.layer(L)` becomes
-   `rt.stage(L, home)`; attention state creation, prefix restore and snapshots
-   take the home instead of `layer >= 20`; the MoE owner for a row is its home
-   for all layers. With every session homed on GPU 1 the existing asymmetric
-   owner/peer MoE path serves unchanged (owner = GPU 1 for all 40 layers), so
-   this step is testable alone: prompts lose the layer-20 move, decode is
-   expected flat (the alone phases move, they do not shrink). Dense weights for
-   layers 20–39 get uploaded to GPU 1 (+2.5 GiB).
+   zero VRAM change and bit-identical. (Done 2026-11-30: fresh 60k/196k flat,
+   identity, unit tests.)
+2. **Home plumbing with one home.** (Done 2026-11-30 as `DS4_HOME=<0|1>`,
+   default off.) `Runtime::layer` binds every layer to the home; `rt.layer()`
+   was already the single policy point, so attention state, prefix restore,
+   drafter layers and the head-parallel split followed without changes. The
+   expert partition swaps roles on layers whose pinned owner share lives on the
+   other GPU (`primary_has`, device parity codes), so the static hot set stays
+   valid; the layer-20 move is skipped on the same device. Fresh 60k/196k flat
+   (7.40 / 20.64 vs 7.435 / 20.53), deterministic, no extra cold hits.
+   Class: **decode is unchanged** — the peer's per-route outputs are collected
+   into rank-ordered slots (`destinations = token·K + rank`), so the K-way sum
+   does not depend on which device computed an expert. **Prompts form a sibling
+   class** — the peer reduces per token and the sum lands in one rank slot
+   (`scatter_sum`), so swapping the reduced parity changes the fp32 order
+   (greedy 6.2k diverges from `halfQ` after 628 characters). Quality probe
+   (GSM8K-200 / HumanEval-164 vs 98.5 / 97.6 %) running 2026-11-30 03:30.
 3. **Two homes, symmetric MoE.** Alternating admission; per-layer concurrent
-   attention per home; the symmetric x stage / router-on-all-rows / partial-sum
-   exchange from the design. This is where the gain lands. Peer-copy ordering
-   follows the round-16/18b rules (pull on the consumer's null stream, deferred
-   frees, no pushes into another device's transient).
+   attention per home; the symmetric exchange. This is where the gain lands.
+   Decode (the resident path, `forward_resident`) generalises cleanly: today
+   the primary routes its rows on the GPU, `PeerWork::begin` opens the link,
+   `ds_moe_peer_routes` + `ds_moe_peer_stage` pull the packed routes and x to
+   the peer, both devices build descriptors for their parity over the same
+   rows (`ds_moe_build_decode`), run `ds_moe_run_resident`, and
+   `ds_moe_peer_collect` scatters the peer's per-route rows into the primary's
+   rank slots. With two homes each device is primary for its own rows and peer
+   for the other's: two links (h→p, p→h), each device pulls the other's packed
+   routes and x, builds its parity's descriptors over the concatenated rows
+   [own; foreign] — **one expert pass per device per layer**, the property the
+   two-lane pipeline lacked — and runs two collects (its foreign rows out, the
+   other side's rows for its own tokens in). Arithmetic per row is identical to
+   today (rank slots), so decode stays in the production class. The step loop
+   follows the existing two-lane code in `batch.rs` (per-lane h/mix/features),
+   with the lanes on different devices at the same layer and one merged MoE
+   call. Peer-copy ordering follows the round-16/18b rules (pull on the
+   consumer's null stream, deferred frees, no pushes into another device's
+   transient). Prompts keep the one-home MoE (sibling class for sessions homed
+   on the second stage).
 4. **Balance.** Home by load (rows and context), KV budget per GPU, fallback to
    one home when the other GPU is short of VRAM.
 
