@@ -1,0 +1,118 @@
+# Research: what else to try (2026-11-30)
+
+Context: round 20d at GPU base state is 1.5x behind vLLM on fresh long prompts (21.9 vs 14.9 s at
+196k), 12 % behind at six-client decode (481 vs 547), ahead on short agent turns and at one and
+four clients. Every scheduling lever has been measured (device-built descriptors, slicing, owner
+divisor, chunk size, cold ring, two-chunk pipelining, two-lane decode) — none moved the GPU time.
+What follows is what the literature and the other serving stacks do that this engine does not,
+with the engine's own profile numbers (round 20d, nsys) attached.
+
+Kernel-family shares of a 4 s window:
+
+| | prompt (fresh 196k, mid-prompt) GPU 1 / GPU 2 | six-client decode GPU 1 / GPU 2 |
+|---|---|---|
+| experts (S8B / `project`, incl. decode dense GEMVs) | 15.8 / 16.2 % | 36.6 / 37.4 % |
+| **indexer** (lightning-indexer scoring, top-k, key gathers) | **10.5 / 11.4 %** | **6.8 / 8.5 %** |
+| attention proper (sparse MLA) | 7.4 / 7.4 % | 5.6 / 5.9 % |
+| dense (TP GEMMs, quantize, residual expand) | 11.9 / 7.3 % | ~1 % |
+| kernel launches per layer per GPU | ~45 | ~17 |
+
+## 1. The indexer is the long-context tax — and it is tunable without new kernels
+
+The lightning indexer scores every query against the whole causal prefix in each of the 21 full
+layers. In our profile it already costs 1.5x the attention it feeds at ~100k context, and it grows
+linearly with position; in decode it is 7–8.5 % of GPU time. The literature says the same:
+ADIndex finds the indexer "can account for more than 50 % of total prefill GPU time at long
+context"; the Multi-layer Indexer (MLI) paper finds the indexer scan, not the attention, is where
+long-context decode time goes.
+
+- **MLI (no training, no new weights):** adjacent layers select nearly the same tokens, so a layer
+  can reuse the previous indexer layer's selection; the remaining indexers then overlap their
+  layer's attention. Decode +7.9–14.5 % at 128K on V3.2, accuracy within a few points on
+  LongBench/RULER. For us: reuse `state.selected` from layer l−1 on alternate layers (a flag), run
+  the kept indexers concurrently. Prompt gain at 196k likely 5–10 %, decode 3–5 %. **Lossy**: gate
+  on needles, GSM8K-200, HumanEval-164 and the class comparisons; off by default if quality moves.
+- **IndexCache** (drop indexers on some layers, keep a fraction) — same family, same gate.
+- **ADIndex** needs distillation training — not for us.
+- vLLM's work on the same problem: a faster `topKperRow` decode kernel plus a long-context variant,
+  a per-row algorithm choice that fits one CUDA graph (+17 % per-token at 128K decode), and an
+  "indexer overlap via multistream" item still open. Our top-k already runs on the GPU
+  (`DS4_GPU_INDEX=1`); the multistream overlap of indexer and attention is the lossless version of
+  MLI's second half and worth trying first.
+
+## 2. Decode: launch count and host syncs, i.e. CUDA graphs and fusion
+
+vLLM's May-2026 leaderboard post: fusing the small per-layer kernels (norms, RoPE, indexer norm,
+FP8 quantization, KV writes) took them from ~33 kernels per layer toward ~10 and gave 1.28x at
+batch 1; DeepSeek's own serving runs 11 kernels per decode layer. We launch ~17 per layer per GPU
+in decode and the C6 profile shows 28 % idle on each GPU, much of it inter-kernel gaps.
+
+- **Full decode-step CUDA graphs (vLLM `FULL_DECODE_ONLY`, SGLang verify graphs per verification
+  length):** the structural cure for launch gaps. Blockers here: the per-layer host read-back of
+  routes (`forward_resident` still waits to `acquire`), cold-expert misses (host upload), the
+  drafter's variable verification length. The MoE-Prism approach fits us: cut every layer at the
+  attention/MoE boundary, capture the routing-insensitive attention+dense+router segment per batch
+  bucket, keep the MoE eager. The ledger's open item "full decode-step CUDA graph" becomes
+  "attention-segment graphs first". Expected: a good part of the 28 % idle at C1–C4.
+- **Kernel fusion** for the small decode kernels (`prepare`, `mx_sum`, `normalize_rows`, `expand`,
+  quantize): same target, no graph machinery; ~2–3 % per fused pair.
+- **Deferred miss check** for the resident path: launch the device-built decode descriptors and the
+  expert kernels without waiting for routes, read `counts[2]` (missing) at the layer end; with the
+  pinned hot set, ~1.7 misses per step today. Removes the per-layer D2H bubble.
+
+## 3. Speculation: chains are leaving tokens on the table
+
+Our DSpark drafter accepts ~3.4 tokens per round at K=7; K=5 and K=10 were no better. The C2T
+paper measured an MTP-style head on MT-Bench at τ=2.12 with chain drafting versus 3.86 with
+EAGLE-2-style dynamic trees; DeepSeek reports ≥80 % per-position acceptance for MTP-1. Tree
+verification multiplies accepted tokens per step while the extra verify rows are nearly free for a
+weight-bandwidth-bound expert pass (more rows, same distinct experts). vLLM/SGLang trees exist for
+EAGLE; for an MTP/DSpark drafter it needs tree attention masks in verification and a branch
+allocator (our "device-side causal-prefix draft allocator" item). Expected: +30–50 % tokens per
+step at one to four clients, less at six. The largest decode lever on the list; multi-day.
+
+## 4. PCIe traffic on prompts: one-shot push instead of stage+collect
+
+20 % of each GPU's prompt window is copy-only time: half-precision x staging (84 MB), the reduced
+output back (168 MB fp32) and 13 GB per 4 s of cold-expert staging. vLLM TP2 on PCIe uses its
+custom one-shot all-reduce for small messages and NCCL above a threshold; community kernels for
+RTX PRO 6000 PCIe boards report ~7 % decode gains and "remote stores are faster than remote loads".
+For us: let the peer *push* its per-token sums straight into the owner's buffer (one P2P store
+kernel, no collect copy), and quantize the staged activation to FP8 with the S8B scales the recipe
+already computes (half of 84 MB). The earlier direct-peer-write path faulted (round 15) because
+its ordering was wrong, not because the idea is; the transfer-stream pattern from round 20d is the
+template.
+
+## 5. Cold experts on the CPU for the handful of rows they get
+
+Cold experts receive ~0.5 % of prompt routings: about five rows each per chunk, yet each costs a
+12.7 MB PCIe transfer and a side-stream GEMM. Fiddler/Apex/AdaOffload all pick CPU execution for
+low-token-load experts because the transfer costs more than the compute; the recipe ships a CPU
+EXL3 trellis runtime (`cpuexp`, 251 GB/s on this host). 2,471 cold layer-experts per chunk × 12.7 MB
+= 31 GB of host reads ≈ 155 ms per chunk on the CPU, against ~135 ms of PCIe per GPU today — a
+wash on time but it frees the PCIe links (item 4) and the GPU side streams. Worth a prototype only
+after item 4 shows PCIe is still the limiter.
+
+## 6. Things checked and not worth pursuing now
+
+- Tensor-parallel attention (vLLM's layout): needs the KV on both GPUs; ~36 GB at six agents ×
+  400k does not fit beside the pinned hot set (`context-parallel-attention.md`).
+- Context-parallel attention: phase-0 kernels built and tested; decode attention is a fixed
+  512-key gather per row, so splitting it saves ~5 % net — not worth the remaining phases.
+- Two-chunk prompt pipelining, two-lane decode, owner divisor, larger chunks, bigger cold ring:
+  measured, no gain (ledger).
+
+## Recommended order
+
+1. Indexer/attention multistream overlap (lossless), then the MLI alternate-layer reuse behind a
+   flag with the quality gate — both cheap, both target the single biggest long-context cost.
+2. Attention-segment CUDA graphs for decode plus the deferred miss check — the decode idle.
+3. Tree speculation for the DSpark drafter — the largest decode upside, multi-day.
+4. Peer push + FP8 staging for prompts — PCIe time.
+
+Sources: vLLM DeepSeek-V3.2 tracking issue #31473; vLLM blog "vLLM Tops the Artificial Analysis
+Leaderboard" (May 2026); vLLM CUDA Graphs design doc; Multi-layer Indexer (arXiv 2611.03768);
+ADIndex (arXiv 2611.12956); C2T tree construction (arXiv 2502.13652); LK Losses (arXiv 2602.23881);
+Fiddler (ICLR 2025), KTransformers (SOSP'25), Apex (arXiv 2610.23006), AdaOffload (2611.10219),
+PDScope (2610.39216); MoE-Prism (2510.19366); "Every μs Matters" (2607.16100);
+local-inference-lab/rtx6kpro PCIe one-shot all-reduce; DeepSeek-V4.1-Flash paper (2609.19969).
