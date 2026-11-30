@@ -152,3 +152,10 @@ local-inference-lab/rtx6kpro PCIe one-shot all-reduce; DeepSeek-V4.1-Flash paper
 | 4b peer push of sums | The collect already runs on the transfer stream overlapped with the owner's kernels; a remote-store kernel would move the same bytes on the peer's critical path. Not pursued. |
 | 5 CPU cold experts | The recipe's own runtime (`cpuexp`, mailbox + AVX-512 kernels) exists, but its README pays off "from about 180 GB/s on the full socket" with 42-core pools; on this 24-core host the recipe's authors measured CPU prefill experts 15–30 % slower than PCIe (`EXL3_CPU_EXPERTS_PREFILL=0` in the deployed vLLM recipe). Not pursued. |
 
+
+## Morning addendum (2026-11-30, 03:30)
+
+- Round 21 (`DS4_GPU_EMBED=1`): the token embedding gather moved to the GPU from a pinned table — the host conversion + 160 MiB upload was 37 ms of every 8k chunk with both GPUs idle. Fresh 60k / 196k 7.78 / 21.68 → 7.49 / 20.95 s, bit-identical.
+- Round 22 (`DS4_FUSE_RESIDUAL=1`): expand + next-branch prepare fused (one pass over h fewer): 7.52 / 20.86 → 7.44 / 20.59 s, bit-identical.
+- New per-chunk host timers (`embed`, `engram_wait`, `engram_apply`, `move20`, `hc_attn`, `expand`, `tail`) account for the whole chunk now; timers around sync points report GPU queue drain, so size candidates from nsys.
+- The fresh profile: both GPUs idle only 4 % of a prompt chunk; one GPU alone 51 % (decode: 59 %). Item 4 (one-shot push) and the dense-wire question are closed: `DS4_HEAD_PARALLEL_PREFILL=0` is 17–23 % slower, `DS4_TP_DENSE=0` is invalid above chunk 512. The remaining structural lever is session-homed attention with one merged expert pass: `session-parallel-attention.md`.
