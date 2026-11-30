@@ -222,6 +222,36 @@ unsafe extern "C" {
         batch: i32,
         out: *mut f32,
     ) -> i32;
+    fn ds4_attn_sparse_fast_partial(
+        device: i32,
+        scratch: *mut c_void,
+        q: *const f32,
+        prior: *const u16,
+        current: *const u16,
+        pos: i32,
+        tile: i32,
+        span: i32,
+        decode: i32,
+        kv: *const c_void,
+        selected: *const i32,
+        width: i32,
+        sink: *const f32,
+        batch: i32,
+        maxes: *mut f32,
+        divisors: *mut f32,
+        out: *mut f32,
+    ) -> i32;
+    fn ds4_attn_merge(
+        device: i32,
+        m0: *const f32,
+        l0: *const f32,
+        o0: *const f32,
+        m1: *const f32,
+        l1: *const f32,
+        o1: *const f32,
+        entries: i32,
+        out: *mut f32,
+    ) -> i32;
     fn ds4_attn_fp8_query_bytes(rows: i32) -> usize;
     fn ds4_attn_scores(
         device: i32,

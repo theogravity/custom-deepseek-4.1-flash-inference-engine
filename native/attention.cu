@@ -433,9 +433,43 @@ extern "C" int ds4_attn_sparse_fast(int dev, void *scratch, const float *queries
     TRY(cudaGetLastError());
     fast_qk<<<dim3(tiles,heads/16,batch),block>>>(queries,keys,cols,scores);
     TRY(cudaGetLastError());
-    fast_softmax<<<dim3(heads,batch),block>>>(scores,ids,width,pos,tile,span,decode,cols,sinks,probs,scales,norm);
+    fast_softmax<<<dim3(heads,batch),block>>>(scores,ids,width,pos,tile,span,decode,cols,sinks,probs,scales,norm,nullptr);
     TRY(cudaGetLastError());
     fast_pv<<<dim3(dim/64,heads/16,batch),block>>>(keys,probs,scales,norm,cols,out);
+    return (int)cudaGetLastError();
+}
+
+// Partial pass over a key subset (context-parallel attention): the same
+// pipeline, but it exports per (row, head) the maximum and divisor and leaves
+// the output unnormalized (fp32). A pass that must not see the sink passes
+// sinks of -inf. `ds4_attn_merge` combines two passes.
+extern "C" int ds4_attn_sparse_fast_partial(int dev, void *scratch, const float *queries, const uint16_t *prior,
+        const uint16_t *current, int pos, int tile, int span, int decode, const void *cache,
+        const int *ids, int width, const float *sinks, int batch, float *maxes, float *divisors, float *out) {
+    TRY(cudaSetDevice(dev));
+    auto *buf = static_cast<Buffer *>(scratch);
+    FastWorkspace work(span,width,batch);
+    int cols=work.cols, tiles=work.tiles;
+    TRY(buf->grow(work.layout.used));
+    auto *keys = at<__nv_bfloat16>(buf,work.ko), *probs = at<__nv_bfloat16>(buf,work.po);
+    auto *scores = at<float>(buf,work.so), *scales = at<float>(buf,work.mo);
+    const auto *kv = width ? static_cast<const uint8_t *>(static_cast<const Buffer *>(cache)->ptr) : nullptr;
+    fast_keys<<<dim3(cols,batch),block>>>(reinterpret_cast<const __nv_bfloat16 *>(prior),
+        reinterpret_cast<const __nv_bfloat16 *>(current),kv,ids,width,pos,tile,span,decode,keys);
+    TRY(cudaGetLastError());
+    fast_qk<<<dim3(tiles,heads/16,batch),block>>>(queries,keys,cols,scores);
+    TRY(cudaGetLastError());
+    fast_softmax<<<dim3(heads,batch),block>>>(scores,ids,width,pos,tile,span,decode,cols,sinks,probs,scales,divisors,maxes);
+    TRY(cudaGetLastError());
+    fast_pv<<<dim3(dim/64,heads/16,batch),block>>>(keys,probs,scales,nullptr,cols,out);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int ds4_attn_merge(int dev, const float *m0, const float *l0, const float *o0,
+        const float *m1, const float *l1, const float *o1, int entries, float *out) {
+    TRY(cudaSetDevice(dev));
+    const size_t n = size_t(entries) * dim;
+    fast_merge<<<unsigned((n + 255) / 256), 256>>>(m0, l0, o0, m1, l1, o1, entries, out);
     return (int)cudaGetLastError();
 }
 

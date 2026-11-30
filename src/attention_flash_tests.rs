@@ -279,3 +279,143 @@ fn flash_prefill_workspace_bounds_query_tiles_and_repacked_history() {
     );
     assert_eq!(bytes(128, 256, 0, 0), bytes(524288, 256, 524288, 0));
 }
+
+// Context-parallel attention prototype: two partial passes over disjoint
+// halves of the selected keys, merged, against the single pass.
+#[test]
+#[ignore = "requires DS4_TEST_DEVICE"]
+fn cuda_sparse_fast_split_kv_merge_matches_single_pass() -> Result<()> {
+    let dev: i32 = std::env::var("DS4_TEST_DEVICE")?.parse()?;
+    let sample = |i: usize| {
+        let z = (i as u32).wrapping_mul(0x9e3779b9);
+        let z = (z ^ (z >> 15)).wrapping_mul(0x735a2d97);
+        b16(((z >> 16) as f32 - 32768.) / 24491.)
+    };
+    for (rows, width) in [(1usize, 64usize), (9, 512), (30, 512), (61, 448)] {
+        let mut compressed: Vec<f32> = (0..(width + 5) * DIM).map(|j| sample(j + 341)).collect();
+        for row in compressed.chunks_exact_mut(DIM) {
+            fp8_qdq(&mut row[..NOPE], 64);
+        }
+        let mut source = Rows::default();
+        pack_values(&compressed, source.packed.for_append());
+        let cache = source.on(dev, None)?;
+        let queries: Vec<f32> = (0..rows * HEADS * DIM).map(|j| sample(j + 97)).collect();
+        let sinks: Vec<f32> = (0..HEADS).map(|h| sample(h + 119) * 4.).collect();
+        let ids: Vec<i32> = (0..rows * width)
+            .map(|i| {
+                let (t, j) = (i / width, i % width);
+                if (t + j) % 13 == 0 {
+                    -1
+                } else {
+                    ((j * 57 + t) % (width + 5)) as i32
+                }
+            })
+            .collect();
+        // Split by record parity: the two "GPUs" hold alternating records.
+        let ids_a: Vec<i32> = ids.iter().map(|&v| if v >= 0 && v % 2 == 0 { v } else { -1 }).collect();
+        let ids_b: Vec<i32> = ids.iter().map(|&v| if v >= 0 && v % 2 == 1 { v } else { -1 }).collect();
+        let q = upload(dev, &queries)?;
+        let sink = upload(dev, &sinks)?;
+        let no_sink = upload(dev, &vec![f32::NEG_INFINITY; HEADS])?;
+        let dummy_window = upload(dev, &vec![0u16; 2 * WINDOW * DIM])?;
+        let ids_gpu = upload(dev, &ids)?;
+        let ids_a_gpu = upload(dev, &ids_a)?;
+        let ids_b_gpu = upload(dev, &ids_b)?;
+        let out_ref = upload(dev, &vec![f32::NAN; queries.len()])?;
+        let scratch = GpuBuffer::new(dev)?;
+        let (pos, tile, span, decode) = (1000i32, 0i32, 0i32, 1i32);
+        cuda_ok(
+            unsafe {
+                ds4_attn_sparse_fast(
+                    dev,
+                    scratch.ptr.as_ptr(),
+                    q.data(),
+                    dummy_window.data(),
+                    dummy_window.data(),
+                    pos,
+                    tile,
+                    span,
+                    decode,
+                    cache,
+                    ids_gpu.data(),
+                    width as i32,
+                    sink.data(),
+                    rows as i32,
+                    out_ref.data(),
+                )
+            },
+            "single-pass sparse attention",
+        )?;
+        let entries = rows * HEADS;
+        let mut partial = |ids_dev: &GpuBuffer, sinks_dev: &GpuBuffer| -> Result<(GpuBuffer, GpuBuffer, GpuBuffer)> {
+            let m = upload(dev, &vec![f32::NAN; entries])?;
+            let l = upload(dev, &vec![f32::NAN; entries])?;
+            let o = upload(dev, &vec![f32::NAN; queries.len()])?;
+            cuda_ok(
+                unsafe {
+                    ds4_attn_sparse_fast_partial(
+                        dev,
+                        scratch.ptr.as_ptr(),
+                        q.data(),
+                        dummy_window.data(),
+                        dummy_window.data(),
+                        pos,
+                        tile,
+                        span,
+                        decode,
+                        cache,
+                        ids_dev.data(),
+                        width as i32,
+                        sinks_dev.data(),
+                        rows as i32,
+                        m.data(),
+                        l.data(),
+                        o.data(),
+                    )
+                },
+                "partial sparse attention",
+            )?;
+            Ok((m, l, o))
+        };
+        let (ma, la, oa) = partial(&ids_a_gpu, &sink)?;
+        let (mb, lb, ob) = partial(&ids_b_gpu, &no_sink)?;
+        let merged = upload(dev, &vec![f32::NAN; queries.len()])?;
+        cuda_ok(
+            unsafe {
+                ds4_attn_merge(
+                    dev,
+                    ma.data(),
+                    la.data(),
+                    oa.data(),
+                    mb.data(),
+                    lb.data(),
+                    ob.data(),
+                    entries as i32,
+                    merged.data(),
+                )
+            },
+            "merge of two partial passes",
+        )?;
+        let mut reference = vec![0f32; queries.len()];
+        let mut actual = vec![0f32; queries.len()];
+        read(&out_ref, &mut reference)?;
+        read(&merged, &mut actual)?;
+        let scale = reference.iter().fold(0f32, |m, v| m.max(v.abs())).max(1e-6);
+        let mut worst = 0f32;
+        let mut sum = 0f64;
+        for (r, a) in reference.iter().zip(&actual) {
+            assert!(a.is_finite(), "non-finite merged output (rows {rows}, width {width})");
+            let d = (r - a).abs();
+            worst = worst.max(d);
+            sum += d as f64;
+        }
+        let mean = sum / reference.len() as f64;
+        eprintln!(
+            "split-kv rows={rows} width={width}: max|ref|={scale:.4} worst diff={worst:.5} mean diff={mean:.6}"
+        );
+        // Both sides are BF16-rounded outputs of differently associated sums.
+        assert!(worst <= 0.02 * scale + 1e-3, "worst diff {worst} vs scale {scale}");
+        assert!(mean <= 2e-3 * scale as f64, "mean diff {mean} vs scale {scale}");
+    }
+    Ok(())
+}

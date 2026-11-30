@@ -63,9 +63,11 @@ __global__ void fast_qk(const float *queries, const __nv_bfloat16 *keys,
     out[8*cols] = c[2] * rsqrtf(float(dim)); out[8*cols+1] = c[3] * rsqrtf(float(dim));
 }
 
+// `maxes` (optional) receives the per-row final maximum: a partial pass over a
+// key subset exports (max, divisor, unnormalized output) for a later merge.
 __global__ void fast_softmax(const float *scores, const int *picks, int width, int pos,
                              int tile, int span, bool decode, int cols, const float *sink,
-                             __nv_bfloat16 *probs, float *scales, float *divisors) {
+                             __nv_bfloat16 *probs, float *scales, float *divisors, float *maxes) {
     const int h = blockIdx.x, t = blockIdx.y, tid = threadIdx.x;
     const int end = pos + tile + t + 1, nwindow = min(win, end);
     const int first = decode ? span - nwindow : 0;
@@ -100,6 +102,7 @@ __global__ void fast_softmax(const float *scores, const int *picks, int width, i
         sum = expf(sink[h] - final_max);
         for (int j = 0; j < block/32; ++j) sum += partial[j];
         divisors[row] = sum;
+        if (maxes) maxes[row] = final_max;
     }
 }
 
@@ -130,6 +133,25 @@ __global__ void fast_pv(const __nv_bfloat16 *keys, const __nv_bfloat16 *probs,
         acc[2] = fmaf(c[2],sb,acc[2]); acc[3] = fmaf(c[3],sb,acc[3]);
     }
     auto *out = output + row*dim + f + 2*(lane%4);
-    out[0] = bf16(acc[0]/divisors[row]); out[1] = bf16(acc[1]/divisors[row]);
-    out[8*dim] = bf16(acc[2]/divisors[row+8]); out[8*dim+1] = bf16(acc[3]/divisors[row+8]);
+    if (divisors) {
+        out[0] = bf16(acc[0]/divisors[row]); out[1] = bf16(acc[1]/divisors[row]);
+        out[8*dim] = bf16(acc[2]/divisors[row+8]); out[8*dim+1] = bf16(acc[3]/divisors[row+8]);
+    } else {
+        // Partial pass: unnormalized fp32 output relative to this pass's maximum.
+        out[0] = acc[0]; out[1] = acc[1]; out[8*dim] = acc[2]; out[8*dim+1] = acc[3];
+    }
+}
+
+// Merge two partial passes (context-parallel attention): rows*heads entries of
+// (max, divisor) and unnormalized outputs over disjoint key subsets.
+__global__ void fast_merge(const float *m0, const float *l0, const float *o0,
+                           const float *m1, const float *l1, const float *o1,
+                           int entries, float *out) {
+    const size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= size_t(entries) * dim) return;
+    const size_t row = i / dim;
+    const float m = fmaxf(m0[row], m1[row]);
+    const float a = expf(m0[row] - m), b = expf(m1[row] - m);
+    const float l = l0[row] * a + l1[row] * b;
+    out[i] = bf16((o0[i] * a + o1[i] * b) / l);
 }
