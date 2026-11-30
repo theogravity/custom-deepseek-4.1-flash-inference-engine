@@ -551,6 +551,12 @@ impl PrefixCache {
                         eprintln!("KV disk store failed: {e:#}");
                     }
                 }));
+                if cfg!(test) {
+                    // Tests read the file straight after `store`.
+                    if let Some(h) = self.persists.pop() {
+                        let _ = h.join();
+                    }
+                }
             }
         }
         self.remember(key, data);
