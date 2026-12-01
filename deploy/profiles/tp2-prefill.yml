@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round25-20261130}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round26-20261130}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -83,6 +83,9 @@ services:
       DS4_FUSED_FINISH: "${DS4_FUSED_FINISH:-1}"
       DS4_HALF_COLLECT: "${DS4_HALF_COLLECT:-1}"
       DS4_EARLY_STAGE: "${DS4_EARLY_STAGE:-1}"
+      # Round 26: BF16 layer-20 hand-off of h, fused query/output rotation in the prompt flash path.
+      DS4_MOVE_BF16: "${DS4_MOVE_BF16:-1}"
+      DS4_FLASH_ROT: "${DS4_FLASH_ROT:-1}"
       DS4_COLD_PLAN: "${DS4_COLD_PLAN:-/plans/cold-local.json}"
       DS4_COLD_PROMPT: "${DS4_COLD_PROMPT:-1}"
       DS4_HOT_PIN: "${DS4_HOT_PIN:-1}"
