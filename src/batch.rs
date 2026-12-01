@@ -849,16 +849,6 @@ impl Model {
                 None => residual::prepare(&mut self.rt, &stem, "ffn", &h, &mut mix, rows)?,
             };
             crate::runtime::phase::add(crate::runtime::phase::RESIDUAL, t);
-            let t = crate::runtime::phase::start();
-            let y = {
-                let _r = crate::runtime::phase::range(c"moe");
-                moe::forward_dev(&mut self.rt, layer, &x, rows)?
-            };
-            crate::runtime::phase::add(crate::runtime::phase::MOE, t);
-            self.rt
-                .debug_sync(&format!("moe layer {layer} rows {rows}"))?;
-            self.rt.trace_act(&format!("moe layer {layer}"), &y)?;
-            let t = crate::runtime::phase::start();
             let next = layer + 1;
             let next_breaks = next == attention::FIRST_LOCAL_DECODER && skip_decoder && !bounded;
             let fuse_next = fuse
@@ -866,6 +856,27 @@ impl Model {
                 && !next_breaks
                 && next != 20
                 && !(matches!(next, 1 | 14) && (engram_rows.is_some() || gathered.is_some()));
+            let defer = fuse_next && moe::defer_finish() && residual::h_bf16(&self.rt);
+            let t = crate::runtime::phase::start();
+            if defer {
+                moe::arm_deferred_finish(&self.rt, true);
+            }
+            let y = {
+                let _r = crate::runtime::phase::range(c"moe");
+                moe::forward_dev(&mut self.rt, layer, &x, rows)
+            };
+            if defer {
+                moe::arm_deferred_finish(&self.rt, false);
+            }
+            let y = y?;
+            crate::runtime::phase::add(crate::runtime::phase::MOE, t);
+            if std::env::var_os("DS4_ACT_TRACE").is_some() || std::env::var_os("DS4_DEBUG_SYNC").is_some() {
+                moe::flush_deferred_finish(&self.rt)?;
+            }
+            self.rt
+                .debug_sync(&format!("moe layer {layer} rows {rows}"))?;
+            self.rt.trace_act(&format!("moe layer {layer}"), &y)?;
+            let t = crate::runtime::phase::start();
             if fuse_next {
                 prepared = Some(residual::expand_prepare(
                     &mut self.rt,
@@ -876,6 +887,9 @@ impl Model {
                     &mut mix,
                     rows,
                 )?);
+                if defer {
+                    moe::flush_deferred_finish(&self.rt)?;
+                }
             } else {
                 residual::expand(&self.rt, &mut h, &y, &mix, rows)?;
             }

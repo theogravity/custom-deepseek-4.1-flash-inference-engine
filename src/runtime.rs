@@ -338,6 +338,13 @@ fn transient_pool_limit(value: Result<String, std::env::VarError>) -> Result<usi
         / size_of::<f32>())
 }
 impl Pool {
+    /// Free every idle allocation (keeps the peer index cache).
+    pub(crate) fn trim(&mut self) -> usize {
+        let freed = self.elements * 4;
+        self.idle.clear();
+        self.elements = 0;
+        freed
+    }
     pub(crate) fn reclaim(&mut self, bytes: usize) -> usize {
         let mut reclaimed = 0;
         while reclaimed < bytes {
@@ -371,6 +378,15 @@ impl Pool {
 pub(crate) fn pool_classes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_POOL_CLASSES").as_deref() == Ok("1"))
+}
+/// `DS4_POOL_EVICT=1`: a full pool evicts its largest idle allocations that are
+/// bigger than the one being released, so the released one is kept. Without it,
+/// a pool filled by prompt-sized leftovers (any fresh multi-chunk prompt) freed
+/// and re-allocated every decode transient: varied decode C4 ~10 % slower after
+/// one fresh 24k prompt (2026-11-30).
+pub(crate) fn pool_evict() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_POOL_EVICT").as_deref() == Ok("1"))
 }
 pub(crate) fn class_capacity(len: usize) -> usize {
     if len <= 16384 {
@@ -414,7 +430,7 @@ impl Drop for Dev {
             return;
         };
         let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
-        if pool_classes() && a.capacity <= pool.limit {
+        if (pool_classes() || pool_evict()) && a.capacity <= pool.limit {
             // A full pool keeps the most recent working set: drop the largest
             // idle allocations (prompt-sized leftovers) until this one fits,
             // instead of freeing every decode transient on every layer.
@@ -423,6 +439,7 @@ impl Drop for Dev {
                     .idle
                     .iter()
                     .enumerate()
+                    .filter(|(_, x)| pool_classes() || x.capacity > a.capacity)
                     .max_by_key(|(_, x)| x.capacity)
                 else {
                     break;
@@ -712,6 +729,16 @@ impl Runtime {
     /// primary then takes the odd experts and the peer the even ones.
     pub(crate) fn swapped_roles(&self, layer: usize) -> bool {
         self.device != self.stage_owner(layer)
+    }
+    /// Return every pool's idle transient buffers to the device, so the expert
+    /// cache can use that memory again (a prompt grows the pools by evicting
+    /// expert slots; decode then ran ~10 % slower with the memory held idle).
+    pub(crate) fn trim_pools(&mut self) -> usize {
+        let mut freed = 0;
+        for pool in self.pools.values() {
+            freed += pool.lock().unwrap_or_else(|e| e.into_inner()).trim();
+        }
+        freed
     }
     pub fn buffer(&mut self, len: usize) -> Result<Dev> {
         fn buffer_fill() -> Option<c_int> {

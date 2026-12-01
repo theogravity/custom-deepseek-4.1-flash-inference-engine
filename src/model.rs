@@ -379,6 +379,8 @@ pub struct Model {
     bounded_replay: bool,
     max_ctx: usize,
     chunk: usize,
+    /// Set during `warm_up`: the synthetic prompt bypasses the prefix store.
+    warming: bool,
     /// Sessions admitted so far (alternates homes under `DS4_HOMES=2`).
     homes_assigned: usize,
 }
@@ -459,6 +461,7 @@ impl Model {
             },
             max_ctx,
             chunk,
+            warming: false,
         };
         // Pin the token embedding table before serving so the first prompt
         // does not pay for it.
@@ -479,6 +482,42 @@ impl Model {
     }
     pub fn max_context(&self) -> usize {
         self.max_ctx
+    }
+    /// `DS4_WARMUP=1`: before serving, run one synthetic prompt (two full
+    /// chunks and a tail, two generated tokens) so the first request after a
+    /// boot does not pay the first-use cost of the prompt kernels (~1 s at
+    /// 60k). The prompt bypasses the prefix store.
+    pub fn warm_up(&mut self) -> Result<()> {
+        if std::env::var("DS4_WARMUP").as_deref() != Ok("1") {
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        let len = (2 * self.chunk + 200).min(self.max_ctx - 8);
+        let mut x = 0x9e37_79b9u32;
+        let ids: Vec<u32> = (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                1000 + x % 100_000
+            })
+            .collect();
+        self.warming = true;
+        // Two tokens: a one-token request takes a much slower prefill path (19 s).
+        let result = self.generate(&ids, 2, 0., |_| true);
+        self.warming = false;
+        result.context("boot warm-up")?;
+        let freed = if std::env::var("DS4_WARMUP_TRIM").as_deref() != Ok("0") {
+            self.rt.trim_pools()
+        } else {
+            0
+        };
+        eprintln!(
+            "warm-up: {len} tokens in {:.1} s, {:.1} GiB of idle transients released",
+            started.elapsed().as_secs_f64(),
+            freed as f64 / (1u64 << 30) as f64
+        );
+        Ok(())
     }
     pub fn generate(
         &mut self,
@@ -538,7 +577,7 @@ impl Model {
             "invalid temperature"
         );
         let limit = limit.min(self.max_ctx - prompt_len);
-        let points = if limit > 0 && self.prefix.enabled() {
+        let points = if limit > 0 && self.prefix.enabled() && !self.warming {
             checkpoints(prompt_len, self.chunk)
         } else {
             vec![]

@@ -628,6 +628,9 @@ extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *que
         const float *freqs);
 // Per-device one-shot: the next fused-rotation flash call reads BF16 queries.
 static bool q_bf16_next[16], o_bf16_next[16];
+// Peer compressed-page store for the next mirror / flash call (`DS4_PEER_PAGES`).
+static uint8_t *peer_pages_next[16], *pages_override[16];
+static int peer_mirrored_next[16];
 extern "C" void ds4_attn_q_bf16_once(int dev) { if (dev >= 0 && dev < 16) q_bf16_next[dev] = true; }
 // The next fused-rotation flash call writes BF16 outputs (exact: they are FP8-quantized).
 extern "C" void ds4_attn_o_bf16_once(int dev) { if (dev >= 0 && dev < 16) o_bf16_next[dev] = true; }
@@ -650,6 +653,10 @@ extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *que
     FlashWorkspace w(pos,batch,compressed_rows,width,nheads);
     TRY(buf->grow(w.layout.used));
     auto swa = at<uint8_t>(buf,w.swa), compressed = at<uint8_t>(buf,w.compressed);
+    if (dev >= 0 && dev < 16 && pages_override[dev]) {
+        compressed = pages_override[dev];
+        pages_override[dev] = nullptr;
+    }
     auto q = at<__nv_bfloat16>(buf,w.q), result = at<__nv_bfloat16>(buf,w.result);
     auto si = at<int>(buf,w.swa_ids), ei = at<int>(buf,w.extra_ids);
     auto sl = at<int>(buf,w.swa_len), el = at<int>(buf,w.extra_len);
@@ -676,18 +683,49 @@ extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *que
 // Copy the built pages from the owner's workspace into the peer's, on the
 // owner's stream after the pages were built. `done` gates reuse of the peer
 // workspace: the owner stream waits for the peer's previous heads first.
+// Persistent compressed pages on the peer (`DS4_PEER_PAGES`): the next mirror
+// to `dev` copies only the pages holding rows past `mirrored` into `pages`, and
+// the next flash heads call on `dev` reads its compressed pages from there.
+extern "C" void ds4_attn_peer_pages_once(int dev, void *pages, int mirrored) {
+    if (dev >= 0 && dev < 16) { peer_pages_next[dev] = static_cast<uint8_t *>(pages); peer_mirrored_next[dev] = mirrored; }
+}
+extern "C" size_t ds4_attn_flash_page_bytes(int rows) {
+    return size_t((rows + 1 + 63) / 64) * flash_page * flash_record;
+}
 extern "C" int ds4_attn_flash_mirror(int dst_dev, void *dst_scratch, int src_dev, const void *src_scratch,
         int pos, int batch, int compressed_rows, int width, int nheads, cudaEvent_t peer_done,
         int *dst_picks, const int *src_picks) {
     FlashWorkspace w(pos,batch,compressed_rows,width,nheads);
+    uint8_t *store = nullptr;
+    int mirrored = 0;
+    if (dst_dev >= 0 && dst_dev < 16) {
+        store = peer_pages_next[dst_dev];
+        mirrored = peer_mirrored_next[dst_dev];
+        peer_pages_next[dst_dev] = nullptr;
+    }
+    if (!width) store = nullptr;
     TRY(cudaSetDevice(dst_dev));
     auto *dst = static_cast<Buffer *>(dst_scratch);
     TRY(dst->grow(w.layout.used));
     TRY(cudaSetDevice(src_dev));
     if (peer_done) TRY(cudaStreamWaitEvent(nullptr, peer_done, 0));
     auto *src = static_cast<Buffer *>(const_cast<void *>(src_scratch));
-    size_t pages = w.q - w.swa; // swa and compressed pages are the leading slices
-    TRY(cudaMemcpyPeerAsync(at<uint8_t>(dst,w.swa), dst_dev, at<uint8_t>(src,w.swa), src_dev, pages, nullptr));
+    if (store) {
+        // Window pages as before; compressed pages from the first page with a
+        // row the store does not hold yet (finalized rows never change).
+        TRY(cudaMemcpyPeerAsync(at<uint8_t>(dst,w.swa), dst_dev, at<uint8_t>(src,w.swa), src_dev,
+                                w.compressed - w.swa, nullptr));
+        const size_t page_bytes = size_t(flash_page) * flash_record;
+        const size_t from = size_t(std::min(mirrored, compressed_rows) + 1) / flash_page * page_bytes;
+        const size_t end = ds4_attn_flash_page_bytes(compressed_rows);
+        if (end > from)
+            TRY(cudaMemcpyPeerAsync(store + from, dst_dev, at<uint8_t>(src,w.compressed) + from, src_dev,
+                                    end - from, nullptr));
+        pages_override[dst_dev] = store;
+    } else {
+        size_t pages = w.q - w.swa; // swa and compressed pages are the leading slices
+        TRY(cudaMemcpyPeerAsync(at<uint8_t>(dst,w.swa), dst_dev, at<uint8_t>(src,w.swa), src_dev, pages, nullptr));
+    }
     if (width && dst_picks && src_picks)
         TRY(cudaMemcpyPeerAsync(dst_picks, dst_dev, src_picks, src_dev, size_t(batch) * width * sizeof(int), nullptr));
     return 0;

@@ -5,6 +5,11 @@
 #include <cuda_runtime.h>
 #include <math_constants.h>
 
+// Deferred MoE finish slices (native/moe.cu, `DS4_DEFER_FINISH`).
+extern "C" int ds_moe_deferred_take(int dev, const float *out, int *ns, int *per);
+extern "C" int ds_moe_deferred_slice(int dev, int k);
+extern "C" int ds_moe_deferred_flush(int dev);
+
 namespace {
 constexpr int width = 5120;
 constexpr int threads = 256;
@@ -531,6 +536,7 @@ extern "C" int ds_hc_prepare_b(int device, const void *h, float *mix, const floa
 }
 extern "C" int ds_hc_expand_b(int device, void *h, const float *x, const float *mix, int batch) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
+  if (int rc = ds_moe_deferred_flush(device)) return rc;
   expand<<<dim3((width + threads - 1) / threads, batch), threads>>>(static_cast<__nv_bfloat16 *>(h), x, mix);
   return cudaGetLastError();
 }
@@ -539,6 +545,23 @@ extern "C" int ds_hc_expand_prepare_b(int device, void *h, const float *x, const
                                       int parallel_rms) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
   auto *hb = static_cast<__nv_bfloat16 *>(h);
+  int ns = 0, per = 0;
+  if (ds_moe_deferred_take(device, x, &ns, &per)) {
+    // The MoE finish of `x` is pending in token slices: finish slice k, then
+    // expand/prepare slice k, as each slice of the peer sums lands.
+    for (int k = 0; k < ns; ++k) {
+      if (int rc = ds_moe_deferred_slice(device, k)) return rc;
+      const int a = k * per < batch ? k * per : batch, b = a + per < batch ? a + per : batch;
+      if (b <= a) continue;
+      auto *hs = hb + size_t(a) * channels * width;
+      const float *xs = x + size_t(a) * width, *ms = mix + size_t(a) * controls;
+      float *os = out + size_t(a) * width, *is = h_inv + a;
+      if (parallel_rms) expand_prepare<true><<<b - a, threads>>>(hs, xs, ms, norm, os, is);
+      else expand_prepare<false><<<b - a, threads>>>(hs, xs, ms, norm, os, is);
+      if (auto status = cudaGetLastError(); status != cudaSuccess) return status;
+    }
+    return cudaGetLastError();
+  }
   if (parallel_rms) expand_prepare<true><<<batch, threads>>>(hb, x, mix, norm, out, h_inv);
   else expand_prepare<false><<<batch, threads>>>(hb, x, mix, norm, out, h_inv);
   return cudaGetLastError();

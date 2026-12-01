@@ -503,8 +503,9 @@ fn router(state: Arc<ServerState>) -> Router {
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .with_state(state)
 }
-pub fn serve(model: Model, tokenizer: Tokenizer, addr: &str, key: String) -> Result<()> {
+pub fn serve(mut model: Model, tokenizer: Tokenizer, addr: &str, key: String) -> Result<()> {
     ensure!(!key.trim().is_empty(), "a nonempty API key is required");
+    model.warm_up()?;
     let mut plain = tokenizer.clone();
     plain.with_added_vocabulary(AddedVocabulary::new());
     let limits = Limits::configured()?;

@@ -87,6 +87,10 @@ unsafe extern "C" {
         freqs: *const f32,
     ) -> i32;
     #[cfg(feature = "flashinfer-prefill")]
+    fn ds4_attn_peer_pages_once(dev: i32, pages: *mut c_void, mirrored: i32);
+    #[cfg(feature = "flashinfer-prefill")]
+    fn ds4_attn_flash_page_bytes(rows: i32) -> usize;
+    #[cfg(feature = "flashinfer-prefill")]
     fn ds4_attn_flash_peer_rot(
         dev: i32,
         scratch: *mut c_void,
@@ -812,6 +816,29 @@ pub struct AttentionState {
     width: usize,
     freqs: HashMap<(i32, bool), (usize, usize, GpuBuffer)>,
     blocks: Vec<Vec<usize>>,
+    /// `DS4_PEER_PAGES=1`: per compressed source, the peer's copy of its flash
+    /// pages and how many rows it holds; lives for one prompt's prefill.
+    peer_pages: HashMap<usize, PeerPages>,
+}
+
+/// A peer page store and the rows it holds; its bytes count against the
+/// global `DS4_PEER_PAGES_MIB` budget (concurrent prompts each hold their own).
+struct PeerPages {
+    dev: Dev,
+    rows: usize,
+    bytes: usize,
+}
+static PEER_PAGES_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn peer_pages_budget() -> usize {
+    static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *B.get_or_init(|| {
+        std::env::var("DS4_PEER_PAGES_MIB").ok().and_then(|v| v.parse().ok()).unwrap_or(4096usize) << 20
+    })
+}
+impl Drop for PeerPages {
+    fn drop(&mut self) {
+        PEER_PAGES_BYTES.fetch_sub(self.bytes, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl AttentionState {
@@ -2538,6 +2565,9 @@ fn apply_span(
     );
     let group = source(layer);
     let freqs = device_freqs(rt, state, pos, batch, group.is_some())?;
+    if pos >= state.prompt_len && !state.peer_pages.is_empty() {
+        state.peer_pages.clear();
+    }
     // Only the four compressors and the learned indexers read input rows
     // after the shared projections. Slicing those smaller operands avoids
     // copying the 32K query/output features per token between sessions.
@@ -2794,6 +2824,41 @@ fn apply_span(
                     ds4_attn_o_bf16_once(rt.device);
                 }
             }
+            // Persistent peer pages: send only the pages with new rows.
+            let store_owner = group.filter(|_| peer_pages() && width != 0 && compressed > 0);
+            if let Some((owner, ratio)) = store_owner {
+                use std::sync::atomic::Ordering::Relaxed;
+                let need = unsafe { ds4_attn_flash_page_bytes(compressed as i32) };
+                let mirrored = match state.peer_pages.get(&owner) {
+                    Some(p) if p.dev.len() * 4 >= need && p.rows <= compressed => Some(p.rows),
+                    _ => {
+                        state.peer_pages.remove(&owner);
+                        let rows_final = (state.prompt_len / ratio).max(compressed);
+                        let bytes = unsafe { ds4_attn_flash_page_bytes(rows_final as i32) };
+                        if PEER_PAGES_BYTES.fetch_add(bytes, Relaxed) + bytes <= peer_pages_budget() {
+                            match rt.buffer_on(half.device, bytes.div_ceil(4)) {
+                                Ok(dev) => {
+                                    state.peer_pages.insert(owner, PeerPages { dev, rows: 0, bytes });
+                                    Some(0)
+                                }
+                                Err(error) => {
+                                    PEER_PAGES_BYTES.fetch_sub(bytes, Relaxed);
+                                    return Err(error);
+                                }
+                            }
+                        } else {
+                            // Over budget: this source keeps the full per-chunk copy.
+                            PEER_PAGES_BYTES.fetch_sub(bytes, Relaxed);
+                            None
+                        }
+                    }
+                };
+                if let Some(mirrored) = mirrored {
+                    let p = state.peer_pages.get_mut(&owner).unwrap();
+                    unsafe { ds4_attn_peer_pages_once(half.device, p.dev.as_mut_ptr().cast(), mirrored as i32) };
+                    p.rows = compressed;
+                }
+            }
             cuda_ok(
                 unsafe {
                     ds4_attn_flash_peer_rot(
@@ -2840,6 +2905,11 @@ fn apply_span(
                 "FlashInfer sparse MLA prompt attention (local heads)",
             )?;
             drop(peer_ids);
+            if pos + batch >= state.prompt_len {
+                if let Some((owner, _)) = store_owner {
+                    state.peer_pages.remove(&owner);
+                }
+            }
         } else {
             cuda_ok(
                 unsafe {
@@ -3037,6 +3107,13 @@ pub(crate) fn o_bf16() -> bool {
 
 /// `DS4_Q_BF16=1` (with `DS4_FLASH_ROT`): the head-parallel query projection
 /// writes its two halves as BF16; the fused flash cast reads them directly.
+/// `DS4_PEER_PAGES=1`: keep the peer's compressed flash pages across a
+/// prompt's chunks and send only the pages with new rows (the full set grew
+/// with the context: ~150 MB per layer per chunk at 505k).
+pub(crate) fn peer_pages() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_PEER_PAGES").as_deref() == Ok("1"))
+}
 pub(crate) fn q_bf16() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_Q_BF16").as_deref() == Ok("1")) && flash_rot()

@@ -5,7 +5,7 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
 
 ## State
 
-- Production: `dsv41-flash-rust`, image `ds4-flash-rs:tp2-round28-20261130` (12k prompt chunks, 12 GiB transient pool, BF16 residual streams), launched by
+- Production: `dsv41-flash-rust`, image `ds4-flash-rs:tp2-round30b-20261130` (12k prompt chunks, 12 GiB transient pool, BF16 residual streams and query/output halves, stage stream, boot warm-up, persistent peer pages, 4-slice collect, 4-slice `wo_b`), launched by
   `model-cli switch dsv41-flash-rust` from the generated `~/llm/models/dsv41-flash-rust.yml`
   (source of truth: `~/llm/model-cli/templates/models/dsv41-flash-rust.yml`; after editing it run
   `cd ~/llm/model-cli && go run . sync`). Engine deploy profile: `deploy/profiles/tp2-prefill.yml`.
@@ -23,7 +23,16 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
   | round 23 | 581–585 | 551–554 | (unchanged) |
   | round 24 (+ grouped rotations / window writes, pool classes off) | 588 | 554–560 | 7.50 / 20.63 s |
   | round 27 (prompt rounds 25–27) | 490* | 506–523* | 6.40 / 17.1 s, 505k 50.4 s |
-  | round 28 (live: + BF16 residual streams) | 497* | 521* | 6.18 / 16.5 s, 505k 48.7 s |
+  | round 28 (+ BF16 residual streams) | 497* | 521* | 6.18 / 16.5 s, 505k 48.7 s |
+  | round 29 (+ BF16 query/output halves) | — | — | 6.14 / 16.3 s, 505k 48.1 s (first request after boot) |
+  | round 30 (live, `tp2-round30b`: stage stream, warm-up, peer pages, sliced collect, sliced `wo_b`) | 428† | — | 4.67 / 15.42 s warm, first request after boot 15.4–15.8 s, 505k 44.1 s |
+
+  †C4 decode right after a fresh 60k prompt; round 29 in that state 420 (clean boot 484) — see item −1.
+
+  Measurement note: the fresh-prompt numbers up to round 29 are the first request after a boot
+  (`pt.sh`), which carried ~1.2 s of one-time first-use cost; vLLM's 4.7 / 14.9 s were measured on
+  a warm server. Round 30 boots with a warm-up prompt (`DS4_WARMUP`), and `/tmp/c46/ptx.sh`-style
+  runs (one 16k prompt first) are the like-for-like comparison.
 
   *varied-prompt decode benchmark (`edit_scaling.py --vary 11`); the fixed-prompt benchmark
   reported 588 / 559 for the same class — use `--vary` for any output-class comparison.
@@ -47,6 +56,16 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
 
 ## Open items, in recommended order
 
+-1. **Post-prompt decode slowdown (found 2026-11-30, pre-existing):** after any fresh multi-chunk
+   prompt, every later session decodes ~13 % slower (C4 `--vary 11`: 420 vs 484 on round 29; the
+   decode benchmark never showed it because its prompts are mostly prefix-restored). Not transient
+   pool churn (`DS4_POOL_EVICT` flat) and not expert-cache memory (pool trim freed 8.2 GiB, flat).
+   Next: `DS4_STEP_TIMING=1` split (draft / forward / finish) clean vs after a fresh 60k prompt
+   (`/tmp/c46/seq10.sh`, arms `st0` / `st1`), then an nsys decode profile of both states. Suspects:
+   state created by the full-chunk prompt path that decode then uses (rank-format expert slots from
+   `DS4_TP2_SHARD_FROM_FULL`, the peer index cache, grown attention scratch buffers, the GPU slot
+   table).
+
 0. **More BF16 storage (user preference, 2026-11-30):** the residual streams are BF16 since round 28.
    Remaining fp32 containers of BF16-valued tensors on the prompt path: the query tensor out of the
    `wq_b` GEMM (537 MB per GPU per layer, still written fp32 by `scatter_result`), the attention
@@ -64,14 +83,21 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
    roughly 1 % at C6; keep per-token arithmetic identical and gate with hash identity. Start with
    the per-span `ds4_attn_transform` calls (q rotation before, output rotation in `finish_span`)
    and `ds4_attn_window` — they are per span like the attention core was.
-2. **Prompt path** is 1.4× behind vLLM on fresh long prompts (20.6 vs 14.9 s at 196k). Fresh
-   profile (`profemb.sqlite` analysis in the ledger): both GPUs idle 4 %, one GPU alone 51 %
-   (owner-only residual path ≈ 9 %, P2P copies the other side waits on ≈ 18 %: the 168 MB fp32
-   reduced expert output per layer and the TP-dense wires). Candidates not yet tried: a bf16
-   residual stream (`h` is bf16-exact everywhere; halves expand/prepare/move20 traffic, exact),
-   overlapping the 168 MB collect with the owner's remaining expert work by giving the owner a
-   slightly larger expert share (needs a non-parity placement rule; `DS4_OWNER_DIV` 3/4 went the
-   wrong way), fusing `finish` (K-slot sum) into `expand_prepare`.
+2. **Prompt path** (round 30: 4.81 / 15.93 s warm vs vLLM 4.7 / 14.9; 505k ≈ 46 vs 38.6 s).
+   Round-29 profile at 12k chunks (ledger, "Round-29 prompt profile"): a full layer is ~43 ms
+   profiled, both busy 22, owner alone 14.5, peer alone 7; ~9.5 ms per layer are exposed PCIe copies
+   at ~54 GB/s. Done in round 30: the x stage no longer blocks the owner, peer pages only send new
+   rows, the 126 MB peer-sum collect is pipelined in 4 slices. Remaining, in order:
+   a. Done: `DS4_WOB_SLICES=4` (−3 %). `DS4_DEFER_FINISH` (finish interleaved with the residual) was flat.
+   b. Extend the collect slicing into the owner's residual chain (`expand_prepare`,
+      `hc_proj_parts` per slice as the sums land) — needs the MoE epilogue and the fused residual
+      in `src/batch.rs` to run per slice.
+   c. Slice the MoE x copy to the peer the same way (the peer idles ~5 ms per layer waiting
+      for x, the 63 MB wo_b result and the routes).
+   d. The head-parallel pages + picks copy (now ~7 MB window pages + 25 MB int32 picks + new rows)
+      still blocks both GPUs ~0.6 ms: picks could cross as int32 deltas or be computed per side.
+   e. `expand_prepare` reaches ~50 % of DRAM bandwidth (2.0 ms per full layer at 12k rows):
+      the branch output `y` and the produced input are still fp32.
 3. **Expert kernel `project`** (decode, ~0.95 ms per layer per GPU, the largest kernel): check its
    achieved bandwidth against 1.79 TB/s with a standalone cold-weight harness like
    `benchmarks/scripts/gemvbench/bench2.cu` (that one covers the dense GEMV, which is already at

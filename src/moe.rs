@@ -299,6 +299,9 @@ unsafe extern "C" {
     ) -> i32;
     fn ds_moe_shared_swiglu(gate: *mut f32, up: *const f32, count: usize) -> i32;
     fn ds_moe_finish(routed: *const f32, shared_out: *mut f32, count: usize, top_k: i32) -> i32;
+    fn ds_moe_defer_finish_once(dev: i32);
+    fn ds_moe_defer_disarm(dev: i32);
+    fn ds_moe_deferred_flush(dev: i32) -> i32;
     fn ds_moe_peer_collect_finish(
         link: *mut c_void,
         peer_sum: *const f32,
@@ -700,6 +703,8 @@ struct DeviceCache {
     // engine. Freeing its destination on the primary does not wait for that
     // copy, so the buffer lives until this device's next router read.
     retired_collect: Option<Dev>,
+    /// The routed rows a deferred finish (`DS4_DEFER_FINISH`) still reads.
+    retired_weighted: Option<Dev>,
     clock: u64,
     scratch: usize,
     scratch_bytes: usize,
@@ -839,6 +844,7 @@ impl DeviceCache {
                 Err(_) => 16384,
             },
             retired_collect: None,
+            retired_weighted: None,
             decoding: false,
             clock: 0,
             scratch: 0,
@@ -1854,7 +1860,7 @@ fn forward_prompt_device<const E: usize, const K: usize>(
     let primary_id = rt.device;
     let link = work.0;
     let layer_base = frequency_index(Key(layer, 0, SlotFormat::Full));
-    let div = owner_div() as i32;
+    let div = device_div();
     let table = |rt: &mut Runtime, dev: i32| -> Result<*const c_void> {
         let t = rt.moe_cache.device(dev)?.slot_table;
         ensure!(
@@ -2262,7 +2268,26 @@ fn owner_div() -> usize {
     })
 }
 fn on_primary(expert: usize) -> bool {
-    expert % owner_div() == 0
+    if owner_invert() {
+        expert % owner_div() != 0
+    } else {
+        expert % owner_div() == 0
+    }
+}
+/// `DS4_OWNER_INVERT=1`: the owner keeps the experts with `expert % div != 0`
+/// (div 3 = two thirds on the owner), the peer the rest; hot pin, prompt and
+/// decode partitions and the device builders all follow it.
+fn owner_invert() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_OWNER_INVERT").as_deref() == Ok("1"))
+}
+/// The divisor passed to device code: negative encodes the inverted rule.
+fn device_div() -> i32 {
+    if owner_invert() {
+        -(owner_div() as i32)
+    } else {
+        owner_div() as i32
+    }
 }
 /// Does the primary (current) device compute this expert? The pinned hot set
 /// gives the even experts to the layer's stage owner; when a session home runs
@@ -2553,7 +2578,7 @@ fn forward_resident<const E: usize, const K: usize>(
                 K as i32,
                 table.add(layer_base) as *const c_void,
                 parity,
-                owner_div() as i32,
+                device_div(),
                 staged.into(),
                 16,
                 jobs,
@@ -3127,7 +3152,7 @@ fn verify_device_build<const E: usize, const K: usize>(
             K as i32,
             table,
             parity,
-            owner_div() as i32,
+            device_div(),
             staged.into(),
             job_size,
             jobs_dev.as_ptr() as *mut c_void,
@@ -3717,6 +3742,7 @@ pub fn prelaunch_router(rt: &mut Runtime, layer: usize, x: &Dev, batch: usize) -
 }
 
 pub fn forward_dev(rt: &mut Runtime, layer: usize, x: &Dev, batch: usize) -> Result<Dev> {
+    flush_deferred_finish(rt)?;
     forward::<EXPERTS, TOP_K>(rt, Layer::Backbone(layer), x, batch)
 }
 
@@ -3911,7 +3937,7 @@ pub fn forward_two_homes(
                 K as i32,
                 table.add(layer_base) as *const c_void,
                 code,
-                owner_div() as i32,
+                device_div(),
                 0,
                 16,
                 jobs,
@@ -4250,6 +4276,7 @@ fn forward<const E: usize, const K: usize>(
     // The router read above waited for this device's stream, which orders
     // the previous staged collect, so its destination can be released now.
     drop(rt.moe_cache.device(rt.device)?.retired_collect.take());
+    drop(rt.moe_cache.device(rt.device)?.retired_weighted.take());
     ensure!(
         shared_out.len() == x.len(),
         "shared expert output shape mismatch"
@@ -4599,7 +4626,30 @@ fn forward<const E: usize, const K: usize>(
         }
         report_pass(rt, layer, batch, &routes, uploads, queries);
     }
+    if finished {
+        rt.moe_cache.device(primary.device)?.retired_weighted = Some(weighted);
+    }
     Ok(shared_out)
+}
+
+/// `DS4_DEFER_FINISH=1`: the next sliced peer collect on this device leaves its
+/// finish slices for the fused residual expand that reads the MoE output.
+pub(crate) fn defer_finish() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_DEFER_FINISH").as_deref() == Ok("1"))
+}
+pub(crate) fn arm_deferred_finish(rt: &Runtime, on: bool) {
+    unsafe {
+        if on {
+            ds_moe_defer_finish_once(rt.device)
+        } else {
+            ds_moe_defer_disarm(rt.device)
+        }
+    }
+}
+/// Queue any pending deferred finish (before another reader of the output).
+pub(crate) fn flush_deferred_finish(rt: &Runtime) -> Result<()> {
+    cuda(unsafe { ds_moe_deferred_flush(rt.device) })
 }
 
 #[cfg(test)]

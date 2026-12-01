@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round29-20261130}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round30b-20261130}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -92,6 +92,14 @@ services:
       # Round 29: BF16 query and attention-output halves on the head-parallel prompt path (exact).
       DS4_Q_BF16: "${DS4_Q_BF16:-1}"
       DS4_O_BF16: "${DS4_O_BF16:-1}"
+      # Round 30: early x staging on its own peer stream (the legacy null stream held the owner); boot warm-up prompt;
+      # persistent peer flash pages (only new rows cross); peer sums collected in 4 pipelined token slices;
+      # wo_b halves exchange + GEMMs pipelined in 4 token slices.
+      DS4_STAGE_STREAM: "${DS4_STAGE_STREAM:-1}"
+      DS4_WARMUP: "${DS4_WARMUP:-1}"
+      DS4_PEER_PAGES: "${DS4_PEER_PAGES:-1}"
+      DS4_COLLECT_SLICES: "${DS4_COLLECT_SLICES:-4}"
+      DS4_WOB_SLICES: "${DS4_WOB_SLICES:-4}"
       DS4_COLD_PLAN: "${DS4_COLD_PLAN:-/plans/cold-local.json}"
       DS4_COLD_PROMPT: "${DS4_COLD_PROMPT:-1}"
       DS4_HOT_PIN: "${DS4_HOT_PIN:-1}"

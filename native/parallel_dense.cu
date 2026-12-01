@@ -37,6 +37,9 @@ struct Link {
   // Concurrent halves exchange: per-direction packed/sent events, created on
   // the device whose streams record them (home: h_*, peer: p_*).
   cudaEvent_t h_packed = nullptr, h_sent = nullptr, p_packed = nullptr, p_sent = nullptr;
+  // `DS4_WOB_SLICES`: per token slice, input halves sent (h/p), peer result
+  // packed (pd) and landed on the owner (od).
+  cudaEvent_t hs[8] = {}, ps[8] = {}, pd[8] = {}, od[8] = {};
   ~Link() {
     if (input_ready) { cudaSetDevice(peer.device); cudaEventDestroy(input_ready); }
     if (output_ready) { cudaSetDevice(owner.device); cudaEventDestroy(output_ready); }
@@ -186,6 +189,99 @@ extern "C" int ds_tp_project_halves(Link *l, Context *home_ctx, Context *peer_ct
     };
     TRY(make(home, l->h_packed)); TRY(make(home, l->h_sent));
     TRY(make(peer, l->p_packed)); TRY(make(peer, l->p_sent));
+    static const int slices_env = [] {
+      const char *v = std::getenv("DS4_WOB_SLICES");
+      int n = v ? std::atoi(v) : 1;
+      return n < 1 ? 1 : (n > 8 ? 8 : n);
+    }();
+    const int ns = batch >= 2048 ? slices_env : 1;
+    if (ns > 1) {
+      for (int k = 0; k < ns; ++k) {
+        TRY(make(home, l->hs[k])); TRY(make(home, l->od[k]));
+        TRY(make(peer, l->ps[k])); TRY(make(peer, l->pd[k]));
+      }
+      const int per = (batch + ns - 1) / ns;
+      auto sl = [&](int k, int &a, int &b) { a = std::min(batch, k * per); b = std::min(batch, a + per); };
+      auto enqueue3 = [&]() -> int {
+        // Inputs: each side's half crosses slice by slice on its transfer stream.
+        TRY(cudaSetDevice(home));
+        TRY(cudaMemcpy2DAsync(x_full, row, x_home, part, part, batch, cudaMemcpyDeviceToDevice, nullptr));
+        pack_bf16<<<(m+255)/256,256>>>(x_home,home_send,m);
+        TRY(cudaGetLastError());
+        TRY(cudaEventRecord(l->h_packed, nullptr));
+        TRY(cudaStreamWaitEvent(l->owner.transfer, l->h_packed));
+        for (int k = 0; k < ns; ++k) {
+          int a, b; sl(k, a, b);
+          if (b > a)
+            TRY(cudaMemcpyPeerAsync(peer_receive + size_t(a) * hc, peer, home_send + size_t(a) * hc, home,
+                                    size_t(b - a) * hc * 2, l->owner.transfer));
+          TRY(cudaEventRecord(l->hs[k], l->owner.transfer));
+        }
+        TRY(cudaSetDevice(peer));
+        TRY(cudaMemcpy2DAsync(reinterpret_cast<char *>(x_peer) + part, row, x_peer_half, part, part, batch,
+                              cudaMemcpyDeviceToDevice, nullptr));
+        pack_bf16<<<(m+255)/256,256>>>(x_peer_half,peer_send,m);
+        TRY(cudaGetLastError());
+        TRY(cudaEventRecord(l->p_packed, nullptr));
+        TRY(cudaStreamWaitEvent(l->peer.transfer, l->p_packed));
+        for (int k = 0; k < ns; ++k) {
+          int a, b; sl(k, a, b);
+          if (b > a)
+            TRY(cudaMemcpyPeerAsync(home_receive + size_t(a) * hc, home, peer_send + size_t(a) * hc, peer,
+                                    size_t(b - a) * hc * 2, l->peer.transfer));
+          TRY(cudaEventRecord(l->ps[k], l->peer.transfer));
+        }
+        // Peer: per slice unpack, project, pack; the owner pulls each result.
+        for (int k = 0; k < ns; ++k) {
+          int a, b; sl(k, a, b);
+          TRY(cudaStreamWaitEvent(nullptr, l->hs[k]));
+          if (b > a) {
+            const size_t ms = size_t(b - a) * hc, nsl = size_t(b - a) * half;
+            unpack_cols<<<(ms+255)/256,256>>>(peer_receive + size_t(a) * hc, x_peer + size_t(a) * cols, hc, cols, 0, ms);
+            TRY(cudaGetLastError());
+            if (ds_project(peer_ctx, w_peer, x_peer + size_t(a) * cols, out_peer + size_t(a) * half, half, cols, b - a, 1,
+                           mode, round_output, prefill, mx_tiles, rows)) return -1;
+            pack_bf16<<<(nsl+255)/256,256>>>(out_peer + size_t(a) * half, peer_result + size_t(a) * half, nsl);
+            TRY(cudaGetLastError());
+          }
+          TRY(cudaEventRecord(l->pd[k], nullptr));
+        }
+        // peer_send is rewritten by the next call: the peer's pushes must be done.
+        TRY(cudaStreamWaitEvent(nullptr, l->ps[ns - 1]));
+        TRY(cudaEventRecord(l->peer.done, nullptr));
+        TRY(cudaSetDevice(home));
+        auto *landing = reinterpret_cast<__nv_bfloat16 *>(parts_home + n);
+        for (int k = 0; k < ns; ++k) {
+          int a, b; sl(k, a, b);
+          TRY(cudaStreamWaitEvent(l->owner.transfer, l->pd[k]));
+          if (b > a)
+            TRY(cudaMemcpyPeerAsync(landing + size_t(a) * half, home, peer_result + size_t(a) * half, peer,
+                                    size_t(b - a) * half * 2, l->owner.transfer));
+          TRY(cudaEventRecord(l->od[k], l->owner.transfer));
+        }
+        for (int k = 0; k < ns; ++k) {
+          int a, b; sl(k, a, b);
+          TRY(cudaStreamWaitEvent(nullptr, l->ps[k]));
+          if (b > a) {
+            const size_t ms = size_t(b - a) * hc;
+            unpack_cols<<<(ms+255)/256,256>>>(home_receive + size_t(a) * hc, x_full + size_t(a) * cols, hc, cols, hc, ms);
+            TRY(cudaGetLastError());
+            if (ds_project(home_ctx, w_home, x_full + size_t(a) * cols, parts_home + size_t(a) * half, half, cols, b - a, 1,
+                           mode, round_output, prefill, mx_tiles, rows)) return -1;
+          }
+        }
+        TRY(cudaStreamWaitEvent(nullptr, l->hs[ns - 1]));
+        TRY(cudaStreamWaitEvent(nullptr, l->od[ns - 1]));
+        interleave<<<(n+255)/256,256>>>(parts_home,out,half,n,packed);
+        return cudaGetLastError();
+      };
+      int result = enqueue3();
+      if (result != 0) {
+        cudaSetDevice(peer); cudaDeviceSynchronize();
+        cudaSetDevice(home); cudaDeviceSynchronize();
+      }
+      return result;
+    }
     auto enqueue2 = [&]() -> int {
       // Home: local half, pack, push on its transfer stream.
       TRY(cudaSetDevice(home));
