@@ -792,7 +792,8 @@ impl Model {
                 }
                 let skip = rows - retain;
                 let mix_cols = mix.len() / rows;
-                h = self.rt.slice(&h, skip * 4 * DIM, retain * 4 * DIM)?;
+                let h_row = residual::h_row(&h, rows);
+                h = self.rt.slice(&h, skip * h_row, retain * h_row)?;
                 mix = self.rt.slice(&mix, skip * mix_cols, retain * mix_cols)?;
                 x = self.rt.slice(&x, skip * DIM, retain * DIM)?;
                 s.pos += skip;

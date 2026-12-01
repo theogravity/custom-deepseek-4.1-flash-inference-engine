@@ -789,8 +789,11 @@ impl Runtime {
     pub(crate) fn move_activation_bf16(&mut self, input: Dev) -> Result<Dev> {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let on = *ON.get_or_init(|| std::env::var("DS4_MOVE_BF16").as_deref() == Ok("1"));
+        // BF16-stored streams (`DS4_H_BF16`) are already half size: plain move.
+        let rows_bf16 = std::env::var("DS4_H_BF16").as_deref() == Ok("1") && self.target_prefill;
         if !(on && self.target_prefill && self.peer_prefill_boundary)
             || input.device() == self.device
+            || rows_bf16
         {
             return self.move_activation(input);
         }

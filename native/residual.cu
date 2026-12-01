@@ -81,8 +81,14 @@ __device__ float warp_sum(float x) {
   return x;
 }
 
-template <bool UpdateMix, bool ParallelRms>
-__global__ void prepare(const float *h, float *mix, const float *projection,
+// Residual-stream storage: fp32 or BF16 (the values are BF16-exact either way).
+__device__ __forceinline__ float ldh(const float *p) { return *p; }
+__device__ __forceinline__ float ldh(const __nv_bfloat16 *p) { return __bfloat162float(*p); }
+__device__ __forceinline__ void sth(float *p, float v) { *p = v; }
+__device__ __forceinline__ void sth(__nv_bfloat16 *p, float v) { *p = __float2bfloat16_rn(v); }
+
+template <bool UpdateMix, bool ParallelRms, typename H = float>
+__global__ void prepare(const H *h, float *mix, const float *projection,
                         const float *scale, const float *base,
                         const float *norm, float *out) {
   const int t = blockIdx.x;
@@ -101,7 +107,7 @@ __global__ void prepare(const float *h, float *mix, const float *projection,
 #pragma unroll
     for (int j = 0; j < width / threads; ++j) {
       int d = tid + j * threads;
-      float v = h[c * width + d];
+      float v = ldh(&h[c * width + d]);
       values[j] = __fadd_rn(values[j], __fmul_rn(p, v));
       if constexpr (UpdateMix) {
         const float square = __fmul_rn(v, v);
@@ -174,8 +180,8 @@ __global__ void prepare(const float *h, float *mix, const float *projection,
 // the energies and the normalized output follow in prepare's exact order.
 // The next branch's mix update needs the hyper-connection projection of the
 // new streams (a GEMM between the two kernels), so it runs in mix_update.
-template <bool ParallelRms>
-__global__ void expand_prepare(float *h, const float *x, const float *mix, const float *norm,
+template <bool ParallelRms, typename H = float>
+__global__ void expand_prepare(H *h, const float *x, const float *mix, const float *norm,
                                float *out, float *h_inv_out) {
   const int t = blockIdx.x;
   const int tid = threadIdx.x;
@@ -198,7 +204,7 @@ __global__ void expand_prepare(float *h, const float *x, const float *mix, const
     float old[channels];
 #pragma unroll
     for (int c = 0; c < channels; ++c)
-      old[c] = h[c * width + d];
+      old[c] = ldh(&h[c * width + d]);
 #pragma unroll
     for (int c = 0; c < channels; ++c) {
       float sum = 0.f;
@@ -207,7 +213,7 @@ __global__ void expand_prepare(float *h, const float *x, const float *mix, const
         sum = __fadd_rn(sum, __fmul_rn(old[k], m[8 + channels * k + c]));
       const float v = bf(__fadd_rn(__fmul_rn(y, m[4 + c]), sum));
       fresh[c][j] = v;
-      h[c * width + d] = v;
+      sth(&h[c * width + d], v);
     }
   }
   float values[width / threads] = {};
@@ -285,7 +291,8 @@ __global__ void mix_update(float *mix, const float *projection, const float *h_i
   update_mix(projection + t * controls, h_inv[t], scale, base, mix + t * controls);
 }
 
-__global__ void expand(float *h, const float *x, const float *mix) {
+template <typename H = float>
+__global__ void expand(H *h, const float *x, const float *mix) {
   const int t = blockIdx.y;
   const int d = blockIdx.x * blockDim.x + threadIdx.x;
   if (d >= width)
@@ -296,20 +303,21 @@ __global__ void expand(float *h, const float *x, const float *mix) {
   float old[channels];
 #pragma unroll
   for (int j = 0; j < channels; ++j)
-    old[j] = h[j * width];
+    old[j] = ldh(&h[j * width]);
 #pragma unroll
   for (int c = 0; c < channels; ++c) {
     float sum = 0.f;
 #pragma unroll
     for (int j = 0; j < channels; ++j)
       sum = __fadd_rn(sum, __fmul_rn(old[j], mix[8 + channels * j + c]));
-    h[c * width] = bf(__fadd_rn(__fmul_rn(y, mix[4 + c]), sum));
+    sth(&h[c * width], bf(__fadd_rn(__fmul_rn(y, mix[4 + c]), sum)));
   }
 }
 
 // Each feature is the BF16 mean of the four input streams at one of the
 // last three target layers, concatenated in layer order for each token.
-__global__ void capture_features(const float *h, float *features, int slot) {
+template <typename H = float>
+__global__ void capture_features(const H *h, float *features, int slot) {
   const int t = blockIdx.y;
   const int d = blockIdx.x * blockDim.x + threadIdx.x;
   if (d >= width)
@@ -318,13 +326,14 @@ __global__ void capture_features(const float *h, float *features, int slot) {
   float sum = 0.f;
 #pragma unroll
   for (int c = 0; c < channels; ++c)
-    sum += h[c * width];
+    sum += ldh(&h[c * width]);
   features[(t * 3 + slot) * width + d] = bf(sum / channels);
 }
 
 // Token embeddings gathered straight from the pinned BF16 table (host memory
 // read over PCIe): no host-side conversion or staging copy per chunk.
-__global__ void gather_embed(const unsigned short *table, const unsigned int *ids, float *h) {
+template <typename H = float>
+__global__ void gather_embed(const unsigned short *table, const unsigned int *ids, H *h) {
   const int t = blockIdx.y;
   const int d = blockIdx.x * blockDim.x + threadIdx.x;
   if (d >= width)
@@ -334,10 +343,11 @@ __global__ void gather_embed(const unsigned short *table, const unsigned int *id
   h += t * channels * width + d;
 #pragma unroll
   for (int c = 0; c < channels; ++c)
-    h[c * width] = x;
+    sth(&h[c * width], x);
 }
 
-__global__ void broadcast(const float *embedding, float *h) {
+template <typename H = float>
+__global__ void broadcast(const float *embedding, H *h) {
   const int t = blockIdx.y;
   const int d = blockIdx.x * blockDim.x + threadIdx.x;
   if (d >= width)
@@ -346,7 +356,7 @@ __global__ void broadcast(const float *embedding, float *h) {
   const float x = embedding[t * width + d];
 #pragma unroll
   for (int c = 0; c < channels; ++c)
-    h[c * width] = x;
+    sth(&h[c * width], x);
 }
 } // namespace
 
@@ -439,5 +449,123 @@ extern "C" int ds_hc_mix_update(int device, float *mix, const float *projection,
   if (auto status = cudaSetDevice(device); status != cudaSuccess)
     return status;
   mix_update<<<batch, 64>>>(mix, projection, h_inv, scale, base);
+  return cudaGetLastError();
+}
+
+// ---- BF16 residual-stream entry points (`DS4_H_BF16`, prompt path) ----
+namespace {
+// Hyper-connection projection of BF16 streams: out[t][n] = sum_k h[t][k] W[n][k]
+// with K = 4 * width. 32 tokens per block (lane = token), warp w owns outputs
+// 3w..3w+2; K split in hc_splits ordered parts summed by hc_proj_sum.
+constexpr int hc_k = channels * width, hc_tt = 64, hc_kc = 128, hc_splits = 4;
+// 64 tokens per block: lane owns tokens lane and lane+32, warp w owns outputs
+// 3w..3w+2; each W pair is loaded once (float2) for both tokens.
+__global__ void hc_proj_parts(const __nv_bfloat16 *h, const float *w, float *parts, int batch) {
+  __shared__ unsigned hs[hc_tt][hc_kc / 2 + 1];
+  __shared__ __align__(16) float ws[controls][hc_kc];
+  const int t0 = blockIdx.x * hc_tt, split = blockIdx.y;
+  const int kbeg = split * (hc_k / hc_splits), kend = kbeg + hc_k / hc_splits;
+  const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+  float acc[2][3] = {};
+  for (int k0 = kbeg; k0 < kend; k0 += hc_kc) {
+    for (int i = threadIdx.x; i < hc_tt * hc_kc / 8; i += blockDim.x) {
+      const int r = i / (hc_kc / 8), c = (i % (hc_kc / 8)) * 8, t = t0 + r;
+      uint4 v = make_uint4(0, 0, 0, 0);
+      if (t < batch) v = *reinterpret_cast<const uint4 *>(h + size_t(t) * hc_k + k0 + c);
+      hs[r][c / 2] = v.x; hs[r][c / 2 + 1] = v.y; hs[r][c / 2 + 2] = v.z; hs[r][c / 2 + 3] = v.w;
+    }
+    for (int i = threadIdx.x; i < controls * hc_kc / 4; i += blockDim.x) {
+      const int r = i / (hc_kc / 4), c = (i % (hc_kc / 4)) * 4;
+      *reinterpret_cast<float4 *>(&ws[r][c]) = *reinterpret_cast<const float4 *>(w + size_t(r) * hc_k + k0 + c);
+    }
+    __syncthreads();
+#pragma unroll 8
+    for (int k = 0; k < hc_kc; k += 2) {
+      const unsigned p0 = hs[lane][k / 2], p1 = hs[lane + 32][k / 2];
+      const float a0 = __uint_as_float(p0 << 16), a1 = __uint_as_float(p0 & 0xffff0000u);
+      const float b0 = __uint_as_float(p1 << 16), b1 = __uint_as_float(p1 & 0xffff0000u);
+#pragma unroll
+      for (int i = 0; i < 3; ++i) {
+        const float2 wv = *reinterpret_cast<const float2 *>(&ws[warp * 3 + i][k]);
+        acc[0][i] = fmaf(a0, wv.x, acc[0][i]);
+        acc[0][i] = fmaf(a1, wv.y, acc[0][i]);
+        acc[1][i] = fmaf(b0, wv.x, acc[1][i]);
+        acc[1][i] = fmaf(b1, wv.y, acc[1][i]);
+      }
+    }
+    __syncthreads();
+  }
+  for (int u = 0; u < 2; ++u) {
+    const int t = t0 + lane + 32 * u;
+    if (t < batch)
+      for (int i = 0; i < 3; ++i) parts[(size_t(split) * batch + t) * controls + warp * 3 + i] = acc[u][i];
+  }
+}
+__global__ void hc_proj_sum(const float *parts, float *out, int batch) {
+  const size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  const size_t n = size_t(batch) * controls;
+  if (i >= n) return;
+  float v = 0.f;
+  for (int s = 0; s < hc_splits; ++s) v += parts[size_t(s) * n + i];
+  out[i] = v;
+}
+} // namespace
+
+extern "C" size_t ds_hc_proj_parts_floats(int batch) { return size_t(hc_splits) * batch * controls; }
+extern "C" int ds_hc_proj_b(int device, const void *h, const float *w, float *parts, float *out, int batch) {
+  if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
+  hc_proj_parts<<<dim3((batch + hc_tt - 1) / hc_tt, hc_splits), 256>>>(
+      static_cast<const __nv_bfloat16 *>(h), w, parts, batch);
+  if (auto status = cudaGetLastError(); status != cudaSuccess) return status;
+  hc_proj_sum<<<unsigned((size_t(batch) * controls + 255) / 256), 256>>>(parts, out, batch);
+  return cudaGetLastError();
+}
+extern "C" int ds_hc_prepare_b(int device, const void *h, float *mix, const float *projection,
+                               const float *scale, const float *base, const float *norm, float *out,
+                               int batch, int parallel_rms) {
+  if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
+  auto *hb = static_cast<const __nv_bfloat16 *>(h);
+  if (parallel_rms) prepare<true, true><<<batch, threads>>>(hb, mix, projection, scale, base, norm, out);
+  else prepare<true, false><<<batch, threads>>>(hb, mix, projection, scale, base, norm, out);
+  return cudaGetLastError();
+}
+extern "C" int ds_hc_expand_b(int device, void *h, const float *x, const float *mix, int batch) {
+  if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
+  expand<<<dim3((width + threads - 1) / threads, batch), threads>>>(static_cast<__nv_bfloat16 *>(h), x, mix);
+  return cudaGetLastError();
+}
+extern "C" int ds_hc_expand_prepare_b(int device, void *h, const float *x, const float *mix,
+                                      const float *norm, float *out, float *h_inv, int batch,
+                                      int parallel_rms) {
+  if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
+  auto *hb = static_cast<__nv_bfloat16 *>(h);
+  if (parallel_rms) expand_prepare<true><<<batch, threads>>>(hb, x, mix, norm, out, h_inv);
+  else expand_prepare<false><<<batch, threads>>>(hb, x, mix, norm, out, h_inv);
+  return cudaGetLastError();
+}
+extern "C" int ds_hc_final_b(int device, const void *h, float *mix, const float *norm,
+                             float *out, int start, int rows, int parallel_rms) {
+  if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
+  auto *hb = static_cast<const __nv_bfloat16 *>(h) + size_t(start) * channels * width;
+  mix += start * controls;
+  if (parallel_rms) prepare<false, true><<<rows, threads>>>(hb, mix, nullptr, nullptr, nullptr, norm, out);
+  else prepare<false, false><<<rows, threads>>>(hb, mix, nullptr, nullptr, nullptr, norm, out);
+  return cudaGetLastError();
+}
+extern "C" int ds_hc_capture_b(int device, const void *h, float *features, int slot, int batch) {
+  if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
+  capture_features<<<dim3((width + threads - 1) / threads, batch), threads>>>(
+      static_cast<const __nv_bfloat16 *>(h), features, slot);
+  return cudaGetLastError();
+}
+extern "C" int ds_hc_gather_embed_b(int device, const void *table, const unsigned int *ids, void *h, int batch) {
+  if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
+  gather_embed<<<dim3((width + threads - 1) / threads, batch), threads>>>(
+      static_cast<const unsigned short *>(table), ids, static_cast<__nv_bfloat16 *>(h));
+  return cudaGetLastError();
+}
+extern "C" int ds_hc_broadcast_b(int device, const float *embedding, void *h, int batch) {
+  if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
+  broadcast<<<dim3((width + threads - 1) / threads, batch), threads>>>(embedding, static_cast<__nv_bfloat16 *>(h));
   return cudaGetLastError();
 }

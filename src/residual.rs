@@ -1,7 +1,7 @@
 use super::DIM;
 use crate::runtime::{Dev, Runtime};
 use anyhow::{bail, ensure, Result};
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{c_char, c_int, c_void, CStr};
 
 const CONTROLS: usize = 24;
 
@@ -68,6 +68,45 @@ extern "C" {
         batch: c_int,
     ) -> c_int;
     fn ds_hc_broadcast(device: c_int, embeddings: *const f32, h: *mut f32, batch: c_int) -> c_int;
+    fn ds_hc_proj_parts_floats(batch: c_int) -> usize;
+    fn ds_hc_proj_b(device: c_int, h: *const c_void, w: *const f32, parts: *mut f32, out: *mut f32, batch: c_int) -> c_int;
+    fn ds_hc_prepare_b(
+        device: c_int,
+        h: *const c_void,
+        mix: *mut f32,
+        projection: *const f32,
+        scale: *const f32,
+        base: *const f32,
+        norm: *const f32,
+        out: *mut f32,
+        batch: c_int,
+        fast: c_int,
+    ) -> c_int;
+    fn ds_hc_expand_b(device: c_int, h: *mut c_void, x: *const f32, mix: *const f32, batch: c_int) -> c_int;
+    fn ds_hc_expand_prepare_b(
+        device: c_int,
+        h: *mut c_void,
+        x: *const f32,
+        mix: *const f32,
+        norm: *const f32,
+        out: *mut f32,
+        h_inv: *mut f32,
+        batch: c_int,
+        fast: c_int,
+    ) -> c_int;
+    fn ds_hc_final_b(
+        device: c_int,
+        h: *const c_void,
+        mix: *mut f32,
+        norm: *const f32,
+        out: *mut f32,
+        start: c_int,
+        rows: c_int,
+        fast: c_int,
+    ) -> c_int;
+    fn ds_hc_capture_b(device: c_int, h: *const c_void, features: *mut f32, slot: c_int, batch: c_int) -> c_int;
+    fn ds_hc_gather_embed_b(device: c_int, table: *const c_void, ids: *const u32, h: *mut c_void, batch: c_int) -> c_int;
+    fn ds_hc_broadcast_b(device: c_int, embeddings: *const f32, h: *mut c_void, batch: c_int) -> c_int;
     fn ds_embed_table(src: *const u8, bytes: usize, out: *mut *const std::ffi::c_void) -> c_int;
     fn ds_hc_gather_embed(
         device: c_int,
@@ -125,6 +164,48 @@ pub(crate) fn warm_embed_table(rt: &Runtime) -> Result<()> {
     Ok(())
 }
 
+/// `DS4_H_BF16=1`: prompt chunks keep the four residual streams in BF16
+/// (they are BF16-exact; half the bytes for every pass over them). The
+/// hyper-connection projection then runs a custom FP32-accumulating kernel
+/// instead of the fp32 cuBLAS GEMM (a separate output class).
+pub(crate) fn h_bf16(rt: &Runtime) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_H_BF16").as_deref() == Ok("1")) && rt.target_prefill
+}
+
+/// Streams stored as BF16 occupy half the f32 slots of `batch * 4 * DIM`.
+fn is_b16(h: &Dev, batch: usize) -> bool {
+    h.len() * 2 == batch * 4 * DIM
+}
+
+/// Elements of `Dev` storage per token of the streams.
+pub(crate) fn h_row(h: &Dev, batch: usize) -> usize {
+    h.len() / batch
+}
+
+fn projection(rt: &mut Runtime, stem: &str, branch: &str, h: &Dev, batch: usize) -> Result<Dev> {
+    if !is_b16(h, batch) {
+        return rt.linear_dev(&format!("{stem}.hc_{branch}_fn"), h, batch, 1);
+    }
+    let w = rt.vector_ptr(&format!("{stem}.hc_{branch}_fn"), CONTROLS * 4 * DIM)?;
+    let mut parts = rt.buffer(unsafe { ds_hc_proj_parts_floats(batch.try_into()?) })?;
+    let mut out = rt.buffer(batch * CONTROLS)?;
+    checked(
+        unsafe {
+            ds_hc_proj_b(
+                rt.device,
+                h.as_ptr().cast(),
+                w,
+                parts.as_mut_ptr(),
+                out.as_mut_ptr(),
+                batch.try_into()?,
+            )
+        },
+        "BF16 hyper-connection projection",
+    )?;
+    Ok(out)
+}
+
 pub(crate) fn embed(rt: &mut Runtime, ids: &[u32]) -> Result<Dev> {
     let e = rt.weights.tensor("embed.weight")?;
     ensure!(
@@ -139,6 +220,22 @@ pub(crate) fn embed(rt: &mut Runtime, ids: &[u32]) -> Result<Dev> {
         // Token ids travel as raw 32-bit patterns through the f32 upload path.
         let bits: Vec<f32> = ids.iter().map(|&id| f32::from_bits(id)).collect();
         let ids_dev = rt.to_device(&bits)?;
+        if h_bf16(rt) {
+            let mut h = rt.buffer(ids.len() * 2 * DIM)?;
+            checked(
+                unsafe {
+                    ds_hc_gather_embed_b(
+                        rt.device,
+                        table,
+                        ids_dev.as_ptr().cast(),
+                        h.as_mut_ptr().cast(),
+                        ids.len().try_into()?,
+                    )
+                },
+                "gather token embeddings",
+            )?;
+            return Ok(h);
+        }
         let mut h = rt.buffer(ids.len() * 4 * DIM)?;
         checked(
             unsafe {
@@ -167,6 +264,21 @@ pub(crate) fn embed(rt: &mut Runtime, ids: &[u32]) -> Result<Dev> {
         );
     }
     let embedding = rt.to_device(&values)?;
+    if h_bf16(rt) {
+        let mut h = rt.buffer(ids.len() * 2 * DIM)?;
+        checked(
+            unsafe {
+                ds_hc_broadcast_b(
+                    rt.device,
+                    embedding.as_ptr(),
+                    h.as_mut_ptr().cast(),
+                    ids.len().try_into()?,
+                )
+            },
+            "broadcast token embeddings",
+        )?;
+        return Ok(h);
+    }
     let mut h = rt.buffer(ids.len() * 4 * DIM)?;
     checked(
         unsafe {
@@ -190,9 +302,25 @@ pub(super) fn capture(
     batch: usize,
 ) -> Result<()> {
     ensure!(
-        slot < 3 && h.len() == batch * 4 * DIM && features.len() == batch * 3 * DIM,
+        slot < 3
+            && (h.len() == batch * 4 * DIM || is_b16(h, batch))
+            && features.len() == batch * 3 * DIM,
         "invalid DSpark capture"
     );
+    if is_b16(h, batch) {
+        return checked(
+            unsafe {
+                ds_hc_capture_b(
+                    rt.device,
+                    h.as_ptr().cast(),
+                    features.as_mut_ptr(),
+                    slot.try_into()?,
+                    batch.try_into()?,
+                )
+            },
+            "capture DSpark target activations",
+        );
+    }
     checked(
         unsafe {
             ds_hc_capture(
@@ -223,11 +351,12 @@ pub(crate) fn prepare(
     mix: &mut Dev,
     batch: usize,
 ) -> Result<Dev> {
-    let projection = rt.linear_dev(&format!("{stem}.hc_{branch}_fn"), h, batch, 1)?;
+    let projection = projection(rt, stem, branch, h, batch)?;
+    let b16 = is_b16(h, batch);
     ensure!(
         projection.len() == batch * CONTROLS
             && mix.len() == projection.len()
-            && h.len() == batch * 4 * DIM,
+            && (h.len() == batch * 4 * DIM || b16),
         "invalid hyper-connection dimensions at {stem}.{branch}"
     );
     let scale = rt.vector_ptr(&format!("{stem}.hc_{branch}_scale"), 3)?;
@@ -236,18 +365,33 @@ pub(crate) fn prepare(
     let mut input = rt.buffer(batch * DIM)?;
     checked(
         unsafe {
-            ds_hc_prepare(
-                rt.device,
-                h.as_ptr(),
-                mix.as_mut_ptr(),
-                projection.as_ptr(),
-                scale,
-                base,
-                norm,
-                input.as_mut_ptr(),
-                batch.try_into()?,
-                fast_rms().into(),
-            )
+            if b16 {
+                ds_hc_prepare_b(
+                    rt.device,
+                    h.as_ptr().cast(),
+                    mix.as_mut_ptr(),
+                    projection.as_ptr(),
+                    scale,
+                    base,
+                    norm,
+                    input.as_mut_ptr(),
+                    batch.try_into()?,
+                    fast_rms().into(),
+                )
+            } else {
+                ds_hc_prepare(
+                    rt.device,
+                    h.as_ptr(),
+                    mix.as_mut_ptr(),
+                    projection.as_ptr(),
+                    scale,
+                    base,
+                    norm,
+                    input.as_mut_ptr(),
+                    batch.try_into()?,
+                    fast_rms().into(),
+                )
+            }
         },
         "prepare residual branch",
     )?;
@@ -273,8 +417,9 @@ pub(crate) fn expand_prepare(
     mix: &mut Dev,
     batch: usize,
 ) -> Result<Dev> {
+    let b16 = is_b16(h, batch);
     ensure!(
-        h.len() == batch * 4 * DIM && y.len() == batch * DIM && mix.len() == batch * CONTROLS,
+        (h.len() == batch * 4 * DIM || b16) && y.len() == batch * DIM && mix.len() == batch * CONTROLS,
         "invalid fused residual dimensions at {stem}.{branch}"
     );
     let norm = rt.vector_ptr(&format!("{stem}.{branch}_norm.weight"), DIM)?;
@@ -282,21 +427,35 @@ pub(crate) fn expand_prepare(
     let mut h_inv = rt.buffer(batch)?;
     checked(
         unsafe {
-            ds_hc_expand_prepare(
-                rt.device,
-                h.as_mut_ptr(),
-                y.as_ptr(),
-                mix.as_ptr(),
-                norm,
-                input.as_mut_ptr(),
-                h_inv.as_mut_ptr(),
-                batch.try_into()?,
-                fast_rms().into(),
-            )
+            if b16 {
+                ds_hc_expand_prepare_b(
+                    rt.device,
+                    h.as_mut_ptr().cast(),
+                    y.as_ptr(),
+                    mix.as_ptr(),
+                    norm,
+                    input.as_mut_ptr(),
+                    h_inv.as_mut_ptr(),
+                    batch.try_into()?,
+                    fast_rms().into(),
+                )
+            } else {
+                ds_hc_expand_prepare(
+                    rt.device,
+                    h.as_mut_ptr(),
+                    y.as_ptr(),
+                    mix.as_ptr(),
+                    norm,
+                    input.as_mut_ptr(),
+                    h_inv.as_mut_ptr(),
+                    batch.try_into()?,
+                    fast_rms().into(),
+                )
+            }
         },
         "expand residual branch and prepare the next",
     )?;
-    let projection = rt.linear_dev(&format!("{stem}.hc_{branch}_fn"), h, batch, 1)?;
+    let projection = projection(rt, stem, branch, h, batch)?;
     ensure!(
         projection.len() == batch * CONTROLS,
         "invalid hyper-connection projection at {stem}.{branch}"
@@ -321,19 +480,30 @@ pub(crate) fn expand_prepare(
 }
 
 pub(crate) fn expand(rt: &Runtime, h: &mut Dev, x: &Dev, mix: &Dev, batch: usize) -> Result<()> {
+    let b16 = is_b16(h, batch);
     ensure!(
-        h.len() == batch * 4 * DIM && x.len() == batch * DIM && mix.len() == batch * CONTROLS,
+        (h.len() == batch * 4 * DIM || b16) && x.len() == batch * DIM && mix.len() == batch * CONTROLS,
         "invalid residual branch output dimensions"
     );
     checked(
         unsafe {
-            ds_hc_expand(
-                rt.device,
-                h.as_mut_ptr(),
-                x.as_ptr(),
-                mix.as_ptr(),
-                batch.try_into()?,
-            )
+            if b16 {
+                ds_hc_expand_b(
+                    rt.device,
+                    h.as_mut_ptr().cast(),
+                    x.as_ptr(),
+                    mix.as_ptr(),
+                    batch.try_into()?,
+                )
+            } else {
+                ds_hc_expand(
+                    rt.device,
+                    h.as_mut_ptr(),
+                    x.as_ptr(),
+                    mix.as_ptr(),
+                    batch.try_into()?,
+                )
+            }
         },
         "expand residual branch",
     )
@@ -348,14 +518,34 @@ pub(crate) fn readout(
     start: usize,
     rows: usize,
 ) -> Result<Dev> {
+    let total = mix.len() / CONTROLS;
+    let b16 = is_b16(h, total);
     ensure!(
         rows > 0
-            && start.saturating_add(rows) <= h.len() / (4 * DIM)
-            && start.saturating_add(rows) <= mix.len() / CONTROLS,
+            && (h.len() == total * 4 * DIM || b16)
+            && start.saturating_add(rows) <= total,
         "final residual row out of bounds"
     );
     let norm = rt.vector_ptr(norm_name, DIM)?;
     let mut input = rt.buffer(rows * DIM)?;
+    if b16 {
+        checked(
+            unsafe {
+                ds_hc_final_b(
+                    rt.device,
+                    h.as_ptr().cast(),
+                    mix.as_mut_ptr(),
+                    norm,
+                    input.as_mut_ptr(),
+                    start.try_into()?,
+                    rows.try_into()?,
+                    fast_rms().into(),
+                )
+            },
+            "collapse final residual",
+        )?;
+        return Ok(input);
+    }
     checked(
         unsafe {
             ds_hc_final(

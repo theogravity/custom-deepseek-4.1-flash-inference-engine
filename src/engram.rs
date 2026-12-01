@@ -37,6 +37,14 @@ unsafe extern "C" {
         out: *mut f32,
         rows: i32,
     ) -> i32;
+    fn ds_engram_apply_b(
+        device: i32,
+        h: *mut std::ffi::c_void,
+        kv: *const f32,
+        q: *const f32,
+        k: *const f32,
+        batch: i32,
+    ) -> i32;
     fn ds_engram_apply(
         device: i32,
         h: *mut f32,
@@ -97,7 +105,12 @@ impl EngramRows {
 
     pub fn apply(&self, rt: &mut Runtime, h: &mut Dev) -> Result<()> {
         let batch = self.records.len();
-        ensure!(h.len() == batch * 4 * DIM, "invalid Engram hidden size");
+        // BF16 residual streams (`DS4_H_BF16`) occupy half the f32 slots.
+        let bf16_h = h.len() * 2 == batch * 4 * DIM;
+        ensure!(
+            h.len() == batch * 4 * DIM || bf16_h,
+            "invalid Engram hidden size"
+        );
         let rows = batch * HEADS;
         let mut packed = rt.buffer(rows * ROW_BYTES / 4)?;
         let mut embeddings = rt.buffer(rows * EMBED_DIM)?;
@@ -122,14 +135,25 @@ impl EngramRows {
         let q = rt.vector_ptr(&format!("{}.q_weight", self.prefix), 4 * DIM)?;
         let k = rt.vector_ptr(&format!("{}.k_weight", self.prefix), 4 * DIM)?;
         let status = unsafe {
-            ds_engram_apply(
-                rt.device,
-                h.as_mut_ptr(),
-                kv.as_ptr(),
-                q,
-                k,
-                batch.try_into()?,
-            )
+            if bf16_h {
+                ds_engram_apply_b(
+                    rt.device,
+                    h.as_mut_ptr().cast(),
+                    kv.as_ptr(),
+                    q,
+                    k,
+                    batch.try_into()?,
+                )
+            } else {
+                ds_engram_apply(
+                    rt.device,
+                    h.as_mut_ptr(),
+                    kv.as_ptr(),
+                    q,
+                    k,
+                    batch.try_into()?,
+                )
+            }
         };
         ensure!(status == 0, "CUDA Engram update failed ({status})");
         Ok(())
