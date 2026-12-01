@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round26-20261130}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round27-20261130}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -26,7 +26,8 @@ services:
       DS4_TP2_PRELOAD_LAYERS: "${DS4_TP2_PRELOAD_LAYERS:-0}"
       DS4_TP2_STAGE_WEIGHTS: "${DS4_TP2_STAGE_WEIGHTS:-1}"
       DS4_PREFILL_BLAS: "${DS4_PREFILL_BLAS:-1}"
-      DS4_TRANSIENT_POOL_MIB: "${DS4_TRANSIENT_POOL_MIB:-4096}"
+      # Round 27: 12 GiB (4 GiB churned cudaMalloc/cudaFree on 12k prompt chunks; idle pooled buffers are reclaimable).
+      DS4_TRANSIENT_POOL_MIB: "${DS4_TRANSIENT_POOL_MIB:-12288}"
       DS4_FLASHINFER_PREFILL: "${DS4_FLASHINFER_PREFILL:-1}"
       DS4_TP_DENSE_BF16_WIRE: "${DS4_TP_DENSE_BF16_WIRE:-1}"
       DS4_PREFILL_INDEX_FP8: "${DS4_PREFILL_INDEX_FP8:-1}"
@@ -93,4 +94,4 @@ services:
       DS4_WIDE_STAGE: "${DS4_WIDE_STAGE:-1}"
       # Each GPU stages its expert misses and launches its groups on its own host thread for full-slot prompts (round 17: tails after decode 5-22% faster).
       DS4_PROMPT_THREADS: "${DS4_PROMPT_THREADS:-1}"
-    command: ["serve", "--host", "0.0.0.0", "--port", "8001", "--served-model-name", "DeepSeek V4.1 Flash", "--max-model-len", "524288", "--chunk-size", "${DS4_PREFILL_CHUNK:-8192}"]
+    command: ["serve", "--host", "0.0.0.0", "--port", "8001", "--served-model-name", "DeepSeek V4.1 Flash", "--max-model-len", "524288", "--chunk-size", "${DS4_PREFILL_CHUNK:-12288}"]

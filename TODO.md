@@ -5,7 +5,7 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
 
 ## State
 
-- Production: `dsv41-flash-rust`, image `ds4-flash-rs:tp2-round24-20261130`, launched by
+- Production: `dsv41-flash-rust`, image `ds4-flash-rs:tp2-round27-20261130` (12k prompt chunks, 12 GiB transient pool), launched by
   `model-cli switch dsv41-flash-rust` from the generated `~/llm/models/dsv41-flash-rust.yml`
   (source of truth: `~/llm/model-cli/templates/models/dsv41-flash-rust.yml`; after editing it run
   `cd ~/llm/model-cli && go run . sync`). Engine deploy profile: `deploy/profiles/tp2-prefill.yml`.
@@ -21,7 +21,11 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
   | round 20d (start) | 477* | 502* | 7.78 / 21.68 s |
   | round 22 | 570 | 542 | 7.44 / 20.59 s |
   | round 23 | 581–585 | 551–554 | (unchanged) |
-  | round 24 (live: + grouped rotations / window writes, pool classes off) | 588 | 554–560 | 7.50 / 20.63 s |
+  | round 24 (+ grouped rotations / window writes, pool classes off) | 588 | 554–560 | 7.50 / 20.63 s |
+  | round 27 (live: prompt rounds 25–27) | 490* | 506–523* | 6.40 / 17.1 s, 505k 50.4 s |
+
+  *varied-prompt decode benchmark (`edit_scaling.py --vary 11`); the fixed-prompt benchmark
+  reported 588 / 559 for the same class — use `--vary` for any output-class comparison.
   | vLLM recipe, base state | 497 | 547 | 4.7 / 14.9 s |
 
   *depressed by host contention during the run (see "traps").
@@ -41,6 +45,10 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
   with every test container (port 8001): stop it first, restore it after (`model-cli switch`).
 
 ## Open items, in recommended order
+
+0. **BF16 residual streams (`DS4_H_BF16`, built, default off):** prompt −3–4 %, new output class
+   (HumanEval 159/164 vs 160, varied decode C4 −3 % / C6 flat — within wave noise but unproven).
+   Re-test on top of 12k chunks with `--vary` and more decode waves before deciding.
 
 1. **Group the remaining per-session / per-call decode launches** (same recipe as round 23,
    `docs/engine.md` → `DS4_GROUP_ATTN`, code in `src/attention.rs` `forward_group` /
