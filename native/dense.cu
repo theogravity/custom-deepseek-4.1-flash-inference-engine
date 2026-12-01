@@ -60,6 +60,10 @@ struct Context {
   prefill_dense::Executor lt;
   bool wide_mx = false;
   bool wide_blas = false;
+  // One-shot: the next ds_project writes BF16 (`y` points to BF16 storage).
+  bool y_bf16 = false;
+  // One-shot: the next ds_project_groups reads BF16 input (`x` points to BF16).
+  bool x_bf16 = false;
   int device;
   cublasHandle_t blas = nullptr;
   Buffer input, short_input, output, partial, counters;
@@ -396,11 +400,17 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
                           int rows, int cols, int batch, int groups, int mode,
                           int round_output, int prefill, int mx_tiles, int full_rows) {
   CUDA(cudaSetDevice(c->device));
+  const bool y_bf16 = c->y_bf16;
+  c->y_bf16 = false;
   mode = projection_mode(c, mode, batch, prefill);
   size_t nx = size_t(cols) * groups * batch, ny = size_t(rows) * batch;
   const bool fused_dot = fused_gemv_on();
   if (c->wide_mx && mode==4 && prefill && batch>128)
-    return c->lt.multiply(w,x,y,rows,cols,batch,groups,round_output);
+    return c->lt.multiply(w,x,y,rows,cols,batch,groups,round_output,y_bf16);
+  if (y_bf16) {
+    snprintf(error_message, sizeof(error_message), "BF16 output requested outside the wide prompt GEMM");
+    return -1;
+  }
   if (mode == 3) {
     auto weights = static_cast<const __nv_fp8_e4m3 *>(w);
     auto scales = static_cast<const unsigned char *>(w) + size_t(rows) * cols;
@@ -529,9 +539,11 @@ extern "C" int ds_project_groups(Context *c, const void *w, const float *x, floa
                                  int rows, int cols, int batch, int groups, int first, int count,
                                  int mode, int round_output, int prefill) {
   CUDA(cudaSetDevice(c->device));
+  const bool x_bf16 = c->x_bf16;
+  c->x_bf16 = false;
   mode = projection_mode(c, mode, batch, prefill);
   if (!(c->wide_mx && mode==4 && prefill && batch>128)) return -2;
-  return c->lt.multiply_groups(w,x,y,rows,cols,batch,groups,first,count,round_output);
+  return c->lt.multiply_groups(w,x,y,rows,cols,batch,groups,first,count,round_output,false,x_bf16);
 }
 
 // Host entry point used by the small standalone numeric test.
@@ -548,3 +560,6 @@ extern "C" int ds_gemm(Context *c, const void *w, const float *x, float *y,
   CUDA(cudaMemcpy(y, c->output.ptr, ny * 4, cudaMemcpyDeviceToHost));
   return 0;
 }
+
+extern "C" void ds_dense_y_bf16_once(Context *c) { if (c) c->y_bf16 = true; }
+extern "C" void ds_dense_x_bf16_once(Context *c) { if (c) c->x_bf16 = true; }

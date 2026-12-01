@@ -68,6 +68,10 @@ unsafe extern "C" {
         heads: i32,
     ) -> i32;
     #[cfg(feature = "flashinfer-prefill")]
+    fn ds4_attn_q_bf16_once(dev: i32);
+    #[cfg(feature = "flashinfer-prefill")]
+    fn ds4_attn_o_bf16_once(dev: i32);
+    #[cfg(feature = "flashinfer-prefill")]
     fn ds4_attn_flash_heads_rot(
         dev: i32,
         scratch: *mut c_void,
@@ -2024,7 +2028,7 @@ pub(crate) fn forward_group(
         && rt.head_parallel_ready(&prefix)
     {
         if let Some((q_home, q_peer)) =
-            rt.linear_dev_split(&format!("{prefix}.wq_b.weight"), &qr, batch)?
+            rt.linear_dev_split(&format!("{prefix}.wq_b.weight"), &qr, batch, q_bf16())?
         {
             crate::runtime::phase::count(crate::runtime::phase::HEAD_PARALLEL_LAYERS);
             return forward_head_parallel(
@@ -2279,7 +2283,11 @@ fn forward_head_parallel(
         unsafe { ds4_attn_normalize(rt.device, kv.as_mut_ptr(), gamma, DIM as i32, batch as i32) },
         "normalizing window keys",
     )?;
-    let half = batch * (HEADS / 2) * DIM;
+    let half = if o_bf16() {
+        (batch * (HEADS / 2) * DIM).div_ceil(2)
+    } else {
+        batch * (HEADS / 2) * DIM
+    };
     let mut o_home = rt.buffer(half)?;
     let mut o_peer = rt.buffer_on(peer, half)?;
     drop(_kv_range);
@@ -2301,6 +2309,8 @@ fn forward_head_parallel(
             device: peer,
             q: q_peer.as_mut_ptr(),
             out: o_peer.as_mut_ptr(),
+            q_b16: q_bf16(),
+            o_b16: o_bf16(),
         }),
         None,
         None,
@@ -2769,6 +2779,21 @@ fn apply_span(
                 let sink = rt.vector_ptr(&format!("{prefix}.attn_sink"), HEADS)?;
                 Ok((scratch(rt, needed)?, unsafe { sink.add(HEADS / 2) }))
             })?;
+            if half.q_b16 || half.o_b16 {
+                require_state!(fused_rot, "BF16 queries/outputs need the fused flash rotation");
+            }
+            if half.q_b16 {
+                unsafe {
+                    ds4_attn_q_bf16_once(half.device);
+                    ds4_attn_q_bf16_once(rt.device);
+                }
+            }
+            if half.o_b16 {
+                unsafe {
+                    ds4_attn_o_bf16_once(half.device);
+                    ds4_attn_o_bf16_once(rt.device);
+                }
+            }
             cuda_ok(
                 unsafe {
                     ds4_attn_flash_peer_rot(
@@ -2997,6 +3022,24 @@ struct PeerHeads {
     device: i32,
     q: *mut f32,
     out: *mut f32,
+    /// Both query halves are BF16 (`DS4_Q_BF16`, fused-rotation flash path).
+    q_b16: bool,
+    /// Both output halves are BF16 (`DS4_O_BF16`).
+    o_b16: bool,
+}
+
+/// `DS4_O_BF16=1` (with `DS4_FLASH_ROT`): the head-parallel attention output
+/// halves are stored BF16 (exact: FP8-quantized values) and `wo_a` reads them.
+pub(crate) fn o_bf16() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_O_BF16").as_deref() == Ok("1")) && flash_rot()
+}
+
+/// `DS4_Q_BF16=1` (with `DS4_FLASH_ROT`): the head-parallel query projection
+/// writes its two halves as BF16; the fused flash cast reads them directly.
+pub(crate) fn q_bf16() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_Q_BF16").as_deref() == Ok("1")) && flash_rot()
 }
 
 #[cfg(test)]

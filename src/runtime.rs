@@ -122,6 +122,8 @@ extern "C" {
     ) -> c_int;
     fn ds_dense_create(device: c_int, out: *mut *mut c_void) -> c_int;
     fn ds_dense_destroy(ctx: *mut c_void);
+    fn ds_dense_y_bf16_once(ctx: *mut c_void);
+    fn ds_dense_x_bf16_once(ctx: *mut c_void);
     fn ds_free(device: c_int, ptr: *mut c_void);
     fn ds_dense_error() -> *const c_char;
     fn ds_set_device(device: c_int) -> c_int;
@@ -1331,11 +1333,13 @@ impl Runtime {
 
     /// Head-parallel prefill: run an output-row tensor-parallel matrix and keep
     /// each half on the device that computed it. `None` when not applicable.
+    /// `b16`: the two output halves are BF16 (half the f32 slots each).
     pub(crate) fn linear_dev_split(
         &mut self,
         name: &str,
         x: &Dev,
         batch: usize,
+        b16: bool,
     ) -> Result<Option<(Dev, Dev)>> {
         let key = self.mkey(name);
         let Some(w) = self.matrices.get(&key) else {
@@ -1352,8 +1356,15 @@ impl Runtime {
         ensure!(x.len() == batch * w.cols, "input mismatch at {name}");
         let half = w.rows / 2;
         let peer_device = self.peer_device();
-        let mut home = self.buffer(batch * half)?;
-        let mut peer = self.buffer_on(peer_device, batch * half)?;
+        let elems = if b16 { (batch * half).div_ceil(2) } else { batch * half };
+        let mut home = self.buffer(elems)?;
+        let mut peer = self.buffer_on(peer_device, elems)?;
+        if b16 {
+            unsafe {
+                ds_dense_y_bf16_once(self.contexts[&self.device]);
+                ds_dense_y_bf16_once(self.contexts[&peer_device]);
+            }
+        }
         let mx_tiles = self.prompt_tiles();
         let w = &self.matrices[&key];
         self.parallel
@@ -1437,12 +1448,18 @@ impl Runtime {
             return Ok(None);
         }
         let group_rows = w.rows / groups;
+        // A BF16 input (half the f32 slots) is read as BF16 by the quantizer.
+        let full = batch * count * w.cols;
+        let x_b16 = x.len() * 2 == full;
         ensure!(
-            x.len() == batch * count * w.cols && x.device() == self.device,
+            (x.len() == full || x_b16) && x.device() == self.device,
             "group range input mismatch at {name}"
         );
         let (rows, cols, mode, round, ptr) = (w.rows, w.cols, w.mode, w.round_output, w.ptr);
         let mut out = self.buffer(batch * group_rows * count)?;
+        if x_b16 {
+            unsafe { ds_dense_x_bf16_once(self.contexts[&self.device]) };
+        }
         let status = unsafe {
             ds_project_groups(
                 self.contexts[&self.device],
@@ -1486,8 +1503,10 @@ impl Runtime {
         let (rows, cols, mode, round) = (w.rows, w.cols, w.mode, w.round_output);
         let (owner, peer_device) = (self.device, self.peer_device());
         let half = rows / 2;
+        let full = batch * (groups / 2) * cols;
+        let x_b16 = x_peer.len() * 2 == full;
         ensure!(
-            x_peer.len() == batch * (groups / 2) * cols && x_peer.device() == peer_device,
+            (x_peer.len() == full || x_b16) && x_peer.device() == peer_device,
             "upper groups input mismatch at {name}"
         );
         if !self.upper_rows.contains_key(&key) {
@@ -1511,6 +1530,9 @@ impl Runtime {
         let mut out = self.buffer_on(peer_device, batch * half)?;
         let ptr = self.upper_rows[&key].ptr();
         let ctx = self.contexts[&peer_device];
+        if x_b16 {
+            unsafe { ds_dense_x_bf16_once(ctx) };
+        }
         let status = unsafe {
             ds_project_groups(
                 ctx,

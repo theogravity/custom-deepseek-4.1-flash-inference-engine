@@ -150,16 +150,22 @@ __device__ void rope_row(float *row, const float2 *freqs, int nheads, bool inver
         row[k + 1] = bf16(__fadd_rn(__fmul_rn(a, s), __fmul_rn(b, f.y)));
     }
 }
-__global__ void rot_cast_q(const float *data, const float2 *freqs, int nheads, __nv_bfloat16 *dst) {
+__device__ __forceinline__ float qload(const float *p) { return bf16(*p); }
+__device__ __forceinline__ float qload(const __nv_bfloat16 *p) { return __bfloat162float(*p); }
+template <typename Q>
+__global__ void rot_cast_q(const Q *data, const float2 *freqs, int nheads, __nv_bfloat16 *dst) {
     __shared__ float row[dim];
     const size_t off = size_t(blockIdx.x) * dim;
-    for (int j = threadIdx.x; j < dim; j += blockDim.x) row[j] = bf16(data[off + j]);
+    for (int j = threadIdx.x; j < dim; j += blockDim.x) row[j] = qload(&data[off + j]);
     __syncthreads();
     rope_row(row, freqs, nheads, false);
     __syncthreads();
     for (int j = threadIdx.x; j < dim; j += blockDim.x) dst[off + j] = __float2bfloat16_rn(row[j]);
 }
-__global__ void cast_rot_out(const __nv_bfloat16 *src, const float2 *freqs, int nheads, float *out) {
+__device__ __forceinline__ void ostore(float *p, float v) { *p = v; }
+__device__ __forceinline__ void ostore(__nv_bfloat16 *p, float v) { *p = __float2bfloat16_rn(v); }
+template <typename O>
+__global__ void cast_rot_out(const __nv_bfloat16 *src, const float2 *freqs, int nheads, O *out) {
     __shared__ float row[dim];
     constexpr int group = 32;
     const size_t off = size_t(blockIdx.x) * dim;
@@ -180,7 +186,7 @@ __global__ void cast_rot_out(const __nv_bfloat16 *src, const float2 *freqs, int 
         }
     }
     __syncthreads();
-    for (int j = threadIdx.x; j < dim; j += blockDim.x) out[off + j] = row[j];
+    for (int j = threadIdx.x; j < dim; j += blockDim.x) ostore(&out[off + j], row[j]);
 }
 
 // Two-token compressor softmax, independent for every feature. Carry holds
@@ -620,6 +626,11 @@ extern "C" int ds4_attn_flash_pages(int dev, void *scratch, const uint16_t *prio
 extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *queries, int pos, int batch,
         int compressed_rows, const int *picks, int width, const float *sink, float *out, int nheads,
         const float *freqs);
+// Per-device one-shot: the next fused-rotation flash call reads BF16 queries.
+static bool q_bf16_next[16], o_bf16_next[16];
+extern "C" void ds4_attn_q_bf16_once(int dev) { if (dev >= 0 && dev < 16) q_bf16_next[dev] = true; }
+// The next fused-rotation flash call writes BF16 outputs (exact: they are FP8-quantized).
+extern "C" void ds4_attn_o_bf16_once(int dev) { if (dev >= 0 && dev < 16) o_bf16_next[dev] = true; }
 extern "C" int ds4_attn_flash_heads(int dev, void *scratch, const float *queries, int pos, int batch,
         int compressed_rows, const int *picks, int width, const float *sink, float *out, int nheads) {
     return ds4_attn_flash_heads_rot(dev, scratch, queries, pos, batch, compressed_rows, picks, width, sink,
@@ -631,6 +642,10 @@ extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *que
         int compressed_rows, const int *picks, int width, const float *sink, float *out, int nheads,
         const float *freqs) {
     TRY(cudaSetDevice(dev));
+    const bool q_b16 = dev >= 0 && dev < 16 && q_bf16_next[dev];
+    const bool o_b16 = dev >= 0 && dev < 16 && o_bf16_next[dev];
+    if (dev >= 0 && dev < 16) q_bf16_next[dev] = o_bf16_next[dev] = false;
+    if ((q_b16 || o_b16) && !freqs) return (int)cudaErrorInvalidValue;
     auto *buf = static_cast<Buffer *>(scratch);
     FlashWorkspace w(pos,batch,compressed_rows,width,nheads);
     TRY(buf->grow(w.layout.used));
@@ -642,13 +657,17 @@ extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *que
         int rows = std::min(flash_tile, batch-t), count = rows * nheads * dim;
         size_t off = size_t(t) * nheads * dim;
         const auto *f2 = reinterpret_cast<const float2 *>(freqs) + size_t(t) * 32;
-        if (freqs) rot_cast_q<<<rows * nheads, 128>>>(queries+off, f2, nheads, q);
+        if (freqs && q_b16)
+            rot_cast_q<<<rows * nheads, 128>>>(reinterpret_cast<const __nv_bfloat16 *>(queries) + off, f2, nheads, q);
+        else if (freqs) rot_cast_q<<<rows * nheads, 128>>>(queries+off, f2, nheads, q);
         else flash_cast<<<(count+255)/256,256>>>(queries+off,q,count);
         TRY(cudaGetLastError());
         flash_indices<<<rows,32>>>(w.history,t,width,w.extra_width,compressed_rows,picks,si,ei,sl,el);
         TRY(cudaGetLastError());
         TRY(ds4_flash_launch(q,swa,si,sl,compressed,ei,el,w.extra_width,rows,sink,result,at<float>(buf,w.lse),nheads));
-        if (freqs) cast_rot_out<<<rows * nheads, 128>>>(result, f2, nheads, out+off);
+        if (freqs && o_b16)
+            cast_rot_out<<<rows * nheads, 128>>>(result, f2, nheads, reinterpret_cast<__nv_bfloat16 *>(out) + off);
+        else if (freqs) cast_rot_out<<<rows * nheads, 128>>>(result, f2, nheads, out+off);
         else flash_cast<<<(count+255)/256,256>>>(result,out+off,count);
         TRY(cudaGetLastError());
     }
