@@ -83,6 +83,8 @@ The deployed profile uses the code-tuned DSpark drafter with up to seven proposa
 | `DS4_MOVE_BF16` | `0` | Layer-20 hand-off of the BF16-exact residual streams as BF16 (half the bytes). Exact. Deployed: 1 (round 26). |
 | `DS4_FLASH_ROT` | `0` | Prompt flash attention: query rotation fused into the BF16 cast before the kernel, output inverse rotation + FP8 QDQ into the cast after it. Exact. Deployed: 1 (round 26, −3.7 %). |
 | `DS4_H_BF16` | `0` | Prompt chunks keep the four residual streams in BF16 (BF16-exact values, half the bytes); residual, Engram, capture and readout kernels are templated on storage; the hyper-connection projection uses a custom FP32-accumulating kernel (new output class: GSM8K 98.5 %, HumanEval 159/164). Deployed: 1 (round 28, −3.3 % at fresh 196k on 12k chunks). |
+| `DS4_Q_BF16` | `0` | Head-parallel prompt query halves written BF16 by the `wq_b` GEMM scatter and read BF16 by the fused flash cast. Exact. Deployed: 1 (round 29). |
+| `DS4_O_BF16` | `0` | Head-parallel prompt attention-output halves stored BF16 (FP8-quantized values, exact) and read BF16 by `wo_a`'s quantizer. Exact. Deployed: 1 (round 29). |
 | `DS4_HALF_STAGE` | `0` | S8B prompt layers stage the owner's activation to the peer as half (rounded once on the owner; the S8B path rounds it anyway). Round 20c: −2–3 % on fresh prompts, bit-identical output. |
 | `DS4_PEER_REDUCE` | 1 | On the full-slot prompt path the peer sums its expert outputs per token before the collect (batch × H floats cross instead of rows × H). Deterministic; the K-way sum order differs from the serial finish |
 | `DS4_EXPERT_STATS` | unset | Path for per-(layer, expert) routing counts (decode and prompt rows), written every 60 s; input for `tools/make_plan.py` |

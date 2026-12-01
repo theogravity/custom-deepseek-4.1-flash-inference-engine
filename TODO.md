@@ -39,7 +39,7 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
   a clear regression. Ledger row for every A/B.
 - Gates: decode changes = alternating C4/C6 arms on the same image (`run.sh`, 7 waves) with
   per-request output hashes compared (`benchmarks/scripts/hashcmp.py`); prompt-path changes =
-  fresh-boot 60k/196k (`pt.sh`) plus the 6.2k greedy identity check; class changes =
+  fresh-boot 60k/196k (`pt.sh`) plus the 6.2k greedy identity check and 5 fresh 196k stability runs (`repro196.sh <label> 5 ...`); class changes =
   `~/llm/patches/dsv41-bench/quality_probe_sandboxed.py` (GSM8K-200 98.5 %, HumanEval-164 97.6 %).
 - Polls ≤ 60 s, long runs with `nohup`, never a self-matching `pkill -f`, run scripts with
   `env -u SHELLOPTS bash script.sh`, root steps only via the owner. Production shares the GPUs

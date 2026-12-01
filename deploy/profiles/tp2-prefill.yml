@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round28-20261130}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round29-20261130}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -89,6 +89,9 @@ services:
       DS4_FLASH_ROT: "${DS4_FLASH_ROT:-1}"
       # Round 28: BF16 residual streams on prompts (custom FP32-accumulating hc projection; new output class).
       DS4_H_BF16: "${DS4_H_BF16:-1}"
+      # Round 29: BF16 query and attention-output halves on the head-parallel prompt path (exact).
+      DS4_Q_BF16: "${DS4_Q_BF16:-1}"
+      DS4_O_BF16: "${DS4_O_BF16:-1}"
       DS4_COLD_PLAN: "${DS4_COLD_PLAN:-/plans/cold-local.json}"
       DS4_COLD_PROMPT: "${DS4_COLD_PROMPT:-1}"
       DS4_HOT_PIN: "${DS4_HOT_PIN:-1}"
