@@ -68,8 +68,10 @@ def stream(url, key, start, text, barrier):
     return result
 
 
-def wave(url, key, clients):
-    starts = [50 + 60*i for i in range(clients)]
+def wave(url, key, clients, shift=0):
+    # `shift` moves every client's requested range so each wave asks for
+    # different functions (distinct completions; see --vary).
+    starts = [50 + 60*i + shift for i in range(clients)]
     barrier = Barrier(clients)
     with ThreadPoolExecutor(max_workers=clients) as pool:
         futures = [pool.submit(stream, url, key, i, prompt(i), barrier) for i in starts]
@@ -94,9 +96,12 @@ if __name__ == "__main__":
     parser.add_argument("--clients", type=int, choices=range(1, 7), default=6)
     parser.add_argument("--waves", type=int, default=7, help="first wave is warm-up")
     parser.add_argument("--base", default="http://127.0.0.1:8001")
+    parser.add_argument("--vary", type=int, default=0,
+                        help="shift the requested functions by this many per wave, so output-class "
+                             "comparisons average over distinct completions (0 = same prompts every wave)")
     args = parser.parse_args()
     if args.waves < 1:
         parser.error("--waves must be positive")
     key = os.environ.get("DSV41_API_KEY") or os.environ["API_KEY"]
     for idx in range(args.waves):
-        print(json.dumps(dict(wave=idx, warmup=not idx, **wave(args.base.rstrip("/")+"/v1/chat/completions", key, args.clients))), flush=True)
+        print(json.dumps(dict(wave=idx, warmup=not idx, **wave(args.base.rstrip("/")+"/v1/chat/completions", key, args.clients, idx * args.vary))), flush=True)
