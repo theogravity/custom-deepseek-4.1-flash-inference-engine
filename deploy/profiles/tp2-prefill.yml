@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round32-20261201}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round33-20261201}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -105,6 +105,8 @@ services:
       # Round 32: reuse the quantized input across consecutive prompt projections; BF16 MoE output for the fused residual.
       DS4_REUSE_QUANT: "${DS4_REUSE_QUANT:-1}"
       DS4_Y_BF16: "${DS4_Y_BF16:-1}"
+      # Round 33: tensor-core indexer scorer in decode (new output class; GSM8K 98.5 %, HumanEval 159/164, needles 10/10).
+      DS4_DECODE_INDEX_MMA: "${DS4_DECODE_INDEX_MMA:-1}"
       DS4_COLD_PLAN: "${DS4_COLD_PLAN:-/plans/cold-local.json}"
       DS4_COLD_PROMPT: "${DS4_COLD_PROMPT:-1}"
       DS4_HOT_PIN: "${DS4_HOT_PIN:-1}"
