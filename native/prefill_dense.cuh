@@ -124,7 +124,11 @@ struct Executor {
         Workspace work(group_rows,cols,tokens);
         const bool want_reuse = reuse_next;
         reuse_next = false;
+        const void *old_ptr = scratch.ptr;
+        const size_t old_cap = scratch.cap;
         if (scratch.resize(work.bytes)) { last_valid = false; return -1; }
+        // A regrown scratch holds no quantized input, even at the same address.
+        if (scratch.ptr != old_ptr || scratch.cap != old_cap) last_valid = false;
         const bool reuse = want_reuse && last_valid && count == 1 && last_input == input &&
                            last_scratch == scratch.ptr && last_cols == cols && last_tokens == tokens &&
                            last_b16 == in_b16;

@@ -121,7 +121,19 @@ extern "C" void ds_dense_destroy(Context *c) {
 #include <mutex>
 #include <vector>
 namespace {
-struct DeferredFree { void *ptr; cudaEvent_t done; };
+// `peer` (DS4_FREE_ALL_DEVICES=1): an event on the other GPU's null stream,
+// so a buffer the peer still reads over P2P (peer kernels, peer-side pulls)
+// is not freed under it. Without it a freed pool buffer could still be read by
+// the other GPU (Xid 31 GPC FAULT_PDE when transient pools were trimmed).
+struct DeferredFree { void *ptr; cudaEvent_t done; cudaEvent_t peer = nullptr; };
+bool free_all_devices() {
+  static const bool on = [] { const char *v = std::getenv("DS4_FREE_ALL_DEVICES"); return v && v[0] == '1'; }();
+  return on;
+}
+int device_count() {
+  static const int n = [] { int c = 0; return cudaGetDeviceCount(&c) == cudaSuccess ? c : 0; }();
+  return n;
+}
 std::mutex deferred_mutex;
 std::vector<DeferredFree> deferred[16];
 // Caller holds the lock and has set the device. force: wait for every event.
@@ -130,9 +142,12 @@ void collect_deferred(int device, bool force) {
   size_t kept = 0;
   for (size_t i = 0; i < q.size(); ++i) {
     auto status = force ? cudaEventSynchronize(q[i].done) : cudaEventQuery(q[i].done);
+    if (status == cudaSuccess && q[i].peer)
+      status = force ? cudaEventSynchronize(q[i].peer) : cudaEventQuery(q[i].peer);
     if (status == cudaSuccess) {
       cudaFree(q[i].ptr);
       cudaEventDestroy(q[i].done);
+      if (q[i].peer) cudaEventDestroy(q[i].peer);
     } else {
       if (status != cudaErrorNotReady) cudaGetLastError();
       q[kept++] = q[i];
@@ -169,9 +184,21 @@ extern "C" void ds_free(int device, void *ptr) {
     cudaEventDestroy(done);
     deferred_ok = false;
   }
+  cudaEvent_t peer = nullptr;
+  if (deferred_ok && free_all_devices() && device_count() == 2) {
+    const int other = 1 - device;
+    if (cudaSetDevice(other) == cudaSuccess &&
+        cudaEventCreateWithFlags(&peer, cudaEventDisableTiming) == cudaSuccess &&
+        cudaEventRecord(peer, nullptr) != cudaSuccess) {
+      cudaGetLastError();
+      cudaEventDestroy(peer);
+      peer = nullptr;
+    }
+    cudaSetDevice(device);
+  }
   if (deferred_ok) {
     std::lock_guard<std::mutex> lock(deferred_mutex);
-    deferred[device].push_back({ptr, done});
+    deferred[device].push_back({ptr, done, peer});
     collect_deferred(device, false);
   } else {
     cudaGetLastError();

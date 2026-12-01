@@ -362,6 +362,12 @@ impl Pool {
     }
     pub(crate) fn reclaim(&mut self, bytes: usize) -> usize {
         let mut reclaimed = 0;
+        // `DS4_RECLAIM_LARGE_FIRST=1`: free the largest idle buffers first
+        // (prompt leftovers). The small per-layer decode transients stay
+        // pooled, so the next layer does not cudaMalloc them again.
+        if reclaim_large_first() {
+            self.idle.sort_unstable_by_key(|a| a.capacity);
+        }
         while reclaimed < bytes {
             let Some(a) = self.idle.pop() else { break };
             self.elements -= a.capacity;
@@ -393,6 +399,10 @@ impl Pool {
 pub(crate) fn pool_classes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_POOL_CLASSES").as_deref() == Ok("1"))
+}
+pub(crate) fn reclaim_large_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_RECLAIM_LARGE_FIRST").as_deref() == Ok("1"))
 }
 /// `DS4_POOL_EVICT=1`: a full pool evicts its largest idle allocations that are
 /// bigger than the one being released, so the released one is kept. Without it,

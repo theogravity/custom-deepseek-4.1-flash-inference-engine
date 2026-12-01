@@ -363,6 +363,11 @@ fn rank_reclaim() -> bool {
     *ON.get_or_init(|| std::env::var("DS4_RANK_RECLAIM").as_deref() == Ok("1"))
 }
 
+fn full_reclaim() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_FULL_RECLAIM").as_deref() != Ok("0"))
+}
+
 pub(crate) fn expert_headroom() -> usize {
     static BYTES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *BYTES.get_or_init(|| {
@@ -994,8 +999,13 @@ impl DeviceCache {
         // then grows into that memory, the pool re-allocates next layer, and
         // the following check frees it again (one device sync per layer).
         // Shortfalls evict a shard instead. Decode keeps the reclaim.
+        // `DS4_FULL_RECLAIM=0`: full (decode) slots do not reclaim pooled
+        // transients either. At long context the cache sits at its headroom,
+        // so each layer's check freed the pool and the next layer's attention
+        // re-allocated it (~0.7 ms of cudaFree/cudaMalloc/cudaMemGetInfo per
+        // layer at 6 x 400k); a shortfall now evicts a slot instead.
         #[cfg(feature = "recipe-prefill")]
-        let reclaim = slot_bytes != RANK_SLOT_BYTES || rank_reclaim();
+        let reclaim = if slot_bytes == RANK_SLOT_BYTES { rank_reclaim() } else { full_reclaim() };
         #[cfg(not(feature = "recipe-prefill"))]
         let reclaim = true;
         if reclaim {
