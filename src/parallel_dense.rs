@@ -326,11 +326,7 @@ impl ParallelDense {
                     cols,
                     batch,
                     w.mode,
-                    // `DS4_Q_DIRECT=1`: the split query projection stays
-                    // unrounded; every consumer (rotation / fused cast)
-                    // rounds each value to BF16 first, so the GEMM writes
-                    // its output in place without the rounding copy.
-                    (w.round_output && !q_direct()).into(),
+                    w.round_output.into(),
                     prefill.into(),
                     mx_tiles,
                 )
@@ -751,9 +747,4 @@ mod tests {
         }
         Ok(())
     }
-}
-
-fn q_direct() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("DS4_Q_DIRECT").as_deref() == Ok("1"))
 }
