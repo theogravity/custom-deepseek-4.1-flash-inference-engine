@@ -48,6 +48,11 @@ pub(crate) fn spec_k() -> Result<usize> {
     Ok(width)
 }
 
+/// `DS4_POOL_TRIM=1`: trim the transient pools once a large prompt has finished.
+fn pool_trim() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_POOL_TRIM").as_deref() == Ok("1"))
+}
 /// `DS4_RANK_DROP=1`: free the prompt rank shards once no prompt is in progress.
 fn rank_drop() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -386,6 +391,8 @@ pub struct Model {
     chunk: usize,
     /// Set during `warm_up`: the synthetic prompt bypasses the prefix store.
     warming: bool,
+    /// A large prompt chunk ran since the transient pools were last trimmed.
+    prompt_dirty: bool,
     /// Sessions admitted so far (alternates homes under `DS4_HOMES=2`).
     homes_assigned: usize,
 }
@@ -467,6 +474,7 @@ impl Model {
             max_ctx,
             chunk,
             warming: false,
+            prompt_dirty: false,
         };
         // Pin the token embedding table before serving so the first prompt
         // does not pay for it.
@@ -834,6 +842,22 @@ impl Model {
                 eprintln!("rank shards dropped: {:.1} GiB", freed as f64 / (1u64 << 30) as f64);
             }
         }
+        // `DS4_POOL_TRIM=1`: once no prompt is in progress after a large one,
+        // free the transient pools' idle prompt-sized buffers so decode can
+        // pool its own (a full pool made every decode transient cudaMalloc +
+        // cudaFree, ~13 % of host time at 400k contexts).
+        if pool_trim()
+            && self.prompt_dirty
+            && !sessions
+                .iter()
+                .any(|s| !s.is_suspended() && !s.finished && s.is_prefill())
+        {
+            self.prompt_dirty = false;
+            let freed = self.rt.trim_pools();
+            if freed > (1 << 30) {
+                eprintln!("transient pools trimmed: {:.1} GiB", freed as f64 / (1u64 << 30) as f64);
+            }
+        }
         let mut decoding = Vec::new();
         for (index, session) in sessions.iter_mut().enumerate() {
             if session.is_suspended() {
@@ -1046,6 +1070,9 @@ impl Model {
             && !skip_replay
             && (interruptible || pos + n > horizon.saturating_sub(128));
         self.rt.moe_cache.set_prompt_remaining(prompt.len() - pos);
+        if n >= 4096 {
+            self.prompt_dirty = true;
+        }
         self.rt
             .moe_cache
             .set_prompt_full_path(prompt.len() - session.reused);

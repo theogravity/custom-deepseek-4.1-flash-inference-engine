@@ -5,7 +5,7 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
 
 ## State
 
-- Production: `dsv41-flash-rust`, image `ds4-flash-rs:tp2-round31-20261201` (rank-shard drop, 12k prompt chunks, 12 GiB transient pool, BF16 residual streams and query/output halves, stage stream, boot warm-up, persistent peer pages, 4-slice collect, 4-slice `wo_b`), launched by
+- Production: `dsv41-flash-rust`, image `ds4-flash-rs:tp2-round32-20261201` (quantized-input reuse, BF16 MoE output, rank-shard drop, 12k prompt chunks, 12 GiB transient pool, BF16 residual streams and query/output halves, stage stream, boot warm-up, persistent peer pages, 4-slice collect, 4-slice `wo_b`), launched by
   `model-cli switch dsv41-flash-rust` from the generated `~/llm/models/dsv41-flash-rust.yml`
   (source of truth: `~/llm/model-cli/templates/models/dsv41-flash-rust.yml`; after editing it run
   `cd ~/llm/model-cli && go run . sync`). Engine deploy profile: `deploy/profiles/tp2-prefill.yml`.
@@ -58,6 +58,17 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
   with every test container (port 8001): stop it first, restore it after (`model-cli switch`).
 
 ## Open items, in recommended order
+
+-2. **Where we stand vs vLLM (2026-12-01, stock GPUs, same harness):** prompts at parity or ahead up
+   to 196k (60k 4.58 vs 4.7 s; 196k 15.2 vs 14.9 s best-ever vLLM; vLLM measured 29.8 s on this boot),
+   505k 43.5 vs 38.6 s best-ever; six × 404k cold 203 vs 254 s; agent-turn tails 0.52–1.79 vs
+   0.58–2.67 s; C1 decode 293 vs 260. Behind: C6 decode at 25k (484 vs 531, `--vary 7`) and C6 decode
+   at ~400k contexts (169 vs 204 tok/s, `tools/long_ctx_decode.py`). Ruled out for decode this session
+   (ledger): NOWAIT, two homes, both owner-divisor directions, dot tiles, pool eviction / trim, lower
+   draft gates. Remaining decode levers are structural: per-expert tensor parallelism for decode
+   (rank shards on both GPUs, ~5–8 % est.), attention on both GPUs (needs KV on both: memory),
+   CUDA-graph capture of the per-layer attention segment, or tree speculation (helps C1–C3 only).
+   Untested: `DS4_DECODE_INDEX_MMA=1` (tensor-core decode indexer; new output class, run the probe).
 
 -1. **Decode after prompts (production config):** −3 % after a fresh 60k prompt (C4 519 → 503,
    C6 523 → 505). Production runs at ~6 GiB free VRAM after prompts (expert cache at the headroom);
