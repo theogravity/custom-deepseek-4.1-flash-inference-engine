@@ -157,11 +157,17 @@ struct Executor {
             CUDA(cudaGetLastError());
             quantize_input<<<dim3((cols+255)/256,padded),256>>>(input+local*cols,buf+work.x,buf+work.sx,cols,tokens,count);
             CUDA(cudaGetLastError());
-            BLAS(cublasLtMatmul(lt,p.op,&alpha,buf,p.a,buf+work.x,p.b,&beta,result,p.c,result,p.c,
+            // An unrounded single-group output has the GEMM's own layout:
+            // write it in place instead of copying it through `result`.
+            const bool direct = !round_output && count == 1 && padded == tokens;
+            float *target = direct ? out + local*group_rows : result;
+            BLAS(cublasLtMatmul(lt,p.op,&alpha,buf,p.a,buf+work.x,p.b,&beta,target,p.c,target,p.c,
                                &p.algorithm,buf+work.blas,work.algorithm_bytes,nullptr));
-            size_t elements=size_t(tokens)*group_rows;
-            scatter_result<<<(elements+255)/256,256>>>(result,out+local*group_rows,elements,out_rows,group_rows,round_output);
-            CUDA(cudaGetLastError());
+            if (!direct) {
+                size_t elements=size_t(tokens)*group_rows;
+                scatter_result<<<(elements+255)/256,256>>>(result,out+local*group_rows,elements,out_rows,group_rows,round_output);
+                CUDA(cudaGetLastError());
+            }
         }
         return 0;
     }

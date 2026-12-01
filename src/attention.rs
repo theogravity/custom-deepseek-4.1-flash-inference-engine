@@ -68,6 +68,56 @@ unsafe extern "C" {
         heads: i32,
     ) -> i32;
     #[cfg(feature = "flashinfer-prefill")]
+    fn ds4_attn_flash_heads_rot(
+        dev: i32,
+        scratch: *mut c_void,
+        q: *const f32,
+        pos: i32,
+        batch: i32,
+        compressed_rows: i32,
+        ids: *const i32,
+        width: i32,
+        sink: *const f32,
+        out: *mut f32,
+        heads: i32,
+        freqs: *const f32,
+    ) -> i32;
+    #[cfg(feature = "flashinfer-prefill")]
+    fn ds4_attn_flash_peer_rot(
+        dev: i32,
+        scratch: *mut c_void,
+        peer: i32,
+        peer_scratch: *mut c_void,
+        pos: i32,
+        batch: i32,
+        compressed_rows: i32,
+        ids: *const i32,
+        peer_ids: *mut i32,
+        width: i32,
+        q: *const f32,
+        sink: *const f32,
+        out: *mut f32,
+        heads: i32,
+        freqs: *const f32,
+    ) -> i32;
+    #[cfg(feature = "flashinfer-prefill")]
+    fn ds4_attn_flash_rot(
+        device: i32,
+        scratch: *mut c_void,
+        q: *const f32,
+        prior: *const u16,
+        current: *const u16,
+        pos: i32,
+        batch: i32,
+        cache: *const c_void,
+        compressed_rows: i32,
+        ids: *const i32,
+        width: i32,
+        sink: *const f32,
+        out: *mut f32,
+        freqs: *const f32,
+    ) -> i32;
+    #[cfg(feature = "flashinfer-prefill")]
     fn ds4_attn_flash_heads(
         dev: i32,
         scratch: *mut c_void,
@@ -2318,6 +2368,14 @@ pub(crate) fn group_attn() -> bool {
     *ON.get_or_init(|| std::env::var("DS4_GROUP_ATTN").as_deref() == Ok("1"))
 }
 
+/// `DS4_FLASH_ROT` (default 0): prompt attention rotates the queries inside
+/// the BF16 cast before the flash kernel and rotates/quantizes the outputs
+/// inside the cast after it (no separate transform_heads passes).
+pub(crate) fn flash_rot() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_FLASH_ROT").as_deref() == Ok("1"))
+}
+
 /// `DS4_GROUP_WIN` (default 0): with grouped rotations, the spans' window-ring
 /// writes run as one row-copy kernel.
 pub(crate) fn group_win() -> bool {
@@ -2493,7 +2551,11 @@ fn apply_span(
     };
     // `pre`: the grouped decode path already rotated the queries and packed
     // this span's window rows (at the returned pointer) for all spans at once.
-    if pre.is_none() {
+    let fused_rot = cfg!(feature = "flashinfer-prefill")
+        && rt.target_prefill
+        && flash_prefill()
+        && flash_rot();
+    if pre.is_none() && !fused_rot {
     cuda_ok(
         unsafe {
             ds4_attn_transform(
@@ -2514,6 +2576,9 @@ fn apply_span(
     let peer_freqs = match &peer {
         Some(half) => Some(rt.on_device(half.device, |rt| {
             let freqs = device_freqs(rt, state, pos, batch, group.is_some())?;
+            if fused_rot {
+                return Ok(freqs);
+            }
             cuda_ok(
                 unsafe {
                     ds4_attn_transform(
@@ -2706,7 +2771,7 @@ fn apply_span(
             })?;
             cuda_ok(
                 unsafe {
-                    ds4_attn_flash_peer(
+                    ds4_attn_flash_peer_rot(
                         rt.device,
                         work,
                         half.device,
@@ -2721,13 +2786,18 @@ fn apply_span(
                         peer_sink,
                         half.out,
                         (HEADS / 2) as i32,
+                        if fused_rot {
+                            peer_freqs.unwrap_or(ptr::null())
+                        } else {
+                            ptr::null()
+                        },
                     )
                 },
                 "FlashInfer sparse MLA prompt attention (peer heads)",
             )?;
             cuda_ok(
                 unsafe {
-                    ds4_attn_flash_heads(
+                    ds4_attn_flash_heads_rot(
                         rt.device,
                         work,
                         q_ptr,
@@ -2739,6 +2809,7 @@ fn apply_span(
                         sink,
                         out_ptr,
                         local_heads as i32,
+                        if fused_rot { freqs } else { ptr::null() },
                     )
                 },
                 "FlashInfer sparse MLA prompt attention (local heads)",
@@ -2747,7 +2818,7 @@ fn apply_span(
         } else {
             cuda_ok(
                 unsafe {
-                    ds4_attn_flash(
+                    ds4_attn_flash_rot(
                         rt.device,
                         work,
                         q_ptr,
@@ -2761,6 +2832,7 @@ fn apply_span(
                         width as i32,
                         sink,
                         out_ptr,
+                        if fused_rot { freqs } else { ptr::null() },
                     )
                 },
                 "FlashInfer sparse MLA prompt attention",
@@ -2877,6 +2949,10 @@ fn apply_span(
         "updating attention window",
     )?;
     drop(current);
+    // With fused rotations the flash path already rotated and quantized the
+    // outputs of the spans it handled (it handles the whole span).
+    let out_done = fused_rot && used_flash;
+    if !out_done {
     cuda_ok(
         unsafe {
             ds4_attn_transform(
@@ -2893,7 +2969,8 @@ fn apply_span(
         },
         "rotating and quantizing attention output",
     )?;
-    if let (Some(half), Some(peer_freqs)) = (&peer, peer_freqs) {
+    }
+    if let (Some(half), Some(peer_freqs), false) = (&peer, peer_freqs, out_done) {
         cuda_ok(
             unsafe {
                 ds4_attn_transform(

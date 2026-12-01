@@ -136,6 +136,53 @@ __global__ void transform_heads(float *data, __nv_bfloat16 *window, const float2
     }
 }
 
+// Fused prompt-attention query/output passes (`DS4_FLASH_ROT`): the same
+// per-row arithmetic as transform_heads (q: rotate, no quantization; output:
+// inverse rotate + 32-column FP8 QDQ), fused with the BF16 casts around the
+// flash kernel so the 32-head fp32 tensors are read and written once.
+__device__ void rope_row(float *row, const float2 *freqs, int nheads, bool inverse) {
+    if (threadIdx.x < 32) {
+        const int k = dim - 64 + threadIdx.x * 2;
+        const float2 f = freqs[size_t(blockIdx.x / nheads) * 32 + threadIdx.x];
+        const float s = inverse ? -f.x : f.x;
+        const float a = row[k], b = row[k + 1];
+        row[k] = bf16(__fsub_rn(__fmul_rn(a, f.y), __fmul_rn(b, s)));
+        row[k + 1] = bf16(__fadd_rn(__fmul_rn(a, s), __fmul_rn(b, f.y)));
+    }
+}
+__global__ void rot_cast_q(const float *data, const float2 *freqs, int nheads, __nv_bfloat16 *dst) {
+    __shared__ float row[dim];
+    const size_t off = size_t(blockIdx.x) * dim;
+    for (int j = threadIdx.x; j < dim; j += blockDim.x) row[j] = bf16(data[off + j]);
+    __syncthreads();
+    rope_row(row, freqs, nheads, false);
+    __syncthreads();
+    for (int j = threadIdx.x; j < dim; j += blockDim.x) dst[off + j] = __float2bfloat16_rn(row[j]);
+}
+__global__ void cast_rot_out(const __nv_bfloat16 *src, const float2 *freqs, int nheads, float *out) {
+    __shared__ float row[dim];
+    constexpr int group = 32;
+    const size_t off = size_t(blockIdx.x) * dim;
+    for (int j = threadIdx.x; j < dim; j += blockDim.x) row[j] = bf16(__bfloat162float(src[off + j]));
+    __syncthreads();
+    rope_row(row, freqs, nheads, true);
+    __syncthreads();
+    const int lane = threadIdx.x % 32;
+    for (int start = (threadIdx.x / 32) * group; start < dim; start += (blockDim.x / 32) * group) {
+        float peak = 1e-4f;
+        for (int j = lane; j < group; j += 32) peak = fmaxf(peak, fabsf(row[start+j]));
+        for (int d = 16; d; d /= 2) peak = fmaxf(peak, __shfl_xor_sync(0xffffffffu, peak, d));
+        const unsigned bits = __float_as_uint(__fmul_rn(peak, 1.f / 448.f));
+        const float scale = __uint_as_float((bits + 0x7fffffu) & 0x7f800000u);
+        for (int j = lane; j < group; j += 32) {
+            const float v = __fdiv_rn(row[start+j], scale);
+            row[start+j] = float(__nv_fp8_e4m3(v)) * scale;
+        }
+    }
+    __syncthreads();
+    for (int j = threadIdx.x; j < dim; j += blockDim.x) out[off + j] = row[j];
+}
+
 // Two-token compressor softmax, independent for every feature. Carry holds
 // [KV, gate] of the preceding unpaired row, when present. The elementary
 // FP32 operations follow pool_pairs exactly; round exp from FP64 to avoid
@@ -570,8 +617,19 @@ extern "C" int ds4_attn_flash_pages(int dev, void *scratch, const uint16_t *prio
     }
     return 0;
 }
+extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *queries, int pos, int batch,
+        int compressed_rows, const int *picks, int width, const float *sink, float *out, int nheads,
+        const float *freqs);
 extern "C" int ds4_attn_flash_heads(int dev, void *scratch, const float *queries, int pos, int batch,
         int compressed_rows, const int *picks, int width, const float *sink, float *out, int nheads) {
+    return ds4_attn_flash_heads_rot(dev, scratch, queries, pos, batch, compressed_rows, picks, width, sink,
+                                    out, nheads, nullptr);
+}
+// `freqs` non-null: queries arrive unrotated and outputs leave rotated and
+// quantized (the transform_heads passes are fused into the casts).
+extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *queries, int pos, int batch,
+        int compressed_rows, const int *picks, int width, const float *sink, float *out, int nheads,
+        const float *freqs) {
     TRY(cudaSetDevice(dev));
     auto *buf = static_cast<Buffer *>(scratch);
     FlashWorkspace w(pos,batch,compressed_rows,width,nheads);
@@ -583,12 +641,15 @@ extern "C" int ds4_attn_flash_heads(int dev, void *scratch, const float *queries
     for (int t = 0; t < batch; t += flash_tile) {
         int rows = std::min(flash_tile, batch-t), count = rows * nheads * dim;
         size_t off = size_t(t) * nheads * dim;
-        flash_cast<<<(count+255)/256,256>>>(queries+off,q,count);
+        const auto *f2 = reinterpret_cast<const float2 *>(freqs) + size_t(t) * 32;
+        if (freqs) rot_cast_q<<<rows * nheads, 128>>>(queries+off, f2, nheads, q);
+        else flash_cast<<<(count+255)/256,256>>>(queries+off,q,count);
         TRY(cudaGetLastError());
         flash_indices<<<rows,32>>>(w.history,t,width,w.extra_width,compressed_rows,picks,si,ei,sl,el);
         TRY(cudaGetLastError());
         TRY(ds4_flash_launch(q,swa,si,sl,compressed,ei,el,w.extra_width,rows,sink,result,at<float>(buf,w.lse),nheads));
-        flash_cast<<<(count+255)/256,256>>>(result,out+off,count);
+        if (freqs) cast_rot_out<<<rows * nheads, 128>>>(result, f2, nheads, out+off);
+        else flash_cast<<<(count+255)/256,256>>>(result,out+off,count);
         TRY(cudaGetLastError());
     }
     return 0;
@@ -617,9 +678,18 @@ extern "C" int ds4_attn_flash_mirror(int dst_dev, void *dst_scratch, int src_dev
 // workspace), copy pages and picks into it, record `copied`. Peer stream: wait
 // for `copied`, run its heads, record `done`. The peer workspace and its
 // pick buffer are persistent; queued copies only write them.
+extern "C" int ds4_attn_flash_peer_rot(int dev, void *scratch, int peer, void *peer_scratch,
+        int pos, int batch, int compressed_rows, const int *picks, int *peer_picks, int width,
+        const float *queries, const float *sink, float *out, int nheads, const float *freqs);
 extern "C" int ds4_attn_flash_peer(int dev, void *scratch, int peer, void *peer_scratch,
         int pos, int batch, int compressed_rows, const int *picks, int *peer_picks, int width,
         const float *queries, const float *sink, float *out, int nheads) {
+    return ds4_attn_flash_peer_rot(dev, scratch, peer, peer_scratch, pos, batch, compressed_rows, picks,
+                                   peer_picks, width, queries, sink, out, nheads, nullptr);
+}
+extern "C" int ds4_attn_flash_peer_rot(int dev, void *scratch, int peer, void *peer_scratch,
+        int pos, int batch, int compressed_rows, const int *picks, int *peer_picks, int width,
+        const float *queries, const float *sink, float *out, int nheads, const float *freqs) {
     static cudaEvent_t copied[16] = {}, done[16] = {};
     if (dev < 0 || dev >= 16 || peer < 0 || peer >= 16) return int(cudaErrorInvalidDevice);
     TRY(cudaSetDevice(dev));
@@ -635,8 +705,8 @@ extern "C" int ds4_attn_flash_peer(int dev, void *scratch, int peer, void *peer_
     TRY(cudaEventRecord(copied[dev], nullptr));
     TRY(cudaSetDevice(peer));
     TRY(cudaStreamWaitEvent(nullptr, copied[dev], 0));
-    if (int e = ds4_attn_flash_heads(peer, peer_scratch, queries, pos, batch, compressed_rows,
-                                     width ? peer_picks : nullptr, width, sink, out, nheads)) return e;
+    if (int e = ds4_attn_flash_heads_rot(peer, peer_scratch, queries, pos, batch, compressed_rows,
+                                         width ? peer_picks : nullptr, width, sink, out, nheads, freqs)) return e;
     TRY(cudaEventRecord(done[peer], nullptr));
     TRY(cudaSetDevice(dev));
     return 0;
@@ -646,6 +716,12 @@ extern "C" int ds4_attn_flash(int dev, void *scratch, const float *queries, cons
         const int *picks, int width, const float *sink, float *out) {
     if (int e = ds4_attn_flash_pages(dev,scratch,prior,current,pos,batch,cache,compressed_rows,width,heads)) return e;
     return ds4_attn_flash_heads(dev,scratch,queries,pos,batch,compressed_rows,picks,width,sink,out,heads);
+}
+extern "C" int ds4_attn_flash_rot(int dev, void *scratch, const float *queries, const uint16_t *prior,
+        const uint16_t *current, int pos, int batch, const void *cache, int compressed_rows,
+        const int *picks, int width, const float *sink, float *out, const float *freqs) {
+    if (int e = ds4_attn_flash_pages(dev,scratch,prior,current,pos,batch,cache,compressed_rows,width,heads)) return e;
+    return ds4_attn_flash_heads_rot(dev,scratch,queries,pos,batch,compressed_rows,picks,width,sink,out,heads,freqs);
 }
 #endif
 extern "C" size_t ds4_attn_fp8_query_bytes(int rows) {
