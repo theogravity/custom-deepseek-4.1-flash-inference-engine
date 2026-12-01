@@ -5,7 +5,7 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
 
 ## State
 
-- Production: `dsv41-flash-rust`, image `ds4-flash-rs:tp2-round27-20261130` (12k prompt chunks, 12 GiB transient pool), launched by
+- Production: `dsv41-flash-rust`, image `ds4-flash-rs:tp2-round28-20261130` (12k prompt chunks, 12 GiB transient pool, BF16 residual streams), launched by
   `model-cli switch dsv41-flash-rust` from the generated `~/llm/models/dsv41-flash-rust.yml`
   (source of truth: `~/llm/model-cli/templates/models/dsv41-flash-rust.yml`; after editing it run
   `cd ~/llm/model-cli && go run . sync`). Engine deploy profile: `deploy/profiles/tp2-prefill.yml`.
@@ -22,7 +22,8 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
   | round 22 | 570 | 542 | 7.44 / 20.59 s |
   | round 23 | 581–585 | 551–554 | (unchanged) |
   | round 24 (+ grouped rotations / window writes, pool classes off) | 588 | 554–560 | 7.50 / 20.63 s |
-  | round 27 (live: prompt rounds 25–27) | 490* | 506–523* | 6.40 / 17.1 s, 505k 50.4 s |
+  | round 27 (prompt rounds 25–27) | 490* | 506–523* | 6.40 / 17.1 s, 505k 50.4 s |
+  | round 28 (live: + BF16 residual streams) | 497* | 521* | 6.18 / 16.5 s, 505k 48.7 s |
 
   *varied-prompt decode benchmark (`edit_scaling.py --vary 11`); the fixed-prompt benchmark
   reported 588 / 559 for the same class — use `--vary` for any output-class comparison.
@@ -46,9 +47,11 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
 
 ## Open items, in recommended order
 
-0. **BF16 residual streams (`DS4_H_BF16`, built, default off):** prompt −3–4 %, new output class
-   (HumanEval 159/164 vs 160, varied decode C4 −3 % / C6 flat — within wave noise but unproven).
-   Re-test on top of 12k chunks with `--vary` and more decode waves before deciding.
+0. **More BF16 storage (user preference, 2026-11-30):** the residual streams are BF16 since round 28.
+   Remaining fp32 containers of BF16-valued tensors on the prompt path: the query tensor out of the
+   `wq_b` GEMM (537 MB per GPU per layer, still written fp32 by `scatter_result`), the attention
+   output `o` before `wo_a`, the branch inputs `x`, and the TP-dense wires. Probe and `--vary` decode
+   any class change; one-item probe flips are acceptable to the owner.
 
 1. **Group the remaining per-session / per-call decode launches** (same recipe as round 23,
    `docs/engine.md` → `DS4_GROUP_ATTN`, code in `src/attention.rs` `forward_group` /
