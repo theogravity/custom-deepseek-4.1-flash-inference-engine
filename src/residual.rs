@@ -83,6 +83,7 @@ extern "C" {
         fast: c_int,
     ) -> c_int;
     fn ds_hc_expand_b(device: c_int, h: *mut c_void, x: *const f32, mix: *const f32, batch: c_int) -> c_int;
+    fn ds_hc_y_bf16_once(device: i32);
     fn ds_hc_expand_prepare_b(
         device: c_int,
         h: *mut c_void,
@@ -418,10 +419,17 @@ pub(crate) fn expand_prepare(
     batch: usize,
 ) -> Result<Dev> {
     let b16 = is_b16(h, batch);
+    // A half-length `y` is a BF16 branch output (`DS4_Y_BF16`, BF16 streams only).
+    let y16 = b16 && y.len() == (batch * DIM).div_ceil(2);
     ensure!(
-        (h.len() == batch * 4 * DIM || b16) && y.len() == batch * DIM && mix.len() == batch * CONTROLS,
+        (h.len() == batch * 4 * DIM || b16)
+            && (y.len() == batch * DIM || y16)
+            && mix.len() == batch * CONTROLS,
         "invalid fused residual dimensions at {stem}.{branch}"
     );
+    if y16 {
+        unsafe { ds_hc_y_bf16_once(rt.device) };
+    }
     let norm = rt.vector_ptr(&format!("{stem}.{branch}_norm.weight"), DIM)?;
     let mut input = rt.buffer(batch * DIM)?;
     let mut h_inv = rt.buffer(batch)?;

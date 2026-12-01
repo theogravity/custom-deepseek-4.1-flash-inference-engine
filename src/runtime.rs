@@ -123,6 +123,8 @@ extern "C" {
     fn ds_dense_create(device: c_int, out: *mut *mut c_void) -> c_int;
     fn ds_dense_destroy(ctx: *mut c_void);
     fn ds_dense_y_bf16_once(ctx: *mut c_void);
+    fn ds_dense_reuse_input_once(ctx: *mut c_void);
+    fn ds_dense_reuse_input_clear(ctx: *mut c_void);
     fn ds_dense_x_bf16_once(ctx: *mut c_void);
     fn ds_free(device: c_int, ptr: *mut c_void);
     fn ds_dense_error() -> *const c_char;
@@ -476,6 +478,9 @@ pub struct Runtime {
     pub(crate) attention_scratch: crate::attention::Workspace,
     pub verification: bool,
     pub(crate) target_prefill: bool,
+    /// One-shot (`DS4_Y_BF16`): the next MoE forward returns its output as
+    /// BF16 (half-length `Dev`) for the fused residual expand that consumes it.
+    pub(crate) moe_y_b16: bool,
     pub(crate) tp_index: bool,
     peer_prefill_boundary: bool,
     /// `DS4_HOME=<0|1>`: every layer runs on this device (the session home);
@@ -562,6 +567,7 @@ impl Runtime {
             attention_scratch: Default::default(),
             verification: false,
             target_prefill: false,
+            moe_y_b16: false,
             home: match std::env::var("DS4_HOME").as_deref() {
                 Ok("0") => Some(devices[0]),
                 Ok("1") => Some(devices[1]),
@@ -1083,6 +1089,24 @@ impl Runtime {
         let input = self.to_device(x)?;
         let output = self.linear_dev(name, &input, batch, groups)?;
         self.to_host(&output)
+    }
+    /// `linear_dev` whose input is the unchanged input of the previous dense
+    /// projection on this device (`DS4_REUSE_QUANT=1`): the prefill MXFP8
+    /// path reuses that call's quantized copy instead of quantizing again.
+    pub(crate) fn linear_dev_reuse(&mut self, name: &str, x: &Dev, batch: usize, groups: usize) -> Result<Dev> {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var("DS4_REUSE_QUANT").as_deref() == Ok("1")) {
+            return self.linear_dev(name, x, batch, groups);
+        }
+        let ctx = self.contexts[&self.device];
+        unsafe { ds_dense_reuse_input_once(ctx) };
+        let result = self.linear_dev(name, x, batch, groups);
+        unsafe { ds_dense_reuse_input_clear(ctx) };
+        result
+    }
+    pub(crate) fn reuse_quant() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("DS4_REUSE_QUANT").as_deref() == Ok("1"))
     }
     pub fn linear_dev(&mut self, name: &str, x: &Dev, batch: usize, groups: usize) -> Result<Dev> {
         ensure!(groups > 0, "invalid group count");

@@ -1318,7 +1318,13 @@ fn append_source(
     let mut latent = if ratio == 1 {
         rt.to_host(&kv)?
     } else {
-        let gates = project(rt, prefix, "compressor.wgate", x, batch, DIM, 1)?;
+        // Directly after `compressor.wkv` on the same `x` (quantized input reused on prompts).
+        let gates = {
+            let k = format!("{prefix}.compressor.wgate.weight");
+            let g = rt.linear_dev_reuse(&k, x, batch, 1)?;
+            ensure!(g.len() == batch * DIM, "{k} output shape mismatch");
+            g
+        };
         if ratio == 2
             && resident
             && rt.target_prefill
@@ -1712,6 +1718,11 @@ pub(crate) fn prefill_index_mma() -> bool {
     *ON.get_or_init(|| std::env::var_os("DS4_PREFILL_INDEX_MMA").is_some_and(|v| v == "1"))
 }
 
+pub(crate) fn decode_index_mma() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DS4_DECODE_INDEX_MMA").is_some_and(|v| v == "1"))
+}
+
 pub(crate) fn prefill_index_fp8() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("DS4_PREFILL_INDEX_FP8").is_some_and(|v| v == "1"))
@@ -1739,6 +1750,10 @@ fn index_score_mode(target_prefill: bool, width: usize, rows: usize, filtered: b
     } else if target_prefill && prefill_index_fp8() {
         3
     } else if target_prefill && prefill_index_mma() {
+        2
+    } else if !target_prefill && decode_index_mma() {
+        // `DS4_DECODE_INDEX_MMA=1`: decode scores keys with the same tensor-core
+        // scorer as prompts (the scalar FP32 scorer grows with context length).
         2
     } else {
         i32::from(
@@ -2036,6 +2051,26 @@ pub(crate) fn forward_group(
     let prefix = format!("layers.{layer}.attn");
     let _q_range = crate::runtime::phase::range(c"attn_q");
     let mut qr = project(rt, &prefix, "wq_a", x, batch, 1280, 1)?;
+    // `DS4_REUSE_QUANT=1`: on prompts the window-key projection follows the
+    // query projection directly and reuses its quantized copy of `x` (the two
+    // are independent; the wq_b projection in between used to overwrite it).
+    let mut early_kv = if crate::runtime::Runtime::reuse_quant()
+        && rt.target_prefill
+        && batch > 128
+        && !(spans.len() == 1 && spans[0].state.replay_window.is_some())
+    {
+        let k = format!("{prefix}.wkv.weight");
+        let mut kv = rt.linear_dev_reuse(&k, x, batch, 1)?;
+        ensure!(kv.len() == batch * DIM, "{k} output shape mismatch");
+        let gamma = rt.vector_ptr(&format!("{prefix}.kv_norm.weight"), DIM)?;
+        cuda_ok(
+            unsafe { ds4_attn_normalize(rt.device, kv.as_mut_ptr(), gamma, DIM as i32, batch as i32) },
+            "normalizing window keys",
+        )?;
+        Some(kv)
+    } else {
+        None
+    };
     let gamma = rt.vector_ptr(&format!("{prefix}.q_norm.weight"), 1280)?;
     cuda_ok(
         unsafe { ds4_attn_normalize(rt.device, qr.as_mut_ptr(), gamma, 1280, batch as i32) },
@@ -2067,12 +2102,15 @@ pub(crate) fn forward_group(
                 q_home,
                 q_peer,
                 &mut spans[0],
+                early_kv.take(),
             );
         }
     }
     let mut q = project(rt, &prefix, "wq_b", &qr, batch, HEADS * DIM, 1)?;
     let mut kv = if spans.len() == 1 && spans[0].state.replay_window.is_some() {
         None
+    } else if let Some(kv) = early_kv.take() {
+        Some(kv)
     } else {
         let mut kv = project(rt, &prefix, "wkv", x, batch, DIM, 1)?;
         let gamma = rt.vector_ptr(&format!("{prefix}.kv_norm.weight"), DIM)?;
@@ -2300,16 +2338,23 @@ fn forward_head_parallel(
     mut q_home: Dev,
     mut q_peer: Dev,
     span: &mut Span<'_>,
+    early_kv: Option<Dev>,
 ) -> Result<Dev> {
     let batch = span.rows;
     let peer = rt.peer_device();
     let _kv_range = crate::runtime::phase::range(c"attn_kv");
-    let mut kv = project(rt, prefix, "wkv", x, batch, DIM, 1)?;
-    let gamma = rt.vector_ptr(&format!("{prefix}.kv_norm.weight"), DIM)?;
-    cuda_ok(
-        unsafe { ds4_attn_normalize(rt.device, kv.as_mut_ptr(), gamma, DIM as i32, batch as i32) },
-        "normalizing window keys",
-    )?;
+    let mut kv = match early_kv {
+        Some(kv) => kv,
+        None => {
+            let mut kv = project(rt, prefix, "wkv", x, batch, DIM, 1)?;
+            let gamma = rt.vector_ptr(&format!("{prefix}.kv_norm.weight"), DIM)?;
+            cuda_ok(
+                unsafe { ds4_attn_normalize(rt.device, kv.as_mut_ptr(), gamma, DIM as i32, batch as i32) },
+                "normalizing window keys",
+            )?;
+            kv
+        }
+    };
     let half = if o_bf16() {
         (batch * (HEADS / 2) * DIM).div_ceil(2)
     } else {

@@ -861,6 +861,9 @@ impl Model {
             if defer {
                 moe::arm_deferred_finish(&self.rt, true);
             }
+            self.rt.moe_y_b16 = fuse_next
+                && residual::h_bf16(&self.rt)
+                && std::env::var("DS4_Y_BF16").as_deref() == Ok("1");
             let y = {
                 let _r = crate::runtime::phase::range(c"moe");
                 moe::forward_dev(&mut self.rt, layer, &x, rows)
@@ -868,6 +871,7 @@ impl Model {
             if defer {
                 moe::arm_deferred_finish(&self.rt, false);
             }
+            self.rt.moe_y_b16 = false;
             let y = y?;
             crate::runtime::phase::add(crate::runtime::phase::MOE, t);
             if std::env::var_os("DS4_ACT_TRACE").is_some() || std::env::var_os("DS4_DEBUG_SYNC").is_some() {

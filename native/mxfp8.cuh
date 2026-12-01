@@ -131,11 +131,12 @@ __global__ void mx_sum(const float *parts,float *result,size_t count,int splits,
 
 // Router, HC and compressor weights are small enough to use a deterministic
 // split dot product. Splits and FP32 reduction order depend only on K.
-template<typename W, bool Fused = false>
+// T tokens per block share each weight load. Every token's sum runs in the
+// same order for any T, so the tile size changes only the weight re-reads.
+template<typename W, bool Fused = false, int T = 4>
 __global__ void stable_dot(const W *weights,const float *x,float *parts,int rows,
                            int cols,int batch,int groups,int splits,
                            float *result = nullptr, int *counters = nullptr, int round = 0) {
-    constexpr int T=4;
     int row=blockIdx.x,first=blockIdx.y*T,tid=threadIdx.x;
     int group=row/(rows/groups);
     int start=blockIdx.z*1024,end=min(start+1024,cols);

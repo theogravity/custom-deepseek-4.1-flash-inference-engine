@@ -1391,7 +1391,8 @@ extern "C" int ds_moe_peer_collect_reduced(PeerEvents *p, const float *peer_sum,
 // scatter_sum + finish, without writing the slots.
 template <int top_k, bool h16>
 __global__ void finish_peer(const float *routed, const void *peer, const unsigned char *code,
-                            float *shared_out, size_t count, size_t i0 = 0) {
+                            float *shared_out, size_t count, size_t i0 = 0,
+                            __nv_bfloat16 *y16 = nullptr) {
     size_t i = i0 + size_t(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= count) return;
     const size_t t = i / H, h = i % H;
@@ -1407,7 +1408,15 @@ __global__ void finish_peer(const float *routed, const void *peer, const unsigne
         else v = 0.f;
         sum = __fadd_rn(sum, v);
     }
-    shared_out[i] = __bfloat162float(__float2bfloat16_rn(__fadd_rn(sum, shared_out[i])));
+    const __nv_bfloat16 y = __float2bfloat16_rn(__fadd_rn(sum, shared_out[i]));
+    // `y16` (DS4_Y_BF16): the BF16-exact result goes to its own BF16 buffer.
+    if (y16) y16[i] = y;
+    else shared_out[i] = __bfloat162float(y);
+}
+// One-shot per device: the next collect-finish writes its result as BF16 to `ptr`.
+static __nv_bfloat16 *finish_y16_next[16];
+extern "C" void ds_moe_finish_bf16_once(int dev, void *ptr) {
+    if (dev >= 0 && dev < 16) finish_y16_next[dev] = static_cast<__nv_bfloat16 *>(ptr);
 }
 // `DS4_DEFER_FINISH`: armed once per call by the caller; a sliced collect then
 // leaves its finish slices pending and the fused residual expand that reads
@@ -1469,6 +1478,8 @@ extern "C" int ds_moe_peer_collect_finish(PeerEvents *p, const float *peer_sum, 
     CHECK(cudaSetDevice(p->primary));
     const bool h16 = half_collect();
     auto *dcode = reinterpret_cast<unsigned char *>(p->primary_meta);
+    __nv_bfloat16 *y16 = nullptr;
+    if (p->primary >= 0 && p->primary < 16) { y16 = finish_y16_next[p->primary]; finish_y16_next[p->primary] = nullptr; }
     if (p->slices > 1 && h16 && (top_k == 6 || top_k == 3) && p->compact_marked && p->xfer) {
         // Sliced: copy slice k after the peer reduced it; finish it once landed.
         const int n = p->slices, per = p->slice_tokens;
@@ -1487,7 +1498,7 @@ extern "C" int ds_moe_peer_collect_finish(PeerEvents *p, const float *peer_sum, 
             CHECK(cudaEventRecord(p->landed[k], p->xfer));
         }
         CHECK(cudaMemcpyAsync(dcode, codes, ncode, cudaMemcpyHostToDevice, nullptr));
-        if (p->primary >= 0 && p->primary < 16 && deferred[p->primary].armed) {
+        if (p->primary >= 0 && p->primary < 16 && deferred[p->primary].armed && !y16) {
             auto &d = deferred[p->primary];
             d.armed = false;
             if (int rc = ds_moe_deferred_flush(p->primary)) return rc;
@@ -1503,8 +1514,8 @@ extern "C" int ds_moe_peer_collect_finish(PeerEvents *p, const float *peer_sum, 
             if (b <= a) continue;
             const size_t i0 = size_t(a) * H, end = size_t(b) * H;
             const unsigned blocks = unsigned((end - i0 + 255) / 256);
-            if (top_k == 6) finish_peer<6, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, end, i0);
-            else finish_peer<3, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, end, i0);
+            if (top_k == 6) finish_peer<6, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, end, i0, y16);
+            else finish_peer<3, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, end, i0, y16);
             CHECK(cudaGetLastError());
         }
         return 0;
@@ -1514,10 +1525,10 @@ extern "C" int ds_moe_peer_collect_finish(PeerEvents *p, const float *peer_sum, 
     CHECK(cudaMemcpyAsync(dcode, codes, ncode, cudaMemcpyHostToDevice, nullptr));
     const size_t count = size_t(tokens) * H;
     const unsigned blocks = unsigned((count + 255) / 256);
-    if (top_k == 6 && h16) finish_peer<6, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count);
-    else if (top_k == 6) finish_peer<6, false><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count);
-    else if (top_k == 3 && h16) finish_peer<3, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count);
-    else if (top_k == 3) finish_peer<3, false><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count);
+    if (top_k == 6 && h16) finish_peer<6, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count, 0, y16);
+    else if (top_k == 6) finish_peer<6, false><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count, 0, y16);
+    else if (top_k == 3 && h16) finish_peer<3, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count, 0, y16);
+    else if (top_k == 3) finish_peer<3, false><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count, 0, y16);
     else return int(cudaErrorInvalidValue);
     return int(cudaGetLastError());
 }

@@ -13,11 +13,13 @@ struct Workspace {
     static constexpr size_t algorithm_bytes = 16u << 20;
     Workspace(int outputs, int cols, int tokens) {
         size_t ktiles = (cols + 127) / 128, padded = (tokens + 15) / 16 * 16;
-        w = 0;
-        sw = align256(size_t(outputs) * cols);
-        x = sw + align256(((outputs + 127) / 128) * ktiles * 512);
-        sx = x + align256(padded * cols);
-        y = sx + align256(((padded + 127) / 128) * ktiles * 512);
+        // The quantized input leads, so its offsets depend only on the input
+        // shape: consecutive projections of one input can reuse it.
+        x = 0;
+        sx = align256(padded * cols);
+        w = sx + align256(((padded + 127) / 128) * ktiles * 512);
+        sw = w + align256(size_t(outputs) * cols);
+        y = sw + align256(((outputs + 127) / 128) * ktiles * 512);
         blas = y + align256(padded * outputs * sizeof(float));
         bytes = blas + algorithm_bytes;
     }
@@ -98,6 +100,15 @@ struct Executor {
     Buffer scratch;
     cublasLtHandle_t lt = nullptr;
     std::map<std::tuple<int,int,int>,Plan> plans;
+    // One-shot (`ds_dense_reuse_input_once`): the caller asserts that this
+    // call's input is the unchanged input of the previous call on this
+    // executor. The quantized copy is reused when the shape and the scratch
+    // allocation still match; otherwise it is quantized as usual.
+    bool reuse_next = false;
+    const void *last_input = nullptr;
+    const void *last_scratch = nullptr;
+    int last_cols = 0, last_tokens = 0;
+    bool last_b16 = false, last_valid = false;
     ~Executor() { plans.clear(); if (lt) cublasLtDestroy(lt); }
     int multiply(const void *weight, const float *input, float *out, int rows, int cols,
                  int tokens, int groups, bool round_output, bool out_b16 = false) {
@@ -111,7 +122,12 @@ struct Executor {
                         bool out_b16 = false, bool in_b16 = false) {
         const int group_rows = rows / groups, padded = (tokens+15)/16*16;
         Workspace work(group_rows,cols,tokens);
-        if (scratch.resize(work.bytes)) return -1;
+        const bool want_reuse = reuse_next;
+        reuse_next = false;
+        if (scratch.resize(work.bytes)) { last_valid = false; return -1; }
+        const bool reuse = want_reuse && last_valid && count == 1 && last_input == input &&
+                           last_scratch == scratch.ptr && last_cols == cols && last_tokens == tokens &&
+                           last_b16 == in_b16;
         auto *buf = static_cast<uint8_t *>(scratch.ptr);
         void *sa = buf + work.sw, *sb = buf + work.sx;
         auto *result = reinterpret_cast<float *>(buf+work.y);
@@ -163,14 +179,16 @@ struct Executor {
             const int local = g - first;
             auto *q=static_cast<const uint8_t *>(weight)+g*block_elements;
             auto *sf=static_cast<const uint8_t *>(weight)+size_t(rows)*cols+size_t(g)*block_elements/1024;
-            unpack_weight<<<dim3(group_rows/64,cols/16),128>>>(reinterpret_cast<const uint2 *>(q),sf,buf,buf+work.sw,cols);
+            unpack_weight<<<dim3(group_rows/64,cols/16),128>>>(reinterpret_cast<const uint2 *>(q),sf,buf+work.w,buf+work.sw,cols);
             CUDA(cudaGetLastError());
-            if (in_b16)
+            if (reuse) {
+                // The previous call's quantized input is still at buf+work.x.
+            } else if (in_b16)
                 quantize_input<<<dim3((cols+255)/256,padded),256>>>(reinterpret_cast<const __nv_bfloat16 *>(input)+local*cols,buf+work.x,buf+work.sx,cols,tokens,count);
             else
                 quantize_input<<<dim3((cols+255)/256,padded),256>>>(input+local*cols,buf+work.x,buf+work.sx,cols,tokens,count);
             CUDA(cudaGetLastError());
-            BLAS(cublasLtMatmul(lt,p.op,&alpha,buf,p.a,buf+work.x,p.b,&beta,result,p.c,result,p.c,
+            BLAS(cublasLtMatmul(lt,p.op,&alpha,buf+work.w,p.a,buf+work.x,p.b,&beta,result,p.c,result,p.c,
                                &p.algorithm,buf+work.blas,work.algorithm_bytes,nullptr));
             size_t elements=size_t(tokens)*group_rows;
             if (out_b16)
@@ -179,6 +197,8 @@ struct Executor {
                 scatter_result<<<(elements+255)/256,256>>>(result,out+local*group_rows,elements,out_rows,group_rows,round_output);
             CUDA(cudaGetLastError());
         }
+        last_valid = count == 1;
+        last_input = input; last_scratch = scratch.ptr; last_cols = cols; last_tokens = tokens; last_b16 = in_b16;
         return 0;
     }
 };

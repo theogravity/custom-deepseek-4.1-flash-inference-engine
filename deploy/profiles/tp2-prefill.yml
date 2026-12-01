@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round31-20261201}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round32-20261201}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -102,6 +102,9 @@ services:
       DS4_WOB_SLICES: "${DS4_WOB_SLICES:-4}"
       # Round 31: free the prompt rank shards once no prompt is in progress (post-prompt decode +8 %).
       DS4_RANK_DROP: "${DS4_RANK_DROP:-1}"
+      # Round 32: reuse the quantized input across consecutive prompt projections; BF16 MoE output for the fused residual.
+      DS4_REUSE_QUANT: "${DS4_REUSE_QUANT:-1}"
+      DS4_Y_BF16: "${DS4_Y_BF16:-1}"
       DS4_COLD_PLAN: "${DS4_COLD_PLAN:-/plans/cold-local.json}"
       DS4_COLD_PROMPT: "${DS4_COLD_PROMPT:-1}"
       DS4_HOT_PIN: "${DS4_HOT_PIN:-1}"

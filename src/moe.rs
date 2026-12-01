@@ -300,6 +300,7 @@ unsafe extern "C" {
     fn ds_moe_shared_swiglu(gate: *mut f32, up: *const f32, count: usize) -> i32;
     fn ds_moe_finish(routed: *const f32, shared_out: *mut f32, count: usize, top_k: i32) -> i32;
     fn ds_moe_defer_finish_once(dev: i32);
+    fn ds_moe_finish_bf16_once(dev: i32, ptr: *mut c_void);
     fn ds_moe_defer_disarm(dev: i32);
     fn ds_moe_deferred_flush(dev: i32) -> i32;
     fn ds_moe_peer_collect_finish(
@@ -3396,7 +3397,7 @@ fn sort_by_expert<const E: usize>(routes: Vec<Route>) -> Vec<Route> {
 
 fn shared(rt: &mut Runtime, base: &str, x: &Dev, batch: usize) -> Result<Dev> {
     let mut gate = rt.linear_dev(&format!("{base}.shared_experts.w1.weight"), x, batch, 1)?;
-    let up = rt.linear_dev(&format!("{base}.shared_experts.w3.weight"), x, batch, 1)?;
+    let up = rt.linear_dev_reuse(&format!("{base}.shared_experts.w3.weight"), x, batch, 1)?;
     ensure!(
         gate.len() == batch * INTER && gate.len() == up.len(),
         "shared expert shape mismatch"
@@ -4538,6 +4539,9 @@ fn forward<const E: usize, const K: usize>(
         }
     }
     let mut finished = false;
+    // `DS4_Y_BF16`: the caller's fused residual expand reads a BF16 output.
+    let want_y16 = std::mem::take(&mut rt.moe_y_b16);
+    let mut y16: Option<Dev> = None;
     if let Some(work) = peer_work {
         let link = work.0;
         let staged_buffers = peer.as_ref().and_then(|p| p.staged);
@@ -4589,6 +4593,11 @@ fn forward<const E: usize, const K: usize>(
                 work.finish()?;
                 let compact = compact.as_mut().unwrap();
                 if fused {
+                    if want_y16 {
+                        let mut buf = rt.buffer((shared_out.len()).div_ceil(2))?;
+                        unsafe { ds_moe_finish_bf16_once(rt.device, buf.as_mut_ptr().cast()) };
+                        y16 = Some(buf);
+                    }
                     cuda(unsafe {
                         ds_moe_peer_collect_finish(
                             link,
@@ -4663,6 +4672,9 @@ fn forward<const E: usize, const K: usize>(
     }
     if finished {
         rt.moe_cache.device(primary.device)?.retired_weighted = Some(weighted);
+    }
+    if let Some(y) = y16 {
+        return Ok(y);
     }
     Ok(shared_out)
 }

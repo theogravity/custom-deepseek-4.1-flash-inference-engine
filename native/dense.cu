@@ -10,6 +10,7 @@
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>
 #include <cuda_runtime.h>
+#include <type_traits>
 #include <new>
 
 static thread_local char error_message[256];
@@ -64,6 +65,8 @@ struct Context {
   bool y_bf16 = false;
   // One-shot: the next ds_project_groups reads BF16 input (`x` points to BF16).
   bool x_bf16 = false;
+  // One-shot: the next ds_project's input is the previous call's (unchanged).
+  bool reuse_input = false;
   int device;
   cublasHandle_t blas = nullptr;
   Buffer input, short_input, output, partial, counters;
@@ -72,6 +75,8 @@ struct Context {
       cublasDestroy(blas);
   }
 };
+extern "C" void ds_dense_reuse_input_once(void *ctx) { if (ctx) static_cast<Context *>(ctx)->reuse_input = true; }
+extern "C" void ds_dense_reuse_input_clear(void *ctx) { if (ctx) static_cast<Context *>(ctx)->reuse_input = false; }
 extern "C" int ds_dense_create(int device, void **out) {
   CUDA(cudaSetDevice(device));
   cudaDeviceProp gpu{};
@@ -402,11 +407,17 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
   CUDA(cudaSetDevice(c->device));
   const bool y_bf16 = c->y_bf16;
   c->y_bf16 = false;
+  // Only the prefill MXFP8 executor honours the input reuse; any other path
+  // drops it, and the executor drops a stale one itself.
+  const bool reuse_input = c->reuse_input;
+  c->reuse_input = false;
   mode = projection_mode(c, mode, batch, prefill);
   size_t nx = size_t(cols) * groups * batch, ny = size_t(rows) * batch;
   const bool fused_dot = fused_gemv_on();
-  if (c->wide_mx && mode==4 && prefill && batch>128)
+  if (c->wide_mx && mode==4 && prefill && batch>128) {
+    c->lt.reuse_next = reuse_input;
     return c->lt.multiply(w,x,y,rows,cols,batch,groups,round_output,y_bf16);
+  }
   if (y_bf16) {
     snprintf(error_message, sizeof(error_message), "BF16 output requested outside the wide prompt GEMM");
     return -1;
@@ -424,22 +435,34 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
   if(mode==5 || mode==6){
     int splits=(cols+1023)/1024;
     if(c->partial.resize(size_t(splits)*ny*sizeof(float)))return -1;
-    dim3 grid(rows,(batch+3)/4,splits);
+    // `DS4_DOT_TILE=1`: more tokens per block for larger batches (fewer
+    // weight re-reads; identical sums).
+    static const bool adaptive = [] { const char *v = std::getenv("DS4_DOT_TILE"); return v && v[0] == '1'; }();
+    const int tile = !adaptive ? 4 : batch >= 32 ? 16 : batch >= 12 ? 8 : 4;
+    dim3 grid(rows,(batch+tile-1)/tile,splits);
     auto parts=static_cast<float*>(c->partial.ptr);
+    auto launch = [&](auto fused_tag, auto tile_tag, int *counters) {
+      constexpr bool F = decltype(fused_tag)::value;
+      constexpr int T = decltype(tile_tag)::value;
+      if(mode==5)stable_dot<float,F,T><<<grid,128>>>(static_cast<const float*>(w),x,parts,rows,cols,batch,groups,splits,y,counters,round_output);
+      else stable_dot<__nv_bfloat16,F,T><<<grid,128>>>(static_cast<const __nv_bfloat16*>(w),x,parts,rows,cols,batch,groups,splits,y,counters,round_output);
+    };
+    auto dispatch = [&](auto fused_tag, int *counters) {
+      if (tile == 16) launch(fused_tag, std::integral_constant<int,16>{}, counters);
+      else if (tile == 8) launch(fused_tag, std::integral_constant<int,8>{}, counters);
+      else launch(fused_tag, std::integral_constant<int,4>{}, counters);
+    };
     if (fused_dot) {
       const size_t slots = size_t(grid.x) * grid.y * sizeof(int);
       if (c->counters.cap < slots) {
         if (c->counters.resize(slots)) return -1;
         CUDA(cudaMemsetAsync(c->counters.ptr, 0, c->counters.cap, nullptr));
       }
-      auto counters = static_cast<int *>(c->counters.ptr);
-      if(mode==5)stable_dot<float,true><<<grid,128>>>(static_cast<const float*>(w),x,parts,rows,cols,batch,groups,splits,y,counters,round_output);
-      else stable_dot<__nv_bfloat16,true><<<grid,128>>>(static_cast<const __nv_bfloat16*>(w),x,parts,rows,cols,batch,groups,splits,y,counters,round_output);
+      dispatch(std::true_type{}, static_cast<int *>(c->counters.ptr));
       CUDA(cudaGetLastError());
       return 0;
     }
-    if(mode==5)stable_dot<<<grid,128>>>(static_cast<const float*>(w),x,parts,rows,cols,batch,groups,splits);
-    else stable_dot<<<grid,128>>>(static_cast<const __nv_bfloat16*>(w),x,parts,rows,cols,batch,groups,splits);
+    dispatch(std::false_type{}, nullptr);
     CUDA(cudaGetLastError());
     mx_sum<<<(ny+255)/256,256>>>(static_cast<const float*>(parts),y,ny,splits,round_output);
     CUDA(cudaGetLastError());

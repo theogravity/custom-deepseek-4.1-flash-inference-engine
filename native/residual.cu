@@ -185,8 +185,8 @@ __global__ void prepare(const H *h, float *mix, const float *projection,
 // the energies and the normalized output follow in prepare's exact order.
 // The next branch's mix update needs the hyper-connection projection of the
 // new streams (a GEMM between the two kernels), so it runs in mix_update.
-template <bool ParallelRms, typename H = float>
-__global__ void expand_prepare(H *h, const float *x, const float *mix, const float *norm,
+template <bool ParallelRms, typename H = float, typename Y = float>
+__global__ void expand_prepare(H *h, const Y *x, const float *mix, const float *norm,
                                float *out, float *h_inv_out) {
   const int t = blockIdx.x;
   const int tid = threadIdx.x;
@@ -205,7 +205,7 @@ __global__ void expand_prepare(H *h, const float *x, const float *mix, const flo
 #pragma unroll
   for (int j = 0; j < width / threads; ++j) {
     const int d = tid + j * threads;
-    const float y = x[d];
+    const float y = ldh(&x[d]);
     float old[channels];
 #pragma unroll
     for (int c = 0; c < channels; ++c)
@@ -540,11 +540,23 @@ extern "C" int ds_hc_expand_b(int device, void *h, const float *x, const float *
   expand<<<dim3((width + threads - 1) / threads, batch), threads>>>(static_cast<__nv_bfloat16 *>(h), x, mix);
   return cudaGetLastError();
 }
+// One-shot per device (`DS4_Y_BF16`): the next expand_prepare_b reads a BF16 branch output.
+static bool y_b16_next[16];
+extern "C" void ds_hc_y_bf16_once(int dev) { if (dev >= 0 && dev < 16) y_b16_next[dev] = true; }
 extern "C" int ds_hc_expand_prepare_b(int device, void *h, const float *x, const float *mix,
                                       const float *norm, float *out, float *h_inv, int batch,
                                       int parallel_rms) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
   auto *hb = static_cast<__nv_bfloat16 *>(h);
+  const bool y16 = device >= 0 && device < 16 && y_b16_next[device];
+  if (device >= 0 && device < 16) y_b16_next[device] = false;
+  if (y16) {
+    if (int rc = ds_moe_deferred_flush(device)) return rc;
+    auto *xb = reinterpret_cast<const __nv_bfloat16 *>(x);
+    if (parallel_rms) expand_prepare<true, __nv_bfloat16, __nv_bfloat16><<<batch, threads>>>(hb, xb, mix, norm, out, h_inv);
+    else expand_prepare<false, __nv_bfloat16, __nv_bfloat16><<<batch, threads>>>(hb, xb, mix, norm, out, h_inv);
+    return cudaGetLastError();
+  }
   int ns = 0, per = 0;
   if (ds_moe_deferred_take(device, x, &ns, &per)) {
     // The MoE finish of `x` is pending in token slices: finish slice k, then

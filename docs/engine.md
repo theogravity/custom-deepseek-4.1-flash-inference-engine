@@ -94,6 +94,10 @@ The deployed profile uses the code-tuned DSpark drafter with up to seven proposa
 | `DS4_POOL_EVICT` | `0` | A full transient pool evicts its largest idle buffers that are bigger than the one being released. No measurable effect; off. |
 | `DS4_WARMUP_TRIM` | `1` | With `DS4_WARMUP`, free the transient pools' idle buffers after the warm-up prompt. |
 | `DS4_RANK_DROP` | `0` | At a scheduler step with no prompt in progress, free every unpinned TP2 rank shard. Prompts fill free VRAM with rank shards up to `DS4_MOE_HEADROOM_MIB` and kept them, so later decode ran at the memory edge (synchronous slot frees, `cudaMemGetInfo` per transient allocation): C4 decode after a fresh 60k prompt 448 vs 416 tok/s; prompts unchanged (the next prompt rebuilds its shards). Deployed: 1 (round 31). |
+| `DS4_REUSE_QUANT` | `0` | Consecutive prompt projections of the same activation (`wq_a`→`wkv`, shared-expert gate→up, compressor wkv→gate) reuse the MXFP8-quantized input. Exact. Deployed: 1 (round 32). |
+| `DS4_Y_BF16` | `0` | The MoE output reaches the fused residual expand as BF16 (BF16-exact values). Exact. Deployed: 1 (round 32). |
+| `DS4_DOT_TILE` | `0` | `stable_dot` (router / hc / compressor dots) processes 8 or 16 tokens per block at larger batches (fewer weight re-reads; identical sums). |
+| `DS4_DECODE_INDEX_MMA` | `0` | Decode uses the tensor-core indexer scorer (mode 2) like prompts, instead of the scalar FP32 scorer whose cost grows with context. New output class. |
 | `DS4_HALF_STAGE` | `0` | S8B prompt layers stage the owner's activation to the peer as half (rounded once on the owner; the S8B path rounds it anyway). Round 20c: −2–3 % on fresh prompts, bit-identical output. |
 | `DS4_PEER_REDUCE` | 1 | On the full-slot prompt path the peer sums its expert outputs per token before the collect (batch × H floats cross instead of rows × H). Deterministic; the K-way sum order differs from the serial finish |
 | `DS4_EXPERT_STATS` | unset | Path for per-(layer, expert) routing counts (decode and prompt rows), written every 60 s; input for `tools/make_plan.py` |
