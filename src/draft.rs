@@ -14,12 +14,15 @@ pub(crate) mod confidence;
 pub struct DraftState {
     attention: DraftAttention,
     trace: Option<Vec<f32>>,
+    /// `DS4_TREE_PROBE=1`: the drafter's runner-up at the first position.
+    pub(crate) runner_up: Option<u32>,
 }
 impl DraftState {
     pub fn new() -> Self {
         Self {
             attention: DraftAttention::default(),
             trace: None,
+            runner_up: None,
         }
     }
     pub fn ready(&self, pos: usize) -> bool {
@@ -32,6 +35,7 @@ impl DraftState {
         Ok(Self {
             attention: DraftAttention::restore(rt, pos, bytes)?,
             trace: None,
+            runner_up: None,
         })
     }
     pub(crate) fn rotation_snapshot(&self, rt: &mut Runtime, pos: usize) -> Result<Vec<u8>> {
@@ -40,7 +44,7 @@ impl DraftState {
     }
     pub(crate) fn restore_rotation(rt: &mut Runtime, pos: usize, bytes: &[u8]) -> Result<Self> {
         let (attention, trace) = DraftAttention::decode_rotation(rt, pos, bytes)?;
-        Ok(Self { attention, trace })
+        Ok(Self { attention, trace, runner_up: None })
     }
     pub(crate) fn release_device(self) {
         self.attention.release_device();
@@ -154,15 +158,28 @@ pub(crate) fn propose_many(
         .filter(|_| requests.len() > 1)
         .and_then(confidence::Gate::batch_budget_per_request)
         .map(|n| n.saturating_mul(requests.len()));
+    let probe = std::env::var("DS4_TREE_PROBE").as_deref() == Ok("1");
     if let [r] = requests {
-        let ids = rt.markov(&logits, r.seed, r.width)?;
+        let ids = if probe {
+            let (ids, runner) = rt.markov_probe(&logits, r.seed, r.width)?;
+            r.state.runner_up = Some(runner);
+            ids
+        } else {
+            rt.markov(&logits, r.seed, r.width)?
+        };
         return Ok(vec![finish_proposal(rt, r, gate.as_ref(), &h, &mix, &ids)?]);
     }
     let mut proposals = Vec::with_capacity(requests.len());
     let mut offset = 0;
     for r in requests.iter_mut() {
         let logits = rt.slice(&logits, offset * 129280, r.width * 129280)?;
-        let ids = rt.markov(&logits, r.seed, r.width)?;
+        let ids = if probe {
+            let (ids, runner) = rt.markov_probe(&logits, r.seed, r.width)?;
+            r.state.runner_up = Some(runner);
+            ids
+        } else {
+            rt.markov(&logits, r.seed, r.width)?
+        };
         let result = if gate.is_some() {
             let hc = h.len() / rows;
             let mc = mix.len() / rows;

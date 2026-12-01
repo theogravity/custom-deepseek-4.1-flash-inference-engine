@@ -194,6 +194,32 @@ impl Scores {
 }
 // Consume independent target draws only through the first rejection. The next
 // anchor is always sampled by the target, including when every proposal agrees.
+/// `DS4_TREE_PROBE=1`: how often a depth-1 branch (the drafter's runner-up
+/// for the first position) would rescue a round whose first draft is rejected.
+fn tree_probe(accepted: usize, proposed: usize, next: u32, runner: u32) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static ROUNDS: AtomicU64 = AtomicU64::new(0);
+    static FIRST_REJECTED: AtomicU64 = AtomicU64::new(0);
+    static RESCUED: AtomicU64 = AtomicU64::new(0);
+    static ACCEPTED: AtomicU64 = AtomicU64::new(0);
+    let rounds = ROUNDS.fetch_add(1, Relaxed) + 1;
+    ACCEPTED.fetch_add(accepted as u64, Relaxed);
+    if proposed > 0 && accepted == 0 {
+        FIRST_REJECTED.fetch_add(1, Relaxed);
+        if next == runner {
+            RESCUED.fetch_add(1, Relaxed);
+        }
+    }
+    if rounds % 500 == 0 {
+        eprintln!(
+            "tree-probe rounds={rounds} accepted={} first_rejected={} rescued_by_runner_up={}",
+            ACCEPTED.load(Relaxed),
+            FIRST_REJECTED.load(Relaxed),
+            RESCUED.load(Relaxed)
+        );
+    }
+}
+
 fn verify_proposals(
     proposals: &[u32],
     mut draw: impl FnMut(usize) -> Result<u32>,
@@ -1284,6 +1310,11 @@ impl Model {
         let scores = session.scores(&mut self.rt, &target, plan.rows)?;
         let proposed = &session.ids[pos + 1..];
         let (accepted, next) = verify_proposals(proposed, |row| scores.sample(row))?;
+        if plan.source == ProposalSource::Learned {
+            if let Some(runner) = session.draft.as_mut().and_then(|d| d.runner_up.take()) {
+                tree_probe(accepted, proposed.len(), next, runner);
+            }
+        }
         let committed = accepted + 1;
         if plan.rows > 1 {
             session.cache.finish_verify(committed)?;

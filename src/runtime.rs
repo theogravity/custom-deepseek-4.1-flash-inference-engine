@@ -28,6 +28,19 @@ extern "C" {
         rows: i32,
         cols: i32,
     ) -> i32;
+    fn ds4_markov_tree(
+        device: i32,
+        emb: *const c_void,
+        head: *const c_void,
+        base: *const f32,
+        scratch: *mut f32,
+        ids: *mut f32,
+        seed: i32,
+        rows: i32,
+        vocab: i32,
+        branch_at: i32,
+        branch_rows: i32,
+    ) -> i32;
     fn ds4_markov(
         device: i32,
         emb: *const c_void,
@@ -1059,6 +1072,38 @@ impl Runtime {
         };
         ensure!(e == 0, "CUDA Markov selection failed ({e})");
         Ok(ids)
+    }
+    /// `markov` plus the runner-up token at the first step (`DS4_TREE_PROBE`);
+    /// the chain is identical to `markov`'s.
+    pub(crate) fn markov_probe(&mut self, logits: &Dev, seed: u32, rows: usize) -> Result<(Dev, u32)> {
+        const VOCAB: usize = 129280;
+        ensure!(
+            seed < VOCAB as u32 && (1..=16).contains(&rows) && logits.len() == rows * VOCAB,
+            "invalid Markov input"
+        );
+        let emb = self.raw_bf16("mtp.2.markov_head.embed.weight", VOCAB, 256)?;
+        let head = self.raw_bf16("mtp.2.markov_head.head.weight", VOCAB, 256)?;
+        let mut tmp = self.buffer(VOCAB.div_ceil(64) * 4)?;
+        let mut ids = self.buffer(rows + 2)?;
+        let e = unsafe {
+            ds4_markov_tree(
+                self.device,
+                emb,
+                head,
+                logits.as_ptr(),
+                tmp.as_mut_ptr(),
+                ids.as_mut_ptr(),
+                seed as i32,
+                rows as i32,
+                VOCAB as i32,
+                0,
+                1,
+            )
+        };
+        ensure!(e == 0, "CUDA Markov tree selection failed ({e})");
+        let host = self.to_host(&ids)?;
+        let chain = self.slice(&ids, 0, rows)?;
+        Ok((chain, host[rows] as u32))
     }
     pub fn vector_ptr(&mut self, name: &str, len: usize) -> Result<*const f32> {
         // Head-parallel prefill reads some vectors on both devices.
