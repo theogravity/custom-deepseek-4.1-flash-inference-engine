@@ -365,10 +365,18 @@ impl Pool {
         // `DS4_RECLAIM_LARGE_FIRST=1`: free the largest idle buffers first
         // (prompt leftovers). The small per-layer decode transients stay
         // pooled, so the next layer does not cudaMalloc them again.
-        if reclaim_large_first() {
+        if reclaim_large_first() || reclaim_min_elements() > 0 {
             self.idle.sort_unstable_by_key(|a| a.capacity);
         }
+        // `DS4_RECLAIM_MIN_MIB=n`: idle buffers below n MiB (the per-layer
+        // decode transients) are never reclaimed; once the prompt leftovers
+        // are gone the expert cache evicts its own slots instead of freeing
+        // buffers the next layer re-allocates.
+        let floor = reclaim_min_elements();
         while reclaimed < bytes {
+            if floor > 0 && self.idle.last().is_some_and(|a| a.capacity < floor) {
+                break;
+            }
             let Some(a) = self.idle.pop() else { break };
             self.elements -= a.capacity;
             reclaimed += a.capacity * 4;
@@ -399,6 +407,12 @@ impl Pool {
 pub(crate) fn pool_classes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_POOL_CLASSES").as_deref() == Ok("1"))
+}
+pub(crate) fn reclaim_min_elements() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("DS4_RECLAIM_MIN_MIB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) << 18
+    })
 }
 pub(crate) fn reclaim_large_first() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
