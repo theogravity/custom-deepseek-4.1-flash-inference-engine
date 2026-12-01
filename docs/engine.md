@@ -93,6 +93,7 @@ The deployed profile uses the code-tuned DSpark drafter with up to seven proposa
 | `DS4_DEFER_FINISH` | `0` | Sliced collect leaves its `finish_peer` slices to the fused residual `expand_prepare`, which interleaves them per slice. Exact but flat; off. |
 | `DS4_POOL_EVICT` | `0` | A full transient pool evicts its largest idle buffers that are bigger than the one being released. No measurable effect; off. |
 | `DS4_WARMUP_TRIM` | `1` | With `DS4_WARMUP`, free the transient pools' idle buffers after the warm-up prompt. |
+| `DS4_RANK_DROP` | `0` | At a scheduler step with no prompt in progress, free every unpinned TP2 rank shard. Prompts fill free VRAM with rank shards up to `DS4_MOE_HEADROOM_MIB` and kept them, so later decode ran at the memory edge (synchronous slot frees, `cudaMemGetInfo` per transient allocation): C4 decode after a fresh 60k prompt 448 vs 416 tok/s; prompts unchanged (the next prompt rebuilds its shards). Deployed: 1 (round 31). |
 | `DS4_HALF_STAGE` | `0` | S8B prompt layers stage the owner's activation to the peer as half (rounded once on the owner; the S8B path rounds it anyway). Round 20c: −2–3 % on fresh prompts, bit-identical output. |
 | `DS4_PEER_REDUCE` | 1 | On the full-slot prompt path the peer sums its expert outputs per token before the collect (batch × H floats cross instead of rows × H). Deterministic; the K-way sum order differs from the serial finish |
 | `DS4_EXPERT_STATS` | unset | Path for per-(layer, expert) routing counts (decode and prompt rows), written every 60 s; input for `tools/make_plan.py` |

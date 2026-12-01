@@ -439,6 +439,41 @@ impl MoeCache {
         self.devices.values().any(|c| c.decoders_active)
     }
 
+    /// `DS4_RANK_DROP=1`: with no prompt in progress, free every prompt rank
+    /// shard at once. Prompts fill free VRAM with rank slots up to the expert
+    /// headroom and nothing reclaimed them after the prompt, so decode ran at
+    /// that edge: each transient allocation paid `cudaMemGetInfo` plus
+    /// synchronous slot frees (C4 decode ~13 % slower after one fresh 60k prompt).
+    #[cfg(feature = "recipe-prefill")]
+    pub(crate) fn drop_rank_slots(&mut self) -> usize {
+        let mut freed = 0;
+        for cache in self.devices.values_mut() {
+            if cache.rank_bytes == 0 {
+                continue;
+            }
+            let victims: Vec<_> = cache
+                .eviction_order
+                .iter()
+                .filter(|(_, _, key)| {
+                    matches!(key.2, SlotFormat::Rank(_)) && !cache.pinned.contains(key)
+                })
+                .copied()
+                .collect();
+            for victim in victims {
+                cache.eviction_order.remove(&victim);
+                let key = victim.2;
+                let bytes = key.2.bytes();
+                if let Some((slot, ..)) = cache.slots.remove(&key) {
+                    cache.resident_bytes -= bytes;
+                    cache.rank_bytes = cache.rank_bytes.saturating_sub(bytes);
+                    unsafe { ds_slot_free(cache.device, slot as *mut c_void) };
+                    freed += bytes;
+                }
+            }
+        }
+        freed
+    }
+
     /// Called before each prompt chunk with the prompt tokens still to ingest.
     pub(crate) fn set_prompt_remaining(&mut self, tokens: usize) {
         for cache in self.devices.values_mut() {

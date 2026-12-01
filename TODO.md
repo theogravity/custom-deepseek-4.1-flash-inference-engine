@@ -5,7 +5,7 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
 
 ## State
 
-- Production: `dsv41-flash-rust`, image `ds4-flash-rs:tp2-round30b-20261130` (12k prompt chunks, 12 GiB transient pool, BF16 residual streams and query/output halves, stage stream, boot warm-up, persistent peer pages, 4-slice collect, 4-slice `wo_b`), launched by
+- Production: `dsv41-flash-rust`, image `ds4-flash-rs:tp2-round31-20261201` (rank-shard drop, 12k prompt chunks, 12 GiB transient pool, BF16 residual streams and query/output halves, stage stream, boot warm-up, persistent peer pages, 4-slice collect, 4-slice `wo_b`), launched by
   `model-cli switch dsv41-flash-rust` from the generated `~/llm/models/dsv41-flash-rust.yml`
   (source of truth: `~/llm/model-cli/templates/models/dsv41-flash-rust.yml`; after editing it run
   `cd ~/llm/model-cli && go run . sync`). Engine deploy profile: `deploy/profiles/tp2-prefill.yml`.
@@ -27,7 +27,10 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
   | round 29 (+ BF16 query/output halves) | — | — | 6.14 / 16.3 s, 505k 48.1 s (first request after boot) |
   | round 30 (live, `tp2-round30b`: stage stream, warm-up, peer pages, sliced collect, sliced `wo_b`) | 428† | — | 4.67 / 15.42 s warm, first request after boot 15.4–15.8 s, 505k 44.1 s |
 
-  †C4 decode right after a fresh 60k prompt; round 29 in that state 420 (clean boot 484) — see item −1.
+  | round 31 (live: + rank-shard drop) | 519 / 503‡ | 523 / 505‡ | 196k 15.3–15.5 s first request after boot; six × 404k cold 203 s (vLLM 265–287) |
+
+  †Measured on the non-production decode config (see Traps). ‡Production config, `--vary 11`:
+  clean boot / after a fresh 60k prompt.
 
   Measurement note: the fresh-prompt numbers up to round 29 are the first request after a boot
   (`pt.sh`), which carried ~1.2 s of one-time first-use cost; vLLM's 4.7 / 14.9 s were measured on
@@ -56,15 +59,12 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
 
 ## Open items, in recommended order
 
--1. **Post-prompt decode slowdown (found 2026-11-30, pre-existing):** after any fresh multi-chunk
-   prompt, every later session decodes ~13 % slower (C4 `--vary 11`: 420 vs 484 on round 29; the
-   decode benchmark never showed it because its prompts are mostly prefix-restored). Not transient
-   pool churn (`DS4_POOL_EVICT` flat) and not expert-cache memory (pool trim freed 8.2 GiB, flat).
-   Next: `DS4_STEP_TIMING=1` split (draft / forward / finish) clean vs after a fresh 60k prompt
-   (`/tmp/c46/seq10.sh`, arms `st0` / `st1`), then an nsys decode profile of both states. Suspects:
-   state created by the full-chunk prompt path that decode then uses (rank-format expert slots from
-   `DS4_TP2_SHARD_FROM_FULL`, the peer index cache, grown attention scratch buffers, the GPU slot
-   table).
+-1. **Decode after prompts (production config):** −3 % after a fresh 60k prompt (C4 519 → 503,
+   C6 523 → 505). Production runs at ~6 GiB free VRAM after prompts (expert cache at the headroom);
+   a 15 s nsys of the non-production config showed the mechanism (synchronous `cudaFree` /
+   `cudaMalloc` / `cudaMemGetInfo` in `res_acquire` / `res_launch` / `attn_q`); check whether the
+   same stalls explain the 3 % here before tuning `DS4_MOE_HEADROOM_MIB`. C6 vs vLLM (547, fixed
+   prompts) is the remaining decode gap — re-measure vLLM with `--vary 11` first.
 
 0. **More BF16 storage (user preference, 2026-11-30):** the residual streams are BF16 since round 28.
    Remaining fp32 containers of BF16-valued tensors on the prompt path: the query tensor out of the
@@ -123,6 +123,13 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
   FP8 staging: all earlier rows.
 
 ## Traps
+
+- **Decode harness config (found 2026-12-01):** `/tmp/c46/run.sh` (and `run2`/`run3`) passed only the round
+  flags; the test override then defaulted `DS4_HOT_PIN=0`, `DS4_COLD_PROMPT=0`, no cold plan,
+  `DS4_FULL_TAIL_ROWS=24576`, `DS4_RECIPE_PREFILL=0`, a 4 GiB pool — not production. Decode numbers
+  from gate scripts before 2026-12-01 are for that config (prompt numbers were fine: `pt.sh` /
+  `repro196.sh` export the base set). The override's base defaults now match production
+  (backup `override.yml.bak-20261201`).
 
 - A change measured only on decode can regress prompts: pool size classes were flat on C4/C6
   but cost fresh 196k +6 %. Run `pt.sh` too for anything that touches allocation or copies.

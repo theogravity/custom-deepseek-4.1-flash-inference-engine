@@ -48,6 +48,11 @@ pub(crate) fn spec_k() -> Result<usize> {
     Ok(width)
 }
 
+/// `DS4_RANK_DROP=1`: free the prompt rank shards once no prompt is in progress.
+fn rank_drop() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_RANK_DROP").as_deref() == Ok("1"))
+}
 pub(crate) fn bounded_replay() -> Result<bool> {
     match std::env::var("DS4_PREFILL_BOUNDED_REPLAY").as_deref() {
         Ok("1") => Ok(true),
@@ -818,6 +823,17 @@ impl Model {
                 .iter()
                 .any(|s| !s.is_suspended() && !s.finished && !s.is_prefill()),
         );
+        #[cfg(feature = "recipe-prefill")]
+        if rank_drop()
+            && !sessions
+                .iter()
+                .any(|s| !s.is_suspended() && !s.finished && s.is_prefill())
+        {
+            let freed = self.rt.moe_cache.drop_rank_slots();
+            if freed > 0 {
+                eprintln!("rank shards dropped: {:.1} GiB", freed as f64 / (1u64 << 30) as f64);
+            }
+        }
         let mut decoding = Vec::new();
         for (index, session) in sessions.iter_mut().enumerate() {
             if session.is_suspended() {
