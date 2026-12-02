@@ -671,12 +671,52 @@ extern "C" int ds_slot_alloc(int device, void **slot, size_t bytes) {
     cudaSetDevice(old);
     return int(status);
 }
+// `DS4_SLOT_FREE_ALL=1`: an evicted slot may still be read by the other GPU
+// (peer copies, shard building) or a side stream joined only to its own
+// legacy stream. Free it on a side stream ordered after both devices' queued
+// work; under memory pressure the pool returns freed memory to the driver
+// and a late reader faulted (Xid 31 FAULT_PDE during 6 x 400k prompts).
+static bool slot_free_all() {
+    static const bool on = [] {
+        const char *v = std::getenv("DS4_SLOT_FREE_ALL");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
 extern "C" void ds_slot_free(int device, void *slot) {
     if (!slot) return;
     if (!slot_async()) return ds_moe_free(device, slot);
     int old;
     if (cudaGetDevice(&old) != cudaSuccess) return;
-    if (cudaSetDevice(device) == cudaSuccess) cudaFreeAsync(slot, ds_stream());
+    if (cudaSetDevice(device) != cudaSuccess) { cudaSetDevice(old); return; }
+    cudaStream_t s = ds_stream();
+    int count = 0;
+    if (slot_free_all() && cudaGetDeviceCount(&count) == cudaSuccess && count >= 2 && device < 16) {
+        static cudaStream_t side[16] = {};
+        if (!side[device]) cudaStreamCreateWithFlags(&side[device], cudaStreamNonBlocking);
+        cudaEvent_t e;
+        if (side[device] && cudaEventCreateWithFlags(&e, cudaEventDisableTiming) == cudaSuccess) {
+            cudaEventRecord(e, ds_stream());
+            cudaStreamWaitEvent(side[device], e, 0);
+            cudaEventDestroy(e);
+            for (int other = 0; other < count && other < 16; ++other) {
+                if (other == device) continue;
+                int can = 0;
+                if (cudaDeviceCanAccessPeer(&can, device, other) != cudaSuccess || !can) { cudaGetLastError(); continue; }
+                if (cudaSetDevice(other) == cudaSuccess &&
+                    cudaEventCreateWithFlags(&e, cudaEventDisableTiming) == cudaSuccess) {
+                    cudaEventRecord(e, ds_stream());
+                    cudaSetDevice(device);
+                    cudaStreamWaitEvent(side[device], e, 0);
+                    cudaEventDestroy(e);
+                }
+                cudaSetDevice(device);
+            }
+            s = side[device];
+        }
+    }
+    cudaFreeAsync(slot, s);
+    cudaGetLastError();
     cudaSetDevice(old);
 }
 
