@@ -409,6 +409,10 @@ pub(crate) fn pool_classes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_POOL_CLASSES").as_deref() == Ok("1"))
 }
+pub(crate) fn reserve_on_fail() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_RESERVE_ON_FAIL").as_deref() == Ok("1"))
+}
 /// `DS4_POOL_CLASSES=2`: size classes for decode allocations only (prompt
 /// buffers keep exact sizes; classes everywhere cost fresh 196k prompts 6 %).
 pub(crate) fn pool_classes_decode() -> bool {
@@ -897,9 +901,17 @@ impl Runtime {
                 len
             };
             alloc_trace(capacity);
-            self.moe_cache.reserve(self.device, capacity * 4)?;
             let mut raw = ptr::null_mut();
-            if let Err(first) = checked(unsafe { ds_alloc_f32(self.device, &mut raw, capacity) }) {
+            // `DS4_RESERVE_ON_FAIL=1`: with stream-ordered transients, try
+            // the pool first and only make room (cudaMemGetInfo + evictions)
+            // when it cannot serve the bytes.
+            let optimistic = reserve_on_fail()
+                && checked(unsafe { ds_alloc_f32(self.device, &mut raw, capacity) }).is_ok();
+            if !optimistic {
+                self.moe_cache.reserve(self.device, capacity * 4)?;
+            }
+            if optimistic {
+            } else if let Err(first) = checked(unsafe { ds_alloc_f32(self.device, &mut raw, capacity) }) {
                 let devices: Vec<i32> = self.pools.keys().copied().collect();
                 self.moe_cache
                     .force_release(self.device, capacity * 4, &devices)?;

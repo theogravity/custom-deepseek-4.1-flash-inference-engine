@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round37-20261201}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round38-20261201}
     environment:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
@@ -14,6 +14,7 @@ services:
       DS4_PREFILL_GPU_POOL_PAIRS: "${DS4_PREFILL_GPU_POOL_PAIRS:-1}"
       DS4_DECODE_DEVICE_PAIRS: "${DS4_DECODE_DEVICE_PAIRS:-1}"
       DS4_ASYNC_TRANSIENTS: "${DS4_ASYNC_TRANSIENTS:-1}"
+      DS4_RESERVE_ON_FAIL: "${DS4_RESERVE_ON_FAIL:-1}"
       DS4_PREFILL_ROUTER_BOUNDS: "${DS4_PREFILL_ROUTER_BOUNDS:-0}"
       DS4_ENGRAM_RANDOM_READ: "${DS4_ENGRAM_RANDOM_READ:-0}"
       DS4_TP_DENSE: "1"
