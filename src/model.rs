@@ -121,6 +121,10 @@ fn warm_scratch(restored: usize, new_rows: usize, short_tail: usize) -> bool {
     restored >= 256 * 1024 && new_rows < short_tail.min(8192)
 }
 
+fn scratch_group_bounds(work: impl Iterator<Item = (usize, usize)>) -> Option<(usize, usize)> {
+    work.reduce(|(min_restored, max_new), (restored, new_rows)| (min_restored.min(restored), max_new.max(new_rows)))
+}
+
 fn prefill_rows(pos: usize, prompt: usize, chunk: usize, next_checkpoint: Option<usize>) -> usize {
     let rows = chunk.min(prompt - pos);
     next_checkpoint
@@ -947,13 +951,12 @@ impl Model {
             }
         }
         if !decoding.is_empty() {
-            if crate::runtime::scratch_mode() == crate::runtime::ScratchMode::Hybrid {
-                let restored = decoding.iter().map(|(_, s, _)| s.reused).min().unwrap();
-                let new_rows = decoding.iter().map(|(_, s, _)| s.prompt_len - s.reused).max().unwrap();
-                self.scratch_phase(true, restored, new_rows);
-            }
+            let _phase = if crate::runtime::scratch_mode() == crate::runtime::ScratchMode::Hybrid {
+                let (restored, new_rows) = scratch_group_bounds(decoding.iter()
+                    .map(|(_, s, _)| (s.reused, s.prompt_len - s.reused))).unwrap();
+                self.scratch_phase(true, restored, new_rows)
+            } else { None };
             self.advance_decoding(decoding, &mut results);
-            self.rt.moe_cache.set_hybrid_warm(false);
         }
         results.into_iter().map(Option::unwrap).collect()
     }
@@ -1054,16 +1057,16 @@ impl Model {
         }
     }
 
-    fn scratch_phase(&mut self, decode: bool, restored: usize, new_rows: usize) {
-        if crate::runtime::scratch_mode() != crate::runtime::ScratchMode::Hybrid { return; }
+    fn scratch_phase(&self, decode: bool, restored: usize, new_rows: usize) -> Option<crate::runtime::ScratchPhaseGuard> {
+        if crate::runtime::scratch_mode() != crate::runtime::ScratchMode::Hybrid { return None; }
         let warm = warm_scratch(restored, new_rows, crate::moe::full_tail_rows());
-        self.rt.moe_cache.set_hybrid_warm(warm);
         static COUNTS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
         let n = COUNTS[usize::from(decode) * 2 + usize::from(warm)].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if n.is_power_of_two() {
             eprintln!("hybrid-scratch phase={} pooled={} restored={restored} new_rows={new_rows} count={n}",
                 if decode { "decode" } else { "prefill" }, u8::from(warm));
         }
+        Some(self.rt.moe_cache.enter_hybrid(warm))
     }
 
     fn store_prefill(&mut self, session: &Session, ram_only: bool) -> Result<()> {
@@ -1099,13 +1102,7 @@ impl Model {
     }
 
     fn prefill_step(&mut self, session: &mut Session, interruptible: bool) -> Result<Step> {
-        self.scratch_phase(false, session.reused, session.prompt_len - session.reused);
-        let result = self.prefill_step_inner(session, interruptible);
-        self.rt.moe_cache.set_hybrid_warm(false);
-        result
-    }
-
-    fn prefill_step_inner(&mut self, session: &mut Session, interruptible: bool) -> Result<Step> {
+        let _phase = self.scratch_phase(false, session.reused, session.prompt_len - session.reused);
         self.rt.set_home(session.home);
         let pos = session.pos;
         let prompt = &session.ids[..session.prompt_len];
@@ -1389,6 +1386,25 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_decode_groups_stay_plain_and_failed_scopes_restore_the_previous_phase() {
+        let phase = crate::runtime::ScratchPhase::default();
+        let run = |work: &[(usize, usize)]| -> Result<()> {
+            let (restored, new_rows) = scratch_group_bounds(work.iter().copied()).unwrap();
+            let _scope = phase.enter(warm_scratch(restored, new_rows, 8192));
+            assert_eq!(phase.warm(), work.iter().all(|&(r, n)| warm_scratch(r, n, 8192)));
+            anyhow::bail!("injected execution failure")
+        };
+        for work in [[(401_000, 1), (401_000, 2)], [(401_000, 1), (101_000, 8)],
+                     [(401_000, 7), (300_000, 100_000)]] {
+            assert!(run(&work).is_err());
+            assert!(!phase.warm());
+        }
+        let _outer = phase.enter(true);
+        assert!(run(&[(101_000, 1)]).is_err());
+        assert!(phase.warm());
+    }
 
     #[test]
     fn hybrid_scratch_uses_the_restored_prefix_and_initial_suffix() {

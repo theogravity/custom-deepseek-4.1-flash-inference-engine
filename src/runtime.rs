@@ -594,6 +594,24 @@ impl ScratchMode {
     }
 }
 
+// Each model owns its phase. Rank workers share the selection for their
+// enclosing execution; other model instances have independent state.
+#[derive(Clone, Default)]
+pub(crate) struct ScratchPhase(Arc<std::sync::atomic::AtomicBool>);
+pub(crate) struct ScratchPhaseGuard { phase: ScratchPhase, previous: bool }
+impl ScratchPhase {
+    pub(crate) fn warm(&self) -> bool { self.0.load(std::sync::atomic::Ordering::Relaxed) }
+    pub(crate) fn enter(&self, warm: bool) -> ScratchPhaseGuard {
+        let previous = self.0.swap(warm, std::sync::atomic::Ordering::Relaxed);
+        ScratchPhaseGuard { phase: self.clone(), previous }
+    }
+}
+impl Drop for ScratchPhaseGuard {
+    fn drop(&mut self) {
+        self.phase.0.store(self.previous, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub(crate) fn scratch_mode() -> ScratchMode {
     static MODE: std::sync::OnceLock<ScratchMode> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| ScratchMode::parse(std::env::var("DS4_ASYNC_TRANSIENTS").ok().as_deref()))

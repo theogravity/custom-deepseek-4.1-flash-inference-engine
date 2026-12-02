@@ -530,6 +530,15 @@ enum Pressure {
 }
 
 impl Pressure {
+    fn transient(bytes: usize, pooled: bool, hybrid: bool, retry_failed: bool) -> (Self, usize) {
+        if pooled || hybrid {
+            // Hybrid plain pointers also share a checked reader registry. On
+            // measured shortfall reclaim its idle index before expert slots.
+            (Self::Pool { retry_failed }, bytes)
+        } else {
+            (Self::Plain { reclaim: 0 }, bytes.saturating_add(64 << 20))
+        }
+    }
     fn target(self, bytes: usize, first_free: usize) -> usize {
         let margin = 64 << 20;
         match self {
@@ -574,7 +583,7 @@ pub(crate) fn reclaim_rank_headroom(
 
 #[derive(Default)]
 pub struct MoeCache {
-    hybrid_warm: bool,
+    scratch_phase: crate::runtime::ScratchPhase,
     pub(crate) execution_devices: Vec<i32>,
     pub(crate) reclaimable: HashMap<i32, IdlePool>,
     devices: HashMap<i32, DeviceCache>,
@@ -590,14 +599,11 @@ struct Metrics {
 }
 
 impl MoeCache {
-    pub(crate) fn set_hybrid_warm(&mut self, warm: bool) {
-        if warm != self.hybrid_warm {
-            self.hybrid_warm = warm;
-            for cache in self.devices.values_mut() { cache.hybrid_warm = warm; }
-        }
+    pub(crate) fn enter_hybrid(&self, warm: bool) -> crate::runtime::ScratchPhaseGuard {
+        self.scratch_phase.enter(warm)
     }
     pub(crate) fn pooled_scratch(&self) -> bool {
-        crate::runtime::scratch_mode().pooled(self.hybrid_warm)
+        crate::runtime::scratch_mode().pooled(self.scratch_phase.warm())
     }
 
     /// Called once per scheduler step: whether any resident request decodes.
@@ -678,7 +684,7 @@ impl MoeCache {
             std::collections::hash_map::Entry::Occupied(v) => v.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => {
                 let mut cache = DeviceCache::new(device)?;
-                cache.hybrid_warm = self.hybrid_warm;
+                cache.scratch_phase = self.scratch_phase.clone();
                 if !self.execution_devices.is_empty() {
                     cache.execution_devices.clone_from(&self.execution_devices);
                 }
@@ -694,13 +700,9 @@ impl MoeCache {
         &mut self, device: i32, bytes: usize, resource: &'static str, pooled: bool, retry_failed: bool,
     ) -> Result<bool> {
         let cache = self.device(device)?;
-        if pooled {
-            cache.release_pressure(resource, bytes, Pressure::Pool { retry_failed }, u64::MAX)
-        } else {
-            // Ordinary malloc needs physical bytes. The preflight has already
-            // reclaimed idle buffers; drain all execution devices before eviction.
-            cache.release_pressure(resource, bytes.saturating_add(64 << 20), Pressure::Plain { reclaim: 0 }, u64::MAX)
-        }
+        let (pressure, target) = Pressure::transient(bytes, pooled,
+            crate::runtime::scratch_mode() == crate::runtime::ScratchMode::Hybrid, retry_failed);
+        cache.release_pressure(resource, target, pressure, u64::MAX)
     }
     /// Make room before an uncached dense projection uploads its resident
     /// weight and conversion buffers. Freeing a slot waits for pending uses.
@@ -967,7 +969,7 @@ impl Drop for PendingSlot {
 unsafe impl Send for DeviceCache {}
 
 struct DeviceCache {
-    hybrid_warm: bool,
+    scratch_phase: crate::runtime::ScratchPhase,
     execution_devices: Vec<i32>,
     idle_pool: Option<IdlePool>,
     device: i32,
@@ -1093,7 +1095,7 @@ impl DeviceCache {
         };
         let recipe_prefill = recipe_prefill_enabled()?;
         Ok(Self {
-            hybrid_warm: false,
+            scratch_phase: Default::default(),
             execution_devices: vec![device],
             idle_pool: None,
             recipe_prefill,
@@ -1488,7 +1490,7 @@ impl DeviceCache {
     fn capacity(&mut self, slot_bytes: usize) -> Result<usize> {
         let mut free = 0;
         let t = crate::runtime::phase::start();
-        let cache_budget = crate::runtime::scratch_mode() != crate::runtime::ScratchMode::Hybrid || self.hybrid_warm;
+        let cache_budget = crate::runtime::scratch_mode() != crate::runtime::ScratchMode::Hybrid || self.scratch_phase.warm();
         cuda(unsafe { ds_moe_cache_phase_bytes(self.device, &mut free, cache_budget) })?;
         crate::runtime::phase::add(crate::runtime::phase::CAP_FREE, t);
         let t = crate::runtime::phase::start();
@@ -1567,7 +1569,7 @@ impl DeviceCache {
             }
             let mut raw: *mut f32 = ptr::null_mut();
             let device = self.device;
-            let pooled = crate::runtime::scratch_mode().pooled(self.hybrid_warm);
+            let pooled = crate::runtime::scratch_mode().pooled(self.scratch_phase.warm());
             self.allocation("decode-descriptors", bytes, self.clock, || unsafe {
                 ds_alloc_f32_mode(device, &mut raw, bytes.div_ceil(4), pooled)
             })?;
@@ -6309,6 +6311,14 @@ mod tests {
         }
         assert_eq!((measured, idle.get(), index.get()), (3, 64, 32));
         Ok(())
+    }
+
+    #[test]
+    fn hybrid_plain_oom_uses_checked_idle_index_reclamation() {
+        let (pressure, bytes) = Pressure::transient(512, false, true, false);
+        assert!(matches!(pressure, Pressure::Pool { retry_failed: false }));
+        assert_eq!(pressure.target(bytes, 0), 512 + (64 << 20));
+        assert!(matches!(Pressure::transient(512, false, false, false).0, Pressure::Plain { .. }));
     }
 
     #[test]
