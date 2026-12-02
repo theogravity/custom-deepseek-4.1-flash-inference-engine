@@ -823,7 +823,13 @@ impl Runtime {
             };
             self.moe_cache.reserve(self.device, capacity * 4)?;
             let mut raw = ptr::null_mut();
-            checked(unsafe { ds_alloc_f32(self.device, &mut raw, capacity) })?;
+            if let Err(first) = checked(unsafe { ds_alloc_f32(self.device, &mut raw, capacity) }) {
+                let devices: Vec<i32> = self.pools.keys().copied().collect();
+                self.moe_cache
+                    .force_release(self.device, capacity * 4, &devices)?;
+                checked(unsafe { ds_alloc_f32(self.device, &mut raw, capacity) })
+                    .map_err(|e| e.context(format!("after release; first attempt: {first:#}")))?;
+            }
             Allocation {
                 device: self.device,
                 ptr: raw,

@@ -251,7 +251,7 @@ unsafe extern "C" {
     fn ds_moe_free(device: i32, slot: *mut c_void);
     fn ds_slot_alloc(device: i32, slot: *mut *mut c_void, bytes: usize) -> i32;
     fn ds_slot_free(device: i32, slot: *mut c_void);
-    fn ds_slot_pool_release(device: i32, free: *mut usize) -> i32;
+    fn ds_slot_pool_release(device: i32, devices: *const i32, n: i32, free: *mut usize) -> i32;
     fn cudaSetDevice(device: i32) -> i32;
     fn cudaDeviceSynchronize() -> i32;
     fn ds_alloc_f32(device: i32, out: *mut *mut f32, len: usize) -> i32;
@@ -574,32 +574,6 @@ impl MoeCache {
             evicted += 1;
             unsafe { ds_slot_free(device, slot as *mut c_void) };
         }
-        // Slots freed into the stream-ordered pool only return to the device
-        // once whole pool chunks are free: after essay decode filled the LFU,
-        // evicting the computed amount left 39 MiB free and 6 x 100k prompts
-        // failed their 240 MiB transients. Trim and evict until it fits.
-        if evicted > 0 {
-            loop {
-                let mut now = 0usize;
-                let status = unsafe { ds_slot_pool_release(device, &mut now) };
-                ensure!(status >= 0, "slot pool release failed ({})", -status);
-                if status == 0 || now >= bytes.saturating_add(64 << 20) || !cache.has_evictable() {
-                    break;
-                }
-                let mut more = 0;
-                while more < 8 && cache.has_evictable() {
-                    let Ok((slot, _)) = cache.evict_slot(u64::MAX) else {
-                        break;
-                    };
-                    unsafe { ds_slot_free(device, slot as *mut c_void) };
-                    more += 1;
-                }
-                if more == 0 {
-                    break;
-                }
-                evicted += more;
-            }
-        }
         if evicted > 0 && reserve_log() {
             eprintln!(
                 "reserve device={device} bytes={bytes} free={free} missing={missing} released={released} evicted={evicted} slots_left={}",
@@ -607,6 +581,39 @@ impl MoeCache {
             );
         }
         Ok(())
+    }
+
+    /// Last resort after a failed transient allocation: expert slots freed
+    /// into the stream-ordered pool only return to the device once whole pool
+    /// chunks are free. After essay decode filled the LFU, `reserve` evicted
+    /// the computed amount but left 39 MiB free and 6 x 100k prompts failed
+    /// their 240 MiB transients. Wait for both devices (a peer may still read
+    /// an evicted slot), trim the pool and keep evicting until `bytes` fit.
+    pub fn force_release(&mut self, device: i32, bytes: usize, devices: &[i32]) -> Result<()> {
+        let Some(cache) = self.devices.get_mut(&device) else {
+            return Ok(());
+        };
+        loop {
+            let mut free = 0usize;
+            let status = unsafe {
+                ds_slot_pool_release(device, devices.as_ptr(), devices.len() as i32, &mut free)
+            };
+            ensure!(status >= 0, "slot pool release failed ({})", -status);
+            if status == 0 || free >= bytes.saturating_add(64 << 20) || !cache.has_evictable() {
+                return Ok(());
+            }
+            let mut evicted = 0;
+            while evicted < 8 && cache.has_evictable() {
+                let Ok((slot, _)) = cache.evict_slot(u64::MAX) else {
+                    break;
+                };
+                unsafe { ds_slot_free(device, slot as *mut c_void) };
+                evicted += 1;
+            }
+            if evicted == 0 {
+                return Ok(());
+            }
+        }
     }
 }
 
@@ -3055,8 +3062,19 @@ fn forward_resident<const E: usize, const K: usize>(
         }
         cuda(unsafe { cudaSetDevice(device) })?;
         let cache = rt.moe_cache.device(device)?;
-        let capacity = cache.capacity(SLOT_BYTES)?;
-        queries += 1;
+        // `DS4_LAZY_CAPACITY=1`: query free memory (and reclaim pooled
+        // transients) only when an expert must be uploaded. At 6 x 400k the
+        // per-layer query sat below the headroom every layer, freed the idle
+        // transients and the next layer re-allocated them (cudaMemGetInfo,
+        // cudaFree and cudaMalloc ~27 % of the host thread's time).
+        let all_resident = lazy_capacity()
+            && unique.iter().all(|&e| cache.slots.contains_key(&layer.full(e)));
+        let capacity = if all_resident {
+            usize::MAX
+        } else {
+            queries += 1;
+            cache.capacity(SLOT_BYTES)?
+        };
         if unique.len() > capacity {
             cuda(unsafe { cudaSetDevice(primary_id) })?;
             return Err(anyhow::anyhow!(
@@ -3255,6 +3273,13 @@ fn forward_resident<const E: usize, const K: usize>(
     })?;
     dispatch_sync(rt, "resident: finish")?;
     Ok(Some(shared_out))
+}
+
+/// `DS4_LAZY_CAPACITY=1`: decode layers whose experts are all resident skip
+/// the expert cache's capacity query (see `forward_resident`).
+fn lazy_capacity() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_LAZY_CAPACITY").as_deref() == Ok("1"))
 }
 
 /// `DS4_RESIDENT_NOWAIT=1`: decode layers launch their expert kernels from
