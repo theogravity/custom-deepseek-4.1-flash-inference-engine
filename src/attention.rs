@@ -228,6 +228,16 @@ unsafe extern "C" {
         len: usize,
     ) -> i32;
     fn ds4_attn_data(buf: *mut c_void) -> *mut c_void;
+    fn ds4_peer_copy(src_dev: i32, dst: *mut c_void, dst_dev: i32, src: *const c_void, bytes: usize) -> i32;
+    fn ds4_peer_fork(src_dev: i32, dst_dev: i32) -> i32;
+    fn ds4_attn_sparse_fast_group_heads(
+        dev: i32,
+        scratch: *mut c_void,
+        tok: *const c_void,
+        total: i32,
+        cols: i32,
+        nheads: i32,
+    ) -> i32;
     fn ds4_attn_read(device: i32, src: *const c_void, dst: *mut c_void, bytes: usize) -> i32;
     fn ds4_attn_window(
         device: i32,
@@ -525,6 +535,9 @@ impl PackedRows {
 
 #[derive(Default)]
 struct Rows {
+    /// `DS4_DECODE_TP`: copy of the written bytes on the peer GPU and how
+    /// many of them are current.
+    tp_mirror: Option<(GpuBuffer, usize)>,
     peer_epoch: u64,
     restored: Option<RestoredPart>,
     initial_bytes: usize,
@@ -601,6 +614,9 @@ impl Rows {
         if bytes < self.len() {
             self.peer_epoch = 0;
         }
+        if let Some((_, synced)) = &mut self.tp_mirror {
+            *synced = (*synced).min(bytes);
+        }
         self.packed.truncate(bytes);
         for (_, uploaded) in self.devices.values_mut() {
             *uploaded = (*uploaded).min(bytes);
@@ -609,6 +625,44 @@ impl Rows {
 
     fn on(&mut self, dev: i32, cache: Option<&mut crate::moe::MoeCache>) -> Result<*mut c_void> {
         self.with_tail(dev, cache, 0)
+    }
+
+    /// Bring the peer copy up to date (only the bytes written since the last
+    /// call cross the link) and return its data pointer. `None` when the rows
+    /// have no device writer yet (restored host rows).
+    fn tp_mirror(&mut self, peer: i32, cache: &mut crate::moe::MoeCache) -> Result<Option<*const c_void>> {
+        let Some(writer) = self.writer else {
+            return Ok(None);
+        };
+        let len = self.len();
+        let src = unsafe { ds4_attn_data(self.devices[&writer].0.ptr.as_ptr()) } as *const c_void;
+        if self.tp_mirror.as_ref().is_some_and(|(b, _)| b.device != peer) {
+            self.tp_mirror = None;
+        }
+        if self.tp_mirror.is_none() {
+            self.tp_mirror = Some((GpuBuffer::new(peer)?, 0));
+        }
+        let (buf, synced) = self.tp_mirror.as_mut().unwrap();
+        let capacity = unsafe { ds4_attn_capacity(buf.ptr.as_ptr()) };
+        if capacity < len {
+            let target = len.max(self.max_bytes.min(len + len / 2)).max(len);
+            cache.reserve(peer, target - capacity)?;
+            state_allocation(
+                unsafe { ds4_attn_prepare_tail(peer, buf.ptr.as_ptr(), *synced, target - *synced) },
+                "growing peer compressed rows",
+            )?;
+        }
+        if *synced < len {
+            let dst = unsafe { ds4_attn_data(buf.ptr.as_ptr()).cast::<u8>().add(*synced) };
+            cuda_ok(
+                unsafe {
+                    ds4_peer_copy(writer, dst.cast(), peer, src.cast::<u8>().add(*synced).cast(), len - *synced)
+                },
+                "mirroring compressed rows to the peer",
+            )?;
+            *synced = len;
+        }
+        Ok(Some(unsafe { ds4_attn_data(buf.ptr.as_ptr()) } as *const c_void))
     }
 
     fn with_tail(
@@ -752,6 +806,10 @@ struct Window {
     rows: Vec<u16>, // Chronological history in a host snapshot.
     ring: Option<GpuBuffer>,
     next_pos: usize,
+    /// Bumped on every write to `ring`; `tp_ring` holds the peer copy and
+    /// the epoch it matches (`DS4_DECODE_TP`).
+    epoch: u64,
+    tp_ring: Option<(GpuBuffer, u64)>,
 }
 
 // Copies select a CUDA memcpy direction. The native helper splits wraparound.
@@ -761,6 +819,7 @@ const DEVICE_TO_DEVICE: i32 = 3;
 impl Window {
     fn on(&mut self, dev: i32, cache: Option<&mut crate::moe::MoeCache>) -> Result<&GpuBuffer> {
         if self.ring.is_none() {
+            self.epoch += 1;
             let started = self.restored.as_ref().map(|_| Instant::now());
             if crate::runtime::Runtime::home_trace() {
                 eprintln!("home-trace: window ring created on {dev} at next_pos {}", self.next_pos);
@@ -833,7 +892,9 @@ impl Window {
             restored: None,
             rows,
             ring: None,
-            next_pos: self.next_pos,
+            epoch: 0,
+                    tp_ring: None,
+                    next_pos: self.next_pos,
         })
     }
 }
@@ -2153,6 +2214,7 @@ pub(crate) fn write_last_source(
         "packing replay window",
     )?;
     let window = state.windows.entry(owner).or_default();
+    window.epoch += 1;
     let ring = window.on(rt.device, Some(&mut rt.moe_cache))?;
     cuda_ok(
         unsafe {
@@ -2280,6 +2342,23 @@ pub(crate) fn forward_group(
                 &mut spans[0],
                 early_kv.take(),
             );
+        }
+    }
+    if decode_tp()
+        && !rt.target_prefill
+        && group_attn()
+        && group_rot()
+        && group_win()
+        && fast_attention()
+        && spans
+            .iter()
+            .all(|s| s.error.is_none() && s.pos >= 64 && s.state.replay_window.is_none())
+    {
+        rt.decode_tp_active = true;
+        let split = rt.linear_dev_split(&format!("{prefix}.wq_b.weight"), &qr, batch, false);
+        rt.decode_tp_active = false;
+        if let Some((q_home, q_peer)) = split? {
+            return forward_group_tp(rt, layer, &prefix, x, &qr, q_home, q_peer, spans, early_kv.take());
         }
     }
     let mut q = project(rt, &prefix, "wq_b", &qr, batch, HEADS * DIM, 1)?;
@@ -2497,6 +2576,298 @@ pub(crate) fn forward_group(
     drop(o);
     project(rt, &prefix, "wo_b", &down, batch, HIDDEN, 1)
 }
+/// `DS4_DECODE_TP=1`: decode attention with the query heads split across
+/// both GPUs (heads [0, 32) on the layer owner, [32, 64) on the peer, as the
+/// tensor-parallel `wq_b` already computes them). KV, compressed sources and
+/// the index selection stay on the owner; the peer reads mirrors kept in step
+/// (window rings receive the same row writes, compressed rows append-only
+/// copies, picks one small copy per layer). `wo_a` groups 4-7 run on the
+/// peer and `wo_b` assembles the halves, as in head-parallel prefill.
+pub(crate) fn decode_tp() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_DECODE_TP").as_deref() == Ok("1"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn forward_group_tp(
+    rt: &mut Runtime,
+    layer: usize,
+    prefix: &str,
+    x: &Dev,
+    qr: &Dev,
+    mut q_home: Dev,
+    mut q_peer: Dev,
+    spans: &mut [Span<'_>],
+    early_kv: Option<Dev>,
+) -> Result<Dev> {
+    const LOCAL: usize = HEADS / 2;
+    let owner = rt.device;
+    let peer = rt.peer_device();
+    let batch: usize = spans.iter().map(|s| s.rows).sum();
+    let mut kv = match early_kv {
+        Some(kv) => kv,
+        None => {
+            let mut kv = project(rt, prefix, "wkv", x, batch, DIM, 1)?;
+            let gamma = rt.vector_ptr(&format!("{prefix}.kv_norm.weight"), DIM)?;
+            cuda_ok(
+                unsafe { ds4_attn_normalize(rt.device, kv.as_mut_ptr(), gamma, DIM as i32, batch as i32) },
+                "normalizing window keys",
+            )?;
+            kv
+        }
+    };
+    let compressed = source(layer).is_some();
+    let mut host: Vec<f32> = Vec::with_capacity(batch * ROPE);
+    for s in spans.iter() {
+        for r in 0..s.rows {
+            for pair in rotary_freqs(s.pos + r, compressed) {
+                host.extend_from_slice(&pair);
+            }
+        }
+    }
+    let freqs = rt.to_device(&host)?;
+    let peer_freqs = rt.on_device(peer, |rt| rt.to_device(&host))?;
+    cuda_ok(
+        unsafe {
+            ds4_attn_transform(owner, q_home.as_mut_ptr(), ptr::null_mut(), freqs.as_ptr(), LOCAL as i32, DIM as i32, 0, 0, batch as i32)
+        },
+        "rotating attention queries (tp home)",
+    )?;
+    cuda_ok(
+        unsafe {
+            ds4_attn_transform(peer, q_peer.as_mut_ptr(), ptr::null_mut(), peer_freqs.as_ptr(), LOCAL as i32, DIM as i32, 0, 0, batch as i32)
+        },
+        "rotating attention queries (tp peer)",
+    )?;
+    let mut packed = rt.buffer(batch * DIM / 2)?;
+    cuda_ok(
+        unsafe {
+            ds4_attn_transform(owner, kv.as_mut_ptr(), packed.as_mut_ptr().cast(), freqs.as_ptr(), 1, DIM as i32, 64, 0, batch as i32)
+        },
+        "packing attention windows (tp)",
+    )?;
+    // Full-width scratch for apply_span (it addresses rows at HEADS * DIM);
+    // the real queries/outputs are the halves, patched into the descriptors.
+    let mut o_home = rt.buffer(batch * LOCAL * DIM)?;
+    let mut o_peer = rt.buffer_on(peer, batch * LOCAL * DIM)?;
+    let mut scratch_q = rt.buffer(batch * HEADS * DIM)?;
+    let mut scratch_o = rt.buffer(batch * HEADS * DIM)?;
+    let mut toks: Vec<FastTok> = Vec::new();
+    let mut pending: Vec<(usize, Deferred)> = Vec::new();
+    let mut start = 0;
+    for (i, s) in spans.iter_mut().enumerate() {
+        let pre = unsafe { packed.as_mut_ptr().add(start * DIM / 2) };
+        let d = apply_span(
+            rt,
+            s.state,
+            layer,
+            prefix,
+            s.pos,
+            s.rows,
+            x,
+            qr,
+            start,
+            unsafe { scratch_q.as_mut_ptr().add(start * HEADS * DIM) },
+            unsafe { kv.as_mut_ptr().add(start * DIM) },
+            unsafe { scratch_o.as_mut_ptr().add(start * HEADS * DIM) },
+            None,
+            Some(&mut toks),
+            Some(pre),
+        )?;
+        if let Some(d) = d {
+            pending.push((i, d));
+        }
+        start += s.rows;
+    }
+    require_state!(toks.len() == batch, "tensor-parallel decode expects one descriptor per row");
+    // Peer mirrors and copies, all issued on the owner's stream.
+    let packed_peer = rt.buffer_on(peer, batch * DIM / 2)?;
+    cuda_ok(
+        unsafe {
+            ds4_peer_copy(owner, packed_peer.as_ptr() as *mut c_void, peer, packed.as_ptr().cast(), batch * DIM * 2)
+        },
+        "copying packed window rows to the peer",
+    )?;
+    let sink_name = format!("{prefix}.attn_sink");
+    let peer_sink = rt.on_device(peer, |rt| rt.vector_ptr(&sink_name, HEADS))?;
+    let mut ring_map: Vec<(usize, usize)> = Vec::new(); // (owner ring data, peer ring data)
+    let mut picks_peer: Vec<Dev> = Vec::new();
+    let mut toks_peer = toks.clone();
+    let mut row0 = 0;
+    for s in spans.iter_mut() {
+        let rows = s.rows;
+        let state = &mut *s.state;
+        // Window ring mirror: identical writes keep it current; anything
+        // else (prompt chunks, restores, non-TP steps) forces a full copy.
+        let window = state
+            .windows
+            .get_mut(&layer)
+            .ok_or_else(|| state_error("missing attention window"))?;
+        let ring = window.on(owner, Some(&mut rt.moe_cache))?;
+        let ring_data = ring.data::<u8>();
+        let ring_bytes = 2 * WINDOW * DIM * size_of::<u16>();
+        let epoch = window.epoch;
+        let stale = window
+            .tp_ring
+            .as_ref()
+            .is_none_or(|(b, e)| *e != epoch || b.device != peer);
+        if stale {
+            if window.tp_ring.as_ref().is_none_or(|(b, _)| b.device != peer) {
+                let buf = GpuBuffer::new(peer)?;
+                buf.reserve_growth(&mut rt.moe_cache, ring_bytes)?;
+                cuda_ok(
+                    unsafe { ds4_attn_window(peer, buf.ptr.as_ptr(), 0, 0, ptr::null_mut(), DEVICE_TO_DEVICE) },
+                    "sizing peer attention window",
+                )?;
+                window.tp_ring = Some((buf, 0));
+            }
+            let (buf, e) = window.tp_ring.as_mut().unwrap();
+            cuda_ok(
+                unsafe { ds4_peer_copy(owner, buf.data::<c_void>(), peer, ring_data.cast(), ring_bytes) },
+                "mirroring the attention window to the peer",
+            )?;
+            *e = epoch;
+        }
+        let peer_ring = window.tp_ring.as_ref().unwrap().0.data::<u8>();
+        ring_map.push((ring_data as usize, peer_ring as usize));
+        // Compressed source mirror.
+        let mut cache_peer: Option<*const c_void> = None;
+        if let Some((src_layer, _)) = source(layer) {
+            if let Some(src) = state.sources.get_mut(&src_layer) {
+                cache_peer = src.values.tp_mirror(peer, &mut rt.moe_cache)?;
+            }
+        }
+        // Picks: copy this span's rows of the selection.
+        let first = &toks[row0];
+        let width = first.width as usize;
+        let mut picks_base_peer: *const i32 = ptr::null();
+        let picks_base = if first.picks.is_null() || width == 0 {
+            ptr::null()
+        } else {
+            first.picks.wrapping_sub(first.tile as usize * width)
+        };
+        if !picks_base.is_null() {
+            let max_tile = toks[row0..row0 + rows].iter().map(|t| t.tile as usize).max().unwrap_or(0);
+            let n = (max_tile + 1) * width;
+            let dev = rt.buffer_on(peer, n)?;
+            cuda_ok(
+                unsafe { ds4_peer_copy(owner, dev.as_ptr() as *mut c_void, peer, picks_base.cast(), n * size_of::<i32>()) },
+                "copying index picks to the peer",
+            )?;
+            picks_base_peer = dev.as_ptr().cast();
+            picks_peer.push(dev);
+        }
+        for r in row0..row0 + rows {
+            let t = &mut toks_peer[r];
+            require_state!(t.prior as usize == ring_data as usize, "unexpected window ring in descriptor");
+            t.prior = peer_ring as *const u16;
+            let off = t.current as usize - packed.as_ptr() as usize;
+            t.current = (packed_peer.as_ptr() as usize + off) as *const u16;
+            if !t.cache.is_null() {
+                t.cache = cache_peer.ok_or_else(|| state_error("compressed rows without a device writer"))?;
+            }
+            if !t.picks.is_null() {
+                let off = t.picks as usize - picks_base as usize;
+                t.picks = (picks_base_peer as usize + off) as *const i32;
+            }
+            t.sink = unsafe { peer_sink.add(LOCAL) };
+            t.q = unsafe { q_peer.as_ptr().add(r * LOCAL * DIM) };
+            t.out = unsafe { o_peer.as_mut_ptr().add(r * LOCAL * DIM) };
+            let h = &mut toks[r];
+            h.q = unsafe { q_home.as_ptr().add(r * LOCAL * DIM) };
+            h.out = unsafe { o_home.as_mut_ptr().add(r * LOCAL * DIM) };
+        }
+        row0 += rows;
+    }
+    let cols = toks
+        .iter()
+        .map(|t| ((t.span + t.width) as usize).next_multiple_of(64))
+        .max()
+        .unwrap_or(64);
+    let words = |toks: &[FastTok]| -> Vec<f32> {
+        let bytes = unsafe { std::slice::from_raw_parts(toks.as_ptr().cast::<u8>(), toks.len() * size_of::<FastTok>()) };
+        bytes.chunks_exact(4).map(|c| f32::from_bits(u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))).collect()
+    };
+    let tok_home = rt.to_device(&words(&toks))?;
+    let tok_peer = rt.on_device(peer, |rt| rt.to_device(&words(&toks_peer)))?;
+    let needed = unsafe { ds4_attn_sparse_group_bytes(cols as i32, batch as i32) };
+    let work = scratch(rt, needed)?;
+    let peer_work = rt.on_device(peer, |rt| scratch(rt, needed))?;
+    cuda_ok(unsafe { ds4_peer_fork(owner, peer) }, "ordering the peer after the owner's copies")?;
+    cuda_ok(
+        unsafe { ds4_attn_sparse_fast_group_heads(peer, peer_work, tok_peer.as_ptr().cast(), batch as i32, cols as i32, LOCAL as i32) },
+        "grouped sparse attention (tp peer)",
+    )?;
+    cuda_ok(
+        unsafe { ds4_attn_sparse_fast_group_heads(owner, work, tok_home.as_ptr().cast(), batch as i32, cols as i32, LOCAL as i32) },
+        "grouped sparse attention (tp home)",
+    )?;
+    // Window updates on the owner, then the same rows into the peer ring.
+    let mut pairs: Vec<u64> = Vec::new();
+    for (i, d) in pending {
+        let s = &mut spans[i];
+        finish_span(rt, s.state, layer, s.pos, s.rows, d, Some(&mut pairs))?;
+    }
+    if !pairs.is_empty() {
+        let mut peer_pairs = Vec::with_capacity(pairs.len());
+        for pair in pairs.chunks_exact(2) {
+            let (dst, src) = (pair[0] as usize, pair[1] as usize);
+            let ring_bytes = 2 * WINDOW * DIM * size_of::<u16>();
+            let (o, p) = *ring_map
+                .iter()
+                .find(|(o, _)| dst >= *o && dst < *o + ring_bytes)
+                .ok_or_else(|| state_error("window row outside the mirrored rings"))?;
+            peer_pairs.push((p + (dst - o)) as u64);
+            peer_pairs.push((packed_peer.as_ptr() as usize + (src - packed.as_ptr() as usize)) as u64);
+        }
+        let to_words = |v: &[u64]| -> Vec<f32> {
+            v.iter().flat_map(|&v| [f32::from_bits(v as u32), f32::from_bits((v >> 32) as u32)]).collect()
+        };
+        let table = rt.to_device(&to_words(&pairs))?;
+        cuda_ok(
+            unsafe { ds4_attn_window_rows(owner, table.as_ptr().cast(), (pairs.len() / 2) as i32) },
+            "updating attention windows (tp home)",
+        )?;
+        let peer_table = rt.on_device(peer, |rt| rt.to_device(&to_words(&peer_pairs)))?;
+        cuda_ok(
+            unsafe { ds4_attn_window_rows(peer, peer_table.as_ptr().cast(), (peer_pairs.len() / 2) as i32) },
+            "updating attention windows (tp peer)",
+        )?;
+        drop((table, peer_table));
+    }
+    for s in spans.iter_mut() {
+        if let Some(w) = s.state.windows.get_mut(&layer) {
+            let epoch = w.epoch;
+            if let Some((_, e)) = w.tp_ring.as_mut() {
+                *e = epoch;
+            }
+        }
+    }
+    cuda_ok(
+        unsafe { ds4_attn_transform(owner, o_home.as_mut_ptr(), ptr::null_mut(), freqs.as_ptr(), LOCAL as i32, DIM as i32, 32, 1, batch as i32) },
+        "rotating attention outputs (tp home)",
+    )?;
+    cuda_ok(
+        unsafe { ds4_attn_transform(peer, o_peer.as_mut_ptr(), ptr::null_mut(), peer_freqs.as_ptr(), LOCAL as i32, DIM as i32, 32, 1, batch as i32) },
+        "rotating attention outputs (tp peer)",
+    )?;
+    drop((q_home, q_peer, kv, packed, scratch_q, scratch_o, tok_home, tok_peer, picks_peer, packed_peer, freqs, peer_freqs));
+    let wo_a = format!("{prefix}.wo_a.weight");
+    rt.decode_tp_active = true;
+    let result = (|| -> Result<Dev> {
+        let down_home = rt
+            .linear_dev_group_range(&wo_a, &o_home, batch, 8, 0, 4)?
+            .context("tp decode wo_a lower groups unavailable")?;
+        let down_peer = rt
+            .linear_dev_upper_groups_on_peer(&wo_a, &o_peer, batch, 8)?
+            .context("tp decode wo_a upper groups unavailable")?;
+        rt.linear_dev_halves(&format!("{prefix}.wo_b.weight"), &down_home, &down_peer, batch)?
+            .context("tp decode wo_b unavailable")
+    })();
+    rt.decode_tp_active = false;
+    result
+}
+
 /// One prompt chunk of a single request with the query heads split across
 /// both GPUs: heads [0, 32) here, [32, 64) on the peer, where the
 /// tensor-parallel query projection already computed them. KV, compressed
@@ -2683,6 +3054,7 @@ fn finish_span(
         .windows
         .get_mut(&layer)
         .ok_or_else(|| state_error("missing attention window"))?;
+    window.epoch += 1;
     let ring = window.on(rt.device, Some(&mut rt.moe_cache))?;
     let kept = batch.min(2 * WINDOW);
     if let Some(pairs) = rows_out {
@@ -3352,7 +3724,9 @@ mod tests {
         state.windows.insert(
             0,
             Window {
-                next_pos: 4,
+                epoch: 0,
+                    tp_ring: None,
+                    next_pos: 4,
                 ..Window::default()
             },
         );
@@ -3693,7 +4067,9 @@ mod tests {
                 restored: None,
                 rows: vec![17; DIM * 3],
                 ring: None,
-                next_pos: 3,
+                epoch: 0,
+                    tp_ring: None,
+                    next_pos: 3,
             },
         );
         original.selected = vec![vec![0]];
@@ -3766,7 +4142,9 @@ mod tests {
                     state.windows.insert(
                         layer,
                         Window {
-                            next_pos: pos + n,
+                            epoch: 0,
+                    tp_ring: None,
+                    next_pos: pos + n,
                             ..Default::default()
                         },
                     );
@@ -3802,7 +4180,9 @@ mod tests {
             restored: None,
             rows: rows[(pos - WINDOW + 1) * DIM..pos * DIM].to_vec(),
             ring: None,
-            next_pos: pos,
+            epoch: 0,
+                    tp_ring: None,
+                    next_pos: pos,
         };
         let new = upload(device, &rows[pos * DIM..])?;
         let ring = window.on(device, None)?;

@@ -630,6 +630,9 @@ pub struct Runtime {
     /// GPU work); overrides the layer-staged policy when set.
     session_home: Option<i32>,
     pub(crate) gpu_pair_pool: bool,
+    /// Set while a tensor-parallel decode attention layer runs: the
+    /// head-parallel helpers then accept decode-sized verification batches.
+    pub(crate) decode_tp_active: bool,
     prefill_tiles: i32,
     verification_tiles: i32,
     head_row_tiles: bool,
@@ -720,6 +723,7 @@ impl Runtime {
                 _ => anyhow::bail!("DS4_TP2_PEER_BOUNDARY must be 0 or 1"),
             },
             gpu_pair_pool: crate::attention::prefill_gpu_pool_pairs(),
+            decode_tp_active: false,
             prefill_tiles: configured_tiles("DS4_PREFILL_MX_TILES")?,
             verification_tiles: configured_tiles("DS4_VERIFY_MX_TILES")?,
             head_row_tiles: match std::env::var("DS4_HEAD_ROW_TILES").as_deref() {
@@ -1620,8 +1624,7 @@ impl Runtime {
         };
         if w.peer.is_none()
             || w.mode != 4
-            || batch <= 128
-            || self.verification
+            || ((batch <= 128 || self.verification) && !self.decode_tp_active)
             || x.device() != self.device
         {
             return Ok(None);
@@ -1671,7 +1674,10 @@ impl Runtime {
         let Some(w) = self.matrices.get(&key) else {
             return Ok(None);
         };
-        if w.peer.is_none() || w.mode != 4 || batch <= 128 || self.verification {
+        if w.peer.is_none()
+            || w.mode != 4
+            || ((batch <= 128 || self.verification) && !self.decode_tp_active)
+        {
             return Ok(None);
         }
         ensure!(
@@ -1717,7 +1723,11 @@ impl Runtime {
         let Some(w) = self.matrices.get(&key) else {
             return Ok(None);
         };
-        if w.peer.is_some() || w.mode != 4 || self.verification || w.device != self.device {
+        if w.peer.is_some()
+            || w.mode != 4
+            || (self.verification && !self.decode_tp_active)
+            || w.device != self.device
+        {
             return Ok(None);
         }
         let group_rows = w.rows / groups;
@@ -1770,7 +1780,11 @@ impl Runtime {
         let Some(w) = self.matrices.get(&key) else {
             return Ok(None);
         };
-        if w.peer.is_some() || w.mode != 4 || self.verification || !groups.is_multiple_of(2) {
+        if w.peer.is_some()
+            || w.mode != 4
+            || (self.verification && !self.decode_tp_active)
+            || !groups.is_multiple_of(2)
+        {
             return Ok(None);
         }
         let (rows, cols, mode, round) = (w.rows, w.cols, w.mode, w.round_output);

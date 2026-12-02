@@ -534,6 +534,29 @@ extern "C" int ds4_attn_sparse_fast_group(int dev, void *scratch, const void *to
     return (int)cudaGetLastError();
 }
 
+// Tensor-parallel decode: the same grouped launch over `nheads` heads (each
+// descriptor's q/out/sink already point at this device's half).
+extern "C" int ds4_attn_sparse_fast_group_heads(int dev, void *scratch, const void *tok, int total, int cols,
+                                                int nheads) {
+    if (nheads <= 0 || nheads > heads || nheads % 16) return (int)cudaErrorInvalidValue;
+    TRY(cudaSetDevice(dev));
+    auto *buf = static_cast<Buffer *>(scratch);
+    FastWorkspace work(cols, 0, total);
+    int tiles = work.tiles;
+    TRY(buf->grow(work.layout.used));
+    auto *keys = at<__nv_bfloat16>(buf,work.ko), *probs = at<__nv_bfloat16>(buf,work.po);
+    auto *scores = at<float>(buf,work.so), *scales = at<float>(buf,work.mo), *norm = at<float>(buf,work.no);
+    auto *d = static_cast<const FastTok *>(tok);
+    fast_keys_g<<<dim3(cols,total), block, 0, ds_stream()>>>(d, keys);
+    TRY(cudaGetLastError());
+    fast_qk_g<<<dim3(tiles,nheads/16,total), block, 0, ds_stream()>>>(d, keys, cols, scores);
+    TRY(cudaGetLastError());
+    fast_softmax_g<<<dim3(nheads,total), block, 0, ds_stream()>>>(d, scores, cols, probs, scales, norm);
+    TRY(cudaGetLastError());
+    fast_pv_g<<<dim3(dim/64,nheads/16,total), block, 0, ds_stream()>>>(d, keys, probs, scales, norm, cols);
+    return (int)cudaGetLastError();
+}
+
 // Tree verification: `n_tent` tentative node rows in `current` (by node
 // index), `depth[t]` and ancestor bitmasks `anc[t]` (bit j = node j visible,
 // including the node itself). The window has `span - n_tent` committed columns.
@@ -936,4 +959,23 @@ extern "C" int ds4_attn_pack_compressed(int dev,const float *values,const float 
 extern "C" int ds4_attn_zero(int dev,float *dst,size_t len) {
     TRY(cudaSetDevice(dev));
     return cudaMemsetAsync(dst, 0, len*sizeof(float), ds_stream());
+}
+
+// Tensor-parallel decode helpers. Copies run on the source device's stream
+// (after the writes that produced the data); `fork` makes the destination
+// stream wait for everything queued on the source so far.
+extern "C" int ds4_peer_copy(int src_dev, void *dst, int dst_dev, const void *src, size_t bytes) {
+    if (!bytes) return 0;
+    TRY(cudaSetDevice(src_dev));
+    return (int)cudaMemcpyPeerAsync(dst, dst_dev, src, src_dev, bytes, ds_stream());
+}
+extern "C" int ds4_peer_fork(int src_dev, int dst_dev) {
+    cudaEvent_t e;
+    TRY(cudaSetDevice(src_dev));
+    TRY(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+    TRY(cudaEventRecord(e, ds_stream()));
+    TRY(cudaSetDevice(dst_dev));
+    TRY(cudaStreamWaitEvent(ds_stream(), e, 0));
+    TRY(cudaEventDestroy(e));
+    return 0;
 }

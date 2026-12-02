@@ -193,6 +193,8 @@ impl AttentionState {
                 Window {
                     restored: None,
                     rows,
+                    epoch: 0,
+                    tp_ring: None,
                     next_pos: pos,
                     ring: None,
                 },
