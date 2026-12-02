@@ -13,8 +13,8 @@ WORDS = ("amber", "basil", "cedar", "delta", "ember", "fjord", "garnet", "harbor
          "kestrel", "lagoon", "meadow", "nectar", "orchid", "pepper", "quartz", "raven", "saffron", "tundra")
 
 
-def ask(base, key, prompt):
-    body = {"model": MODEL, "messages": [{"role": "user", "content": prompt}], "max_tokens": 400,
+def ask(base, key, prompt, max_tokens=400):
+    body = {"model": MODEL, "messages": [{"role": "user", "content": prompt}], "max_tokens": max_tokens,
             "temperature": 0}
     req = Request(base.rstrip("/") + "/v1/chat/completions", json.dumps(body).encode(),
                   {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
@@ -29,6 +29,7 @@ def main():
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--words", type=int, default=32000)
     p.add_argument("--depths", default="0.05,0.3,0.5,0.7,0.95")
+    p.add_argument("--max-tokens", type=int, default=400)
     args = p.parse_args()
     key, _ = api_keys(False)
     hits = 0
@@ -43,7 +44,7 @@ def main():
         prompt = ("Here is a list of codes with one hidden sentence.\n" + text +
                   "\n\nWhat is the secret passphrase? Reply with the passphrase only.")
         t = time.perf_counter()
-        answer = ask(args.base, key, prompt)
+        answer = ask(args.base, key, prompt, args.max_tokens)
         ok = secret in answer
         hits += ok
         print(json.dumps(dict(depth=depth, words=args.words, ok=ok, secret=secret, answer=answer.strip()[:80],
