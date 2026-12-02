@@ -115,8 +115,6 @@ fn idle_checkpoints(start: usize, last: usize) -> Vec<usize> {
         .collect()
 }
 
-// Long restored prefixes with a short extension are the observed warm regime.
-// Base this on admission, never on progress through a fresh long prompt.
 fn change_scratch(
     last: &mut bool, warm: bool, retire: impl FnOnce(bool) -> Result<usize>,
 ) -> Result<Option<usize>> {
@@ -126,8 +124,14 @@ fn change_scratch(
     Ok(Some(bytes))
 }
 
+// Long restored prefixes with a short extension are the observed warm regime.
+// Base this on admission, never on progress through a fresh long prompt.
 fn warm_scratch(restored: usize, new_rows: usize, short_tail: usize) -> bool {
     restored >= 256 * 1024 && new_rows < short_tail.min(8192)
+}
+
+fn admission_scratch_bounds(restored: usize, prompt: usize, limit: usize) -> Option<(usize, usize)> {
+    (limit > 0).then(|| (restored, prompt - restored))
 }
 
 fn scratch_group_bounds(work: impl Iterator<Item = (usize, usize)>) -> Option<(usize, usize)> {
@@ -659,7 +663,10 @@ impl Model {
             .unwrap_or_default();
         // Target prefix decoding above only borrows host bytes. Select the
         // admission backing before DSpark restore can allocate on either GPU.
-        let _phase = self.session_scratch(pos, prompt_len - pos)?;
+        let _phase = match admission_scratch_bounds(pos, prompt_len, limit) {
+            Some((restored, rows)) => self.session_scratch(restored, rows)?,
+            None => None,
+        };
         let mut draft = (self.spec_k > 0 && limit > 2).then(DraftState::new);
         if pos > 0 && draft.is_some() {
             let (sidecar, read_time) =
@@ -1787,6 +1794,15 @@ mod tests {
         assert!(before && mid && decoding);
         assert!(ram.stats().ram_reads > 0 && disk.stats().disk_reads > 0);
         Ok(())
+    }
+
+    #[test]
+    fn finished_admission_leaves_warm_scratch_in_place() {
+        for (prompt, requested) in [(25_000usize, 0usize), (524_288, 16)] {
+            let limit = requested.min(524_288 - prompt);
+            assert_eq!(admission_scratch_bounds(0, prompt, limit), None);
+        }
+        assert_eq!(admission_scratch_bounds(401_088, 401_100, 1), Some((401_088, 12)));
     }
 
     #[test]
