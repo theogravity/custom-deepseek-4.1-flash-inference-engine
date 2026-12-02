@@ -218,6 +218,7 @@ fn preload_rank(
                 cache.resident_bytes += RANK_SLOT_BYTES;
                 cache.rank_bytes += RANK_SLOT_BYTES;
                 cache.uploads += 1;
+                super::count_placement(&super::SLOT_UPLOADS, cache.device, 1);
                 loaded += 1;
             }
         }

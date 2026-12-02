@@ -441,6 +441,8 @@ async fn models() -> Json<Value> {
 }
 #[derive(Default, Clone, serde::Serialize)]
 struct Metrics {
+    placement_slot_uploads: [u64; 2],
+    placement_cold_ring_uploads: [u64; 2],
     max_seqs: usize,
     max_live_seqs: usize,
     swap_quantum_steps: usize,
@@ -478,6 +480,7 @@ async fn metrics(State(s): State<Arc<ServerState>>) -> Json<Metrics> {
     (sample.multi_target_passes, sample.peak_target_batch) =
         crate::model::batch::target_batch_stats();
     sample.six_target_passes = crate::model::batch::six_target_passes();
+    (sample.placement_slot_uploads, sample.placement_cold_ring_uploads) = crate::moe::placement_uploads();
     sample.swap = s.swap.stats();
     Json(sample)
 }

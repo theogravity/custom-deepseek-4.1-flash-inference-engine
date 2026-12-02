@@ -571,6 +571,24 @@ pub(crate) fn reclaim_rank_headroom(
     Ok(free)
 }
 
+// Experiment-only counters. The serving GPU pair has local ordinals 0 and 1.
+type PlacementCounters = [std::sync::atomic::AtomicU64; 2];
+static SLOT_UPLOADS: PlacementCounters = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+static COLD_RING_UPLOADS: PlacementCounters = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+fn count_placement(counters: &PlacementCounters, device: i32, count: usize) {
+    if let Some(counter) = counters.get(device as usize) {
+        counter.fetch_add(count as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn placement_uploads() -> ([u64; 2], [u64; 2]) {
+    let read = |c: &PlacementCounters| {
+        std::array::from_fn(|i| c[i].load(std::sync::atomic::Ordering::Relaxed))
+    };
+    (read(&SLOT_UPLOADS), read(&COLD_RING_UPLOADS))
+}
+
 #[derive(Default)]
 pub struct MoeCache {
     pub(crate) execution_devices: Vec<i32>,
@@ -1615,6 +1633,7 @@ impl DeviceCache {
         })?;
         self.resident_bytes += SLOT_BYTES;
         self.uploads += 1;
+        count_placement(&SLOT_UPLOADS, self.device, 1);
         self.promoting.push((key, pending.commit(), done as usize));
         Ok(())
     }
@@ -1800,6 +1819,7 @@ impl DeviceCache {
             self.rank_bytes += key.2.bytes();
         }
         self.uploads += 1;
+        count_placement(&SLOT_UPLOADS, self.device, 1);
         Ok(pending.commit())
     }
 
@@ -2860,6 +2880,7 @@ fn launch_cold_rows(
                     slots.as_mut_ptr(),
                 )
             })?;
+            count_placement(&COLD_RING_UPLOADS, device.device, batch.len());
             let mut bjobs = Vec::new();
             let mut brows = Vec::new();
             for ((_, ejobs, erows), slot) in batch.iter().zip(&slots) {
@@ -4705,6 +4726,7 @@ impl Dispatch<'_> {
                         slots.as_mut_ptr(),
                     )
                 })?;
+                count_placement(&COLD_RING_UPLOADS, device.device, batch.len());
                 let mut bjobs = Vec::new();
                 let mut brows = Vec::new();
                 for ((_, ejobs, erows), slot) in batch.iter().zip(&slots) {
