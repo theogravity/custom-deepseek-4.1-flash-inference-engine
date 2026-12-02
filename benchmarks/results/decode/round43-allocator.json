@@ -693,6 +693,172 @@
         ],
         "phase": "cold prime"
       }
+    },
+    {
+      "arm": "async-grow-1g",
+      "image": "ds4-flash-rs:r43-f36f598",
+      "image_id": "sha256:ff2359831c6d9e4a5e397446968ddbd6368d7cf361e6ca2aace497cf9bdfccae",
+      "allocator": 1,
+      "optimistic": 1,
+      "headroom": 1024,
+      "seed": 4242,
+      "waves": 6,
+      "phases": [
+        "essay",
+        "mixed100",
+        "mixed400",
+        "edits",
+        "edits4",
+        "parity",
+        "needle505"
+      ],
+      "devices": "1, 00000000:E1:00.0, 600.00 W\n2, 00000000:F1:00.0, 600.00 W",
+      "mixed100": {
+        "prompt_tokens": [
+          101019,
+          101068,
+          101032,
+          101012,
+          101191,
+          101018
+        ],
+        "prime_s": 48.52,
+        "tok_s": [
+          193.9,
+          199.5,
+          204.0
+        ],
+        "tokens_generated": [
+          4800,
+          4800,
+          4800
+        ],
+        "median": 199.5
+      },
+      "mixed400": {
+        "prompt_tokens": [
+          401093,
+          400910,
+          401127,
+          400792,
+          401120,
+          400971
+        ],
+        "prime_s": 205.51,
+        "tok_s": [
+          169.7,
+          205.5,
+          223.7,
+          225.4,
+          226.0,
+          222.8
+        ],
+        "tokens_generated": [
+          4800,
+          4800,
+          4800,
+          4793,
+          4800,
+          4798
+        ],
+        "median": 223.25,
+        "combined_tok_s": 209.94
+      },
+      "essays": [
+        {
+          "sha256": "7ea92e803f40aec08ba875d6ef6e348b26a9aed98f1ba83d6f30e49f7117a97b",
+          "usage": {
+            "prompt_tokens": 48,
+            "completion_tokens": 405,
+            "total_tokens": 453
+          }
+        },
+        {
+          "sha256": "61a23986a2a74c488879d4339505e1e2129ab679730d995f3a06b093b05fe7be",
+          "usage": {
+            "prompt_tokens": 47,
+            "completion_tokens": 422,
+            "total_tokens": 469
+          }
+        }
+      ],
+      "kernel_faults": [],
+      "status": "rejected",
+      "edits": {
+        "phase": "first warmup wave immediately after 401k decode",
+        "completed_waves": 0,
+        "first_error": "target forward failed: parallel project head.weight: async allocation of 12669440 bytes on device 0: out of memory (physical_free=28508160 pool_reserved=90496303104 pool_used=89437536296)"
+      }
+    },
+    {
+      "arm": "async-physical-1g",
+      "image": "ds4-flash-rs:r43-1d4b676",
+      "image_id": "sha256:0b8272df975a8a00649916f05c02b4f80299e1799d8b0c1a1829896ea9ff5ff2",
+      "allocator": 1,
+      "optimistic": 1,
+      "headroom": 1024,
+      "seed": 4242,
+      "waves": 6,
+      "phases": [
+        "essay",
+        "mixed100",
+        "mixed400",
+        "edits",
+        "edits4",
+        "parity"
+      ],
+      "devices": "1, 00000000:E1:00.0, 600.00 W\n2, 00000000:F1:00.0, 600.00 W",
+      "pool_slack_free": 0,
+      "mixed100": {
+        "prompt_tokens": [
+          101019,
+          101068,
+          101032,
+          101012,
+          101191,
+          101018
+        ],
+        "prime_s": 46.79,
+        "tok_s": [
+          91.5,
+          78.3,
+          81.3
+        ],
+        "tokens_generated": [
+          4800,
+          4800,
+          4800
+        ],
+        "median": 81.3
+      },
+      "essays": [
+        {
+          "sha256": "7ea92e803f40aec08ba875d6ef6e348b26a9aed98f1ba83d6f30e49f7117a97b",
+          "usage": {
+            "prompt_tokens": 48,
+            "completion_tokens": 405,
+            "total_tokens": 453
+          }
+        },
+        {
+          "sha256": "61a23986a2a74c488879d4339505e1e2129ab679730d995f3a06b093b05fe7be",
+          "usage": {
+            "prompt_tokens": 47,
+            "completion_tokens": 422,
+            "total_tokens": 469
+          }
+        }
+      ],
+      "kernel_faults": [],
+      "status": "stopped after the three planned 101k comparison waves showed a throughput regression",
+      "early_stop": {
+        "reason": "Three completed 101k waves under 150 tok/s; stop this tuning comparison and drain the benchmark service.",
+        "tested": [
+          91.5,
+          78.3,
+          81.3
+        ]
+      }
     }
   ],
   "regression_tests": {
@@ -779,6 +945,17 @@
         "final slot exhaustion vs initialization and publish failures"
       ],
       "test_diagnostic": "At 7b273df the GPU rank test matched the top-level error string and failed after context was added. At f36f598 the test checks the underlying CUDA status 2, a clear last error, and a successful subsequent allocation, kernel launch and synchronization. Both slot-allocator modes passed."
+    },
+    "parallel_staging": {
+      "revision": "95667ea",
+      "rust_release": {
+        "passed": 110,
+        "failed": 0,
+        "ignored_by_default": 54
+      },
+      "two_gpu_lifetime_trials": 12,
+      "focused_cuda_tests_passed": 7,
+      "case": "12,669,440-byte staging growth, allocation-only retries, error and prior-buffer preservation"
     }
   },
   "fresh_edit_control": {
