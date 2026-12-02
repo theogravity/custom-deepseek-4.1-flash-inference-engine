@@ -9,6 +9,10 @@
 #include <vector>
 #include <utility>
 
+extern "C" int ds_scratch_snapshot(int device, void **event);
+extern "C" int ds_scratch_wait(void *event);
+extern "C" int ds_scratch_query(void *event, bool *ready);
+extern "C" void ds_scratch_destroy(void *event);
 extern "C" void ds_free(int device, void *ptr);
 extern "C" int ds_slot_pool_release(int device, const int *devices, int count, size_t *free);
 extern "C" int ds_alloc_f32_mode(int, float **, size_t, bool);
@@ -44,6 +48,7 @@ cudaError_t pending[2] = {};
 bool reject_pool = false, reject_publication = false;
 int device = 0, allocation = 0, fail = -1, transfers = 0, launches = 0, drains = 0;
 bool fail_push = false, fail_free = false, fail_join = false, fail_drain = false;
+cudaError_t next_sync = cudaSuccess;
 bool track_copies = false;
 int copy_attempt = 0, fail_copy = -1, fail_record = -1;
 cudaStream_t transfer_stream = nullptr;
@@ -100,7 +105,7 @@ cudaError_t __wrap_cudaEventDestroy(cudaEvent_t e) { return mock::release(e); }
 cudaError_t __wrap_cudaStreamCreateWithFlags(cudaStream_t *s, unsigned) { return mock::alloc((void **)s, 1); }
 cudaError_t __wrap_cudaStreamDestroy(cudaStream_t s) { return mock::release(s); }
 cudaError_t __wrap_cudaEventQuery(cudaEvent_t) { return cudaSuccess; }
-cudaError_t __wrap_cudaEventSynchronize(cudaEvent_t) { ++mock::event_drains; return cudaSuccess; }
+cudaError_t __wrap_cudaEventSynchronize(cudaEvent_t) { ++mock::event_drains; return std::exchange(mock::next_sync, cudaSuccess); }
 cudaError_t __wrap_cudaEventRecord(cudaEvent_t e, cudaStream_t s) {
     if (mock::track_copies && s == mock::transfer_stream && mock::copy_attempt == mock::fail_record) return cudaErrorInvalidValue;
     if (mock::fail_join && e == publishers[0].join) return cudaErrorInvalidValue;
@@ -199,6 +204,19 @@ static void pooled_collect_errors() {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && std::strcmp(argv[1], "scratch-wait-error") == 0) {
+        void *fence = nullptr;
+        assert(ds_scratch_snapshot(0, &fence) == 0);
+        mock::next_sync = cudaErrorInvalidValue;
+        assert(ds_scratch_wait(fence) == -1);
+        assert(mock::next_sync == cudaSuccess);
+        assert(ds_scratch_wait(fence) == -1);
+        assert(mock::event_drains == 1);
+        bool ready = true;
+        assert(ds_scratch_query(fence, &ready) == -1 && !ready);
+        ds_scratch_destroy(fence);
+        return 0;
+    }
     if (argc > 1 && std::strcmp(argv[1], "hybrid-scratch") == 0) {
         using namespace mock;
         assert(ds_async_transients());

@@ -532,13 +532,16 @@ impl Pool {
         &mut self,
         len: usize,
         pooled: bool,
+        wait_for_reuse: bool,
         advance: impl FnOnce(&mut scratch_epoch::Epoch<ScratchFence>, u64) -> Result<()>,
     ) -> Result<Option<Allocation>> {
         let mut index = self.best_ready(len, pooled);
         if index.is_none() && self.epoch.has_retirements() {
-            let Some(generation) = self.idle.iter()
+            let mut fitting = self.idle.iter()
                 .filter(|a| a.pooled == pooled && self.fits(a.capacity, len))
-                .map(|a| a.generation).min() else { return Ok(None) };
+                .map(|a| a.generation);
+            let generation = if wait_for_reuse { fitting.min() } else { fitting.next() };
+            let Some(generation) = generation else { return Ok(None) };
             let completed = self.epoch.completed();
             advance(&mut self.epoch, generation)?;
             if completed != self.epoch.completed() {
@@ -1117,9 +1120,10 @@ impl Runtime {
         let pooled = self.moe_cache.pooled_scratch();
         let cached = {
             let mut p = pool.lock().unwrap_or_else(|e| e.into_inner());
-            p.checkout(len, pooled, |epoch, generation| {
+            let wait_for_reuse = !pooled && scratch_mode() == ScratchMode::Hybrid;
+            p.checkout(len, pooled, wait_for_reuse, |epoch, generation| {
                 let snapshot = || ScratchFence::record(self.device);
-                if !pooled && scratch_mode() == ScratchMode::Hybrid {
+                if wait_for_reuse {
                     epoch.wait_through(generation, snapshot, ScratchFence::synchronize)
                 } else {
                     epoch.advance(snapshot, ScratchFence::ready)
@@ -2219,10 +2223,10 @@ mod tests {
             pool.idle.push(Allocation { pooled, generation: 0, device: 0, ptr: ptr::null_mut(), capacity: 8 });
             pool.elements += 8;
         }
-        let plain = pool.checkout(8, false, |_, _| panic!())?.unwrap();
+        let plain = pool.checkout(8, false, true, |_, _| panic!())?.unwrap();
         assert!(!plain.pooled);
         assert!(pool.reuse_after_oom(8, false, || panic!())?.is_none());
-        assert!(pool.checkout(8, true, |_, _| panic!())?.unwrap().pooled);
+        assert!(pool.checkout(8, true, false, |_, _| panic!())?.unwrap().pooled);
         assert_eq!(pool.elements, 0);
         Ok(())
     }
@@ -2233,7 +2237,7 @@ mod tests {
         let generation = pool.epoch.retire();
         pool.idle.push(Allocation { pooled: true, generation, device: 0, ptr: ptr::null_mut(), capacity: 100_000 });
         pool.elements = 100_000;
-        assert!(pool.checkout(40_000, true, |_, _| panic!("oversize fits normal checkout"))?.is_none());
+        assert!(pool.checkout(40_000, true, false, |_, _| panic!("oversize fits normal checkout"))?.is_none());
         assert!(pool.reuse_after_oom(40_000, true, || anyhow::bail!("reader failed")).is_err());
         assert_eq!(pool.elements, 100_000);
         let mut waits = 0;
@@ -2330,13 +2334,13 @@ mod tests {
             pool.idle.push(Allocation { pooled, ptr: ptr::null_mut(), device: 0, capacity, generation });
             pool.elements += capacity;
         }
-        assert!(pool.checkout(33, false, |_, _| panic!())?.is_none());
-        assert!(pool.checkout(32, false, |_, generation| {
+        assert!(pool.checkout(33, false, true, |_, _| panic!())?.is_none());
+        assert!(pool.checkout(32, false, true, |_, generation| {
             assert_eq!(generation, later);
             anyhow::bail!("injected wait failure");
         }).is_err());
         assert_eq!(pool.elements, 72);
-        let a = pool.checkout(8, false, |epoch, generation| {
+        let a = pool.checkout(8, false, true, |epoch, generation| {
             assert_eq!(generation, 1);
             epoch.wait_through(generation, || panic!(), |_| Ok(()))
         })?.unwrap();
@@ -2355,14 +2359,14 @@ mod tests {
                 pool.idle.push(Allocation { pooled: true, ptr: ptr::null_mut(), device: 0, capacity: 8, generation });
                 pool.elements += 8;
             }
-            let first = pool.checkout(8, true, |epoch, _| {
+            let first = pool.checkout(8, true, false, |epoch, _| {
                 epoch.advance(|| { fences += 1; Ok(ScratchFence::default()) }, |_| Ok(false))
             })?;
             assert!(first.is_none());
             assert_eq!(pool.elements, 256);
-            assert!(pool.checkout(8, true, |epoch, _| epoch.advance(|| panic!(), |_| Ok(true)))?.is_some());
+            assert!(pool.checkout(8, true, false, |epoch, _| epoch.advance(|| panic!(), |_| Ok(true)))?.is_some());
             for _ in 1..32 {
-                assert!(pool.checkout(8, true, |_, _| panic!("completed scratch triggered a fence"))?.is_some());
+                assert!(pool.checkout(8, true, false, |_, _| panic!("completed scratch triggered a fence"))?.is_some());
             }
             assert_eq!(pool.elements, 0);
         }

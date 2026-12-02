@@ -175,13 +175,19 @@ extern "C" int ds_scratch_snapshot(int device, void **out) {
     return 0;
 }
 extern "C" int ds_scratch_wait(void *event) {
+    CUDA(lifetime().failure.load());
     CUDA(remember_failure(cudaEventSynchronize(static_cast<cudaEvent_t>(event)), "wait for scratch readers"));
+    CUDA(lifetime().failure.load());
     return 0;
 }
 extern "C" int ds_scratch_query(void *event, bool *ready) {
+    *ready = false;
+    CUDA(lifetime().failure.load());
     auto rc = cudaEventQuery(static_cast<cudaEvent_t>(event));
-    *ready = rc == cudaSuccess;
-    if (rc != cudaErrorNotReady) CUDA(rc);
+    if (rc == cudaErrorNotReady) return 0;
+    CUDA(remember_failure(rc, "query scratch readers"));
+    CUDA(lifetime().failure.load());
+    *ready = true;
     return 0;
 }
 extern "C" void ds_scratch_destroy(void *event) {
