@@ -800,6 +800,7 @@ impl Model {
                 s.rows = retain;
                 rows = retain;
             }
+            moe::lookahead_route(&mut self.rt, layer, &x, rows)?;
             let t = crate::runtime::phase::start();
             let y = {
                 let _r = crate::runtime::phase::range(c"attention");

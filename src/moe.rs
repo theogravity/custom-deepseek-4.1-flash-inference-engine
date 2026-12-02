@@ -3001,6 +3001,21 @@ fn forward_resident<const E: usize, const K: usize>(
     let uploads_before =
         rt.moe_cache.device(primary_id)?.uploads + rt.moe_cache.device(peer_id)?.uploads;
     let mut queries = 0;
+    if lookahead_probe() {
+        if let Layer::Backbone(index) = layer {
+            let swapped = matches!(layer, Layer::Backbone(l) if rt.swapped_roles(l));
+            let mut missing = Vec::new();
+            for r in &routes {
+                let device = if !parallel || (on_primary(r.expert) != swapped) { primary_id } else { peer_id };
+                if !rt.moe_cache.device(device)?.slots.contains_key(&layer.full(r.expert)) {
+                    missing.push(r.expert);
+                }
+            }
+            missing.sort_unstable();
+            missing.dedup();
+            lookahead_report(index, &routes, &missing);
+        }
+    }
     // `DS4_CPU_EXPERTS`: routes whose expert has no slot on its device but a
     // pinned cold copy go to the CPU pool; the builders skip them (no slot).
     let cpu_slot = match layer {
@@ -4329,6 +4344,64 @@ pub(crate) struct Prelaunched {
 /// `forward_dev` with the same arguments finds the routes already on their
 /// way. Lets the two-chunk prompt pipeline queue chunk B's attention between
 /// chunk A's router and chunk A's experts.
+/// `DS4_LOOKAHEAD_PROBE=1` (diagnostic, adds a sync per layer): route the
+/// attention input with this layer's router before attention runs and keep
+/// the predicted experts, so `forward_resident` can report how many of its
+/// expert misses a prefetch issued during attention would have covered.
+static LOOKAHEAD: std::sync::Mutex<Option<HashMap<usize, Vec<usize>>>> = std::sync::Mutex::new(None);
+static PREV_ROUTES: std::sync::Mutex<Option<HashMap<usize, Vec<usize>>>> = std::sync::Mutex::new(None);
+pub(crate) fn lookahead_probe() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_LOOKAHEAD_PROBE").as_deref() == Ok("1"))
+}
+pub fn lookahead_route(rt: &mut Runtime, layer: usize, x: &Dev, batch: usize) -> Result<()> {
+    if !lookahead_probe() || rt.target_prefill {
+        return Ok(());
+    }
+    let base = Layer::Backbone(layer).base();
+    let logits = rt.linear_dev(&format!("{base}.gate.weight"), x, batch, 1)?;
+    let bias_dev = rt.vector_ptr(&format!("{base}.gate.bias"), EXPERTS)?;
+    let mut packed = rt.buffer(batch * TOP_K * 2)?;
+    cuda(unsafe {
+        ds_moe_route_topk(logits.as_ptr(), bias_dev, batch as i32, EXPERTS as i32, TOP_K as i32, packed.as_mut_ptr())
+    })?;
+    let host = rt.to_host(&packed)?;
+    let mut experts: Vec<usize> = host.chunks(2).map(|p| p[0].to_bits() as usize).collect();
+    experts.sort_unstable();
+    experts.dedup();
+    LOOKAHEAD.lock().unwrap().get_or_insert_with(HashMap::new).insert(layer, experts);
+    Ok(())
+}
+fn lookahead_report(layer: usize, routes: &[Route], missing: &[usize]) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static C: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let predicted = LOOKAHEAD.lock().unwrap().as_mut().and_then(|m| m.remove(&layer)).unwrap_or_default();
+    let mut actual: Vec<usize> = routes.iter().map(|r| r.expert).collect();
+    actual.sort_unstable();
+    actual.dedup();
+    let prev = {
+        let mut g = PREV_ROUTES.lock().unwrap();
+        let m = g.get_or_insert_with(HashMap::new);
+        m.insert(layer, actual.clone()).unwrap_or_default()
+    };
+    let hit = actual.iter().filter(|e| predicted.binary_search(e).is_ok()).count();
+    let miss_cov = missing.iter().filter(|e| predicted.binary_search(e).is_ok()).count();
+    let miss_prev = missing.iter().filter(|e| prev.binary_search(e).is_ok()).count();
+    for (i, v) in [actual.len(), hit, predicted.len(), missing.len(), miss_cov, miss_prev, 1, 0].into_iter().enumerate() {
+        C[i].fetch_add(v as u64, Relaxed);
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if now >= LAST.load(Relaxed) + 20 {
+        LAST.store(now, Relaxed);
+        let g = |i: usize| C[i].load(Relaxed) as f64;
+        eprintln!(
+            "lookahead: layers {} experts/layer {:.1} predicted/layer {:.1} recall {:.3} misses/layer {:.2} misses covered by lookahead {:.3} by previous step {:.3}",
+            g(6), g(0) / g(6), g(2) / g(6), g(1) / g(0).max(1.), g(3) / g(6), g(4) / g(3).max(1.), g(5) / g(3).max(1.)
+        );
+    }
+}
+
 pub fn prelaunch_router(rt: &mut Runtime, layer: usize, x: &Dev, batch: usize) -> Result<()> {
     let layer = Layer::Backbone(layer);
     let base = layer.base();
