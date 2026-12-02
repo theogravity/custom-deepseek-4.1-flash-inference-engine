@@ -22,6 +22,32 @@ impl<F> Epoch<F> {
         self.completed
     }
 
+    // A fitting plain allocation would otherwise fall through to cudaMalloc.
+    // The oldest fitting generation can be the outstanding cohort or the
+    // pending cohort immediately after it. Wait only through that generation.
+    pub(super) fn wait_through<E>(
+        &mut self,
+        generation: u64,
+        snapshot: impl FnOnce() -> Result<F, E>,
+        wait: impl Fn(&F) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if let Some(fence) = self.outstanding.as_ref() {
+            wait(fence)?;
+            self.completed += 1;
+            self.outstanding = None;
+        }
+        if generation > self.completed {
+            debug_assert_eq!(generation, self.completed + 1);
+            self.outstanding = Some(snapshot()?);
+            self.pending = 0;
+            self.misses = 0;
+            wait(self.outstanding.as_ref().unwrap())?;
+            self.completed += 1;
+            self.outstanding = None;
+        }
+        Ok(())
+    }
+
     // Called only on misses with a fitting, quarantined buffer. Allow sparse
     // returns to coalesce over several misses before paying for a snapshot.
     pub(super) fn advance<E>(
@@ -74,6 +100,23 @@ mod tests {
             assert_eq!(epoch.completed(), generation);
         }
         assert_eq!(fences, 256);
+    }
+
+    #[test]
+    fn waiting_for_plain_reuse_covers_only_the_requested_generation() {
+        let mut epoch = Epoch::<usize>::default();
+        for _ in 0..16 { assert_eq!(epoch.retire(), 1); }
+        epoch.advance(|| Ok::<_, ()>(1), |_| Ok(false)).unwrap();
+        assert_eq!(epoch.retire(), 2);
+        epoch.wait_through(1, || panic!(), |f| { assert_eq!(*f, 1); Ok::<_, ()>(()) }).unwrap();
+        assert_eq!(epoch.completed(), 1);
+        assert!(epoch.wait_through(2, || Ok(2), |_| Err(())).is_err());
+        assert_eq!(epoch.completed(), 1);
+        assert_eq!(epoch.retire(), 3);
+        let seen = std::cell::RefCell::new(Vec::new());
+        epoch.wait_through(3, || Ok(3), |f| { seen.borrow_mut().push(*f); Ok::<_, ()>(()) }).unwrap();
+        assert_eq!(seen.into_inner(), [2, 3]);
+        assert_eq!(epoch.completed(), 3);
     }
 
     #[test]
