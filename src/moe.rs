@@ -1301,6 +1301,32 @@ impl DeviceCache {
         Ok(Some(self.remove_victim(victim)?.0))
     }
 
+    // Capacity already requires an eviction. Keep its address only when this
+    // exact victim by itself makes room, preserving the cache's eviction order.
+    fn capacity_replacement(
+        &mut self, slot_bytes: usize, capacity: usize, group_start: u64,
+        mode: crate::runtime::ScratchMode, wait: impl FnOnce(i32) -> Result<()>,
+    ) -> Result<Option<usize>> {
+        if mode != crate::runtime::ScratchMode::Hybrid || self.scratch_phase.warm() {
+            return Ok(None);
+        }
+        let budget = capacity.saturating_mul(slot_bytes);
+        if self.resident_bytes > budget || slot_bytes <= budget - self.resident_bytes {
+            return Ok(None);
+        }
+        let Some(victim) = self.eviction_candidate(group_start) else { return Ok(None) };
+        let (_, _, key) = victim;
+        if key.2.bytes() != slot_bytes { return Ok(None); }
+        wait(self.device).context("retiring expert-slot capacity victim")?;
+        let (slot, _) = self.remove_victim(victim)?;
+        static REUSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = REUSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            eprintln!("MoE capacity replacement device={} requested_bytes={slot_bytes} reuse_count={n}", self.device);
+        }
+        Ok(Some(slot))
+    }
+
     // An allocator can reject a slot even when aggregate pool/driver bytes
     // fit. Replacing an equal-size resident slot needs no new allocation.
     fn allocate_slot(&mut self, resource: &'static str, bytes: usize, group_start: u64) -> Result<*mut c_void> {
@@ -1596,7 +1622,8 @@ impl DeviceCache {
         let Some(&src) = cold_experts().get(&key) else {
             return Ok(());
         };
-        let mut reuse = None;
+        let mut reuse = self.capacity_replacement(SLOT_BYTES, capacity, group_start,
+            crate::runtime::scratch_mode(), crate::runtime::ScratchFence::wait)?;
         while self.resident_bytes + SLOT_BYTES > capacity * SLOT_BYTES && self.has_evictable() {
             let Ok((old, bytes)) = self.evict_slot(group_start) else {
                 break;
@@ -1831,9 +1858,10 @@ impl DeviceCache {
         // Check all sizes before passing mmap pointers over FFI.
         let parts = checkpoint_parts(weights, key)?;
         let slot_bytes = key.2.bytes();
-        let mut reuse = None;
         let t = crate::runtime::phase::start();
         crate::runtime::phase::count(crate::runtime::phase::UPLOAD_COUNT);
+        let mut reuse = self.capacity_replacement(slot_bytes, capacity, group_start,
+            crate::runtime::scratch_mode(), crate::runtime::ScratchFence::wait)?;
         while self.resident_bytes + slot_bytes > capacity * slot_bytes && self.has_evictable() {
             let Ok((old, bytes)) = self.evict_slot(group_start) else {
                 break;
@@ -6274,6 +6302,46 @@ mod tests {
         assert!(!cache.slots.contains_key(&old));
         assert_eq!(cache.take_slot_after_oom(SLOT_BYTES, 4, |_| panic!("no compatible victim"))?, None);
         for key in [snapshot, pinned, recent, shard] { assert!(cache.slots.contains_key(&key)); }
+        Ok(())
+    }
+
+    #[cfg(feature = "recipe-prefill")]
+    #[test]
+    fn capacity_replacement_fences_only_a_required_matching_cold_victim() -> Result<()> {
+        use crate::runtime::ScratchMode::{Hybrid, Plain, Pooled};
+        let mut cache = DeviceCache::new(0)?;
+        let pinned = Backbone(1).full(0);
+        let victim = Backbone(1).full(1);
+        let group = Backbone(1).full(2);
+        for (age, key) in [(1, pinned), (2, victim), (3, group)] {
+            cache.slots.insert(key, (0, age));
+            cache.eviction_order.insert((0, age, key));
+            cache.resident_bytes += key.2.bytes();
+        }
+        cache.pinned.insert(pinned);
+        let no_wait = |_| panic!("unnecessary victim retirement");
+        for (cap, mode) in [(2, Hybrid), (4, Hybrid), (3, Plain), (3, Pooled)] {
+            assert_eq!(cache.capacity_replacement(SLOT_BYTES, cap, 2, mode, no_wait)?, None);
+        }
+        let warm = cache.scratch_phase.enter(true);
+        assert_eq!(cache.capacity_replacement(SLOT_BYTES, 3, 2, Hybrid, no_wait)?, None);
+        drop(warm);
+        let shard = Key(Backbone(1), 3, SlotFormat::Rank(0));
+        let mut mixed = DeviceCache::new(0)?;
+        mixed.prefill_shard_share = 0.;
+        for (age, key) in [(1, shard), (2, victim)] {
+            mixed.slots.insert(key, (0, age));
+            mixed.eviction_order.insert((0, age, key));
+            mixed.resident_bytes += key.2.bytes();
+        }
+        mixed.rank_bytes = shard.2.bytes();
+        assert_eq!(mixed.capacity_replacement(SLOT_BYTES, 2, 2, Hybrid, no_wait)?, None);
+        assert!(cache.capacity_replacement(SLOT_BYTES, 3, 2, Hybrid, |_| anyhow::bail!("fence")).is_err());
+        assert!(cache.slots.contains_key(&victim));
+        assert_eq!(cache.resident_bytes, 3 * SLOT_BYTES);
+        assert_eq!(cache.capacity_replacement(SLOT_BYTES, 3, 2, Hybrid, |_| Ok(()))?, Some(0));
+        assert!(cache.slots.contains_key(&pinned) && cache.slots.contains_key(&group));
+        assert_eq!(cache.resident_bytes, 2 * SLOT_BYTES);
         Ok(())
     }
 
