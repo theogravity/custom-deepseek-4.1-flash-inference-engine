@@ -644,6 +644,9 @@ pub struct Runtime {
     matrices: HashMap<String, Matrix>,
     // Head-parallel prefill: upper output rows of grouped matrices on the peer.
     upper_rows: HashMap<String, parallel_dense::PeerWeight>,
+    /// Decode tensor parallelism: the lower half of a grouped matrix's rows as
+    /// a standalone matrix on the owner (pointer kept for the process).
+    lower_rows: HashMap<String, usize>,
     contexts: HashMap<i32, *mut c_void>,
 }
 // All CUDA handles and mutable caches belong to the single locked inference worker.
@@ -737,6 +740,7 @@ impl Runtime {
             vectors: HashMap::new(),
             matrices: HashMap::new(),
             upper_rows: HashMap::new(),
+            lower_rows: HashMap::new(),
             contexts: HashMap::new(),
         };
         if let Ok(path) = std::env::var("DS4_COLD_PLAN") {
@@ -1580,6 +1584,17 @@ impl Runtime {
     /// Whether a prompt layer can run head-parallel end to end: the split
     /// and gathered projections are tensor-parallel MXFP8 matrices and the
     /// wide prompt GEMM path (`DS4_PREFILL_LT=1`) provides per-group plans.
+    /// Tensor-parallel decode attention needs `wq_b` / `wo_b` split and the
+    /// grouped `wo_a` already resident (the first eager step loads them).
+    pub(crate) fn tp_decode_ready(&self, prefix: &str) -> bool {
+        let get = |name: &str| self.matrices.get(&format!("{prefix}.{name}.weight@{}", self.device));
+        let split = |name: &str| get(name).is_some_and(|w| w.peer.is_some() && w.mode == 4 && w.device == self.device);
+        let grouped = get("wo_a").is_some_and(|w| {
+            w.peer.is_none() && w.mode == 4 && w.device == self.device && w.rows.is_multiple_of(8 * 64)
+        });
+        split("wq_b") && split("wo_b") && grouped
+    }
+
     pub(crate) fn head_parallel_ready(&self, prefix: &str) -> bool {
         static WIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let wide = *WIDE.get_or_init(|| std::env::var("DS4_PREFILL_LT").as_deref() == Ok("1"));
@@ -1765,6 +1780,68 @@ impl Runtime {
         }
         checked(status).with_context(|| format!("group range {name}"))?;
         Ok(Some(out))
+    }
+
+    /// Tensor-parallel decode: a grouped matrix (`wo_a`) with groups
+    /// [0, groups/2) applied to `x_home` here and the rest to `x_peer` on the
+    /// peer, each half a standalone matrix run through the decode projection.
+    pub(crate) fn tp_grouped_halves(
+        &mut self,
+        name: &str,
+        x_home: &Dev,
+        x_peer: &Dev,
+        batch: usize,
+        groups: usize,
+    ) -> Result<(Dev, Dev)> {
+        let key = self.mkey(name);
+        let (rows, cols, mode, round) = {
+            let w = self.matrices.get(&key).context("grouped matrix not resident")?;
+            ensure!(w.peer.is_none() && w.mode == 4 && groups.is_multiple_of(2), "unsupported grouped matrix {name}");
+            (w.rows, w.cols, w.mode, w.round_output)
+        };
+        let (owner, peer) = (self.device, self.peer_device());
+        let half = rows / 2;
+        let full = batch * (groups / 2) * cols;
+        ensure!(x_home.len() == full && x_peer.len() == full, "grouped halves input mismatch at {name}");
+        let t = self.weights.tensor(name)?;
+        let sc = self.weights.tensor(&name.replace(".weight", ".scale"))?;
+        if !self.lower_rows.contains_key(&key) {
+            let transient = 2 * half * cols + half.div_ceil(32) * cols.div_ceil(32);
+            self.moe_cache.reserve(owner, transient)?;
+            let mut buf = ptr::null_mut();
+            checked(unsafe {
+                ds_upload(owner, &mut buf, t.data.as_ptr().cast(), sc.data.as_ptr().cast(), half.try_into()?, cols.try_into()?, mode)
+            })
+            .with_context(|| format!("upload lower rows of {name}"))?;
+            self.lower_rows.insert(key.clone(), buf as usize);
+        }
+        if !self.upper_rows.contains_key(&key) {
+            let transient = 2 * half * cols + half.div_ceil(32) * cols.div_ceil(32);
+            let upper = parallel_dense::PeerWeight::upload(
+                &mut self.moe_cache, owner, peer, t.data, sc.data.as_ptr().cast(), half, cols, mode, transient,
+            )
+            .with_context(|| format!("upload upper rows of {name}"))?;
+            self.upper_rows.insert(key.clone(), upper);
+        }
+        let g = (groups / 2) as i32;
+        let mut out_home = self.buffer(batch * half)?;
+        let mut out_peer = self.buffer_on(peer, batch * half)?;
+        for (dev, ptr, x, out) in [
+            (owner, self.lower_rows[&key] as *const c_void, x_home.as_ptr(), out_home.as_mut_ptr()),
+            (peer, self.upper_rows[&key].ptr(), x_peer.as_ptr(), out_peer.as_mut_ptr()),
+        ] {
+            let ctx = self.contexts[&dev];
+            let extra = unsafe { ds_dense_growth(ctx, half as i32, cols as i32, batch as i32, g, mode, half as i32, 0) };
+            if extra > 0 {
+                self.moe_cache.reserve(dev, extra)?;
+            }
+            let status = unsafe {
+                ds_project(ctx, ptr, x, out, half as i32, cols as i32, batch as i32, g, mode, round.into(), 0, 1, half as i32)
+            };
+            checked(unsafe { ds_set_device(owner) })?;
+            checked(status).with_context(|| format!("tp grouped half {name} on {dev}"))?;
+        }
+        Ok((out_home, out_peer))
     }
 
     /// Head-parallel prefill: the upper half of a grouped matrix's output rows,

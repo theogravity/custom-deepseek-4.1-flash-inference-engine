@@ -2346,6 +2346,7 @@ pub(crate) fn forward_group(
     }
     if decode_tp()
         && !rt.target_prefill
+        && rt.tp_decode_ready(&prefix)
         && group_attn()
         && group_rot()
         && group_win()
@@ -2855,12 +2856,7 @@ fn forward_group_tp(
     let wo_a = format!("{prefix}.wo_a.weight");
     rt.decode_tp_active = true;
     let result = (|| -> Result<Dev> {
-        let down_home = rt
-            .linear_dev_group_range(&wo_a, &o_home, batch, 8, 0, 4)?
-            .context("tp decode wo_a lower groups unavailable")?;
-        let down_peer = rt
-            .linear_dev_upper_groups_on_peer(&wo_a, &o_peer, batch, 8)?
-            .context("tp decode wo_a upper groups unavailable")?;
+        let (down_home, down_peer) = rt.tp_grouped_halves(&wo_a, &o_home, &o_peer, batch, 8)?;
         rt.linear_dev_halves(&format!("{prefix}.wo_b.weight"), &down_home, &down_peer, batch)?
             .context("tp decode wo_b unavailable")
     })();
