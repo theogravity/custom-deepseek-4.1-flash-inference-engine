@@ -1,8 +1,18 @@
 # Experiment ledger
 
-One row per performance or stability experiment. **Check this before proposing an experiment;** rerun a rejected one only with a new reason, and say what changed. Newest work first. "Kept" means the setting is in the recommended TP2 profile unless noted. Throughput is aggregate tok/s from `tools/edit_scaling.py` (`upstream_tok_s`, six measured waves); TTFT is from `tools/cold_prefill.py` on a fresh server after one ~11k warm-up. All runs: 2× RTX PRO 6000 at 375 W.
+**Check this ledger before proposing an experiment.** When revisiting a rejected change, record what changed and why another test is warranted. “Kept” refers to the recommended TP2 profile at the time of the entry.
+
+Early runs generally used two RTX PRO 6000 cards at 375 W, six measured code-edit waves (`tools/edit_scaling.py`, aggregate `upstream_tok_s`) and fresh-server TTFT after an approximately 11k-token warm-up. Later runs used other protocols, including 600 W per GPU in round 43. Each entry and its linked measurements identify the applicable workload, metric and settings where recorded.
 
 Acceptance rule (from 2026-11-27): keep a change that gains on some metrics and is flat (inside the control spread) on the rest; reject only if it is net-flat or something regresses beyond noise. Always bracket a candidate with controls from the same session: this host drifted ~3.5% within one evening.
+
+## Re-evaluation after round 43 (2026-12-02)
+
+| Experiment revisited | New evidence | Decision |
+|---|---|---|
+| Static expert placement for a mix of coding and essays | A 2% essay weighting replaces 448 of 4,900 cold experts with the same pinned-slot count per GPU. In replay, essay decode routes to cold experts fell from 25.29% to 6.92%. Short-coding routes rose from 0.17% to 0.24%. Historical 50% weighting lost 5.5% on six-client edits with all 18 measured outputs matching. | First candidate for a round 43 GPU comparison. Fresh throughput and client wall time are unmeasured for the 2% plan. [Re-evaluation](reports/revisit-round43.md) · [Counts, frozen plan and historical GPU runs](results/decode/expert-placement-replay-20261202.json) |
+| Idle prefill after tool calls | Of 85 completed tool-producing turns followed by another request in the saved Pi trials, one crossed the 32,768-token cap. Its next stream was incomplete and the tool delay is unknown. | Capture natural tool delays on independent coding tasks before raising the cap. Keep canonical prefill for output parity. [Pi and allocator findings](reports/revisit-round43.md#tool-return-latency) |
+| Async scratch after long prompts | The fixed modes both passed the round 43 gate. The checked phase switch saved 11.45 s in six warm 401k waves, added 13.98 s on the prime and faulted on the next edit. | Keep the production mode. A long, continuously warm workload can justify comparing the two fixed modes. [Decision and measurements](reports/revisit-round43.md#async-scratch) |
 
 ## Cold prefill, round 2 (2026-11-27)
 
