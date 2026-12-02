@@ -1,4 +1,30 @@
-# TODO — hand-off (2026-11-30, end of day)
+# TODO — hand-off (2026-12-02)
+
+## State (round 42)
+
+- Production: image `ds4-flash-rs:tp2-round39-20261201` with `DS4_TP2_ASYNC_PEER=0`,
+  `DS4_MOE_HEADROOM_MIB=2048`, `DS4_DECODE_DEVICE_PAIRS=1`, `DS4_FAST_BUILD=1`, allocator flags off.
+  Checkpoints: `checkpoint-2026-12-02-round42` (engine), `checkpoint-2026-12-02-dsv41-round42` (`~/llm`).
+- vs the vLLM recipe: decode C1/C4/C6 325/549/556 vs 260/482/531; 6 × 100k ~200–217 vs ~214;
+  6 × 400k ~192–203 vs ~207; 196k cold prompt 15.25 s vs 14.9 s; 505k 43.7 s vs 44.7 s;
+  six concurrent 400k prompts ~199 s vs 254–287 s.
+
+## Next (highest value first)
+
+1. **Make `DS4_ASYNC_TRANSIENTS` safe** (+3–8 % at long context): order each async free after every
+   stream that can read the buffer (track the side streams per device, or make them blocking), then
+   re-run the round 41 gate (needles at 100k and the mixed `rep33.sh` sequence faulted).
+2. **Evict-and-retry for MoE allocations** (`CUDA MoE error 2`: kernel scratch, slot and descriptor
+   storage), then retry 1 GiB headroom (+~3 % at 400k over 2 GiB; 1 GiB OOMed after essay decode).
+3. Optionally find the real race behind `DS4_TP2_ASYNC_PEER=1` (it costs nothing to leave off).
+4. 196k cold prompt: 15.25 s vs vLLM 14.9 s; no concrete lead.
+
+Harness note: test scripts must export the caller's settings last (`rep33.sh` and `ptx.sh` used to
+override `DS4_TP2_ASYNC_PEER` with their own defaults).
+
+---
+
+# Earlier hand-off (2026-11-30, end of day)
 
 Read this first, then `benchmarks/experiment-ledger.md` (every experiment, with
 verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-11-30.md`.
