@@ -427,6 +427,54 @@ pub(crate) fn pool_evict() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_POOL_EVICT").as_deref() == Ok("1"))
 }
+/// `DS4_ALLOC_TRACE=1` (diagnostic, slow): histogram of the call sites that
+/// miss the transient pool and allocate, logged every 20 s.
+fn alloc_trace(elements: usize) {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("DS4_ALLOC_TRACE").as_deref() == Ok("1")) {
+        return;
+    }
+    static SITES: Mutex<Option<(std::time::Instant, HashMap<String, (usize, usize)>)>> = Mutex::new(None);
+    let bt = std::backtrace::Backtrace::force_capture().to_string();
+    let mut frames = Vec::new();
+    let mut take = false;
+    for line in bt.lines() {
+        let line = line.trim();
+        if let Some((_, name)) = line.split_once(": ") {
+            if name.starts_with("ds4_flash_rs::") {
+                let short = name.trim_start_matches("ds4_flash_rs::");
+                let short = short.split("::h").next().unwrap_or(short);
+                if short.contains("alloc_trace") || short.starts_with("runtime::Runtime::buffer") {
+                    take = true;
+                    continue;
+                }
+                if take {
+                    frames.push(short.to_string());
+                    if frames.len() == 3 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let key = frames.join(" < ");
+    let mut guard = SITES.lock().unwrap_or_else(|e| e.into_inner());
+    let (start, map) = guard.get_or_insert_with(|| (std::time::Instant::now(), HashMap::new()));
+    let e = map.entry(key).or_insert((0, 0));
+    e.0 += 1;
+    e.1 = e.1.max(elements);
+    if start.elapsed().as_secs() >= 20 {
+        let mut v: Vec<_> = map.drain().collect();
+        v.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+        for (k, (n, max)) in v.iter().take(15) {
+            eprintln!("alloc trace: {n} allocs (max {max} elements) {k}");
+        }
+        *start = std::time::Instant::now();
+    }
+}
+
 pub(crate) fn class_capacity(len: usize) -> usize {
     if len <= 16384 {
         return len;
@@ -821,6 +869,7 @@ impl Runtime {
             } else {
                 len
             };
+            alloc_trace(capacity);
             self.moe_cache.reserve(self.device, capacity * 4)?;
             let mut raw = ptr::null_mut();
             if let Err(first) = checked(unsafe { ds_alloc_f32(self.device, &mut raw, capacity) }) {
