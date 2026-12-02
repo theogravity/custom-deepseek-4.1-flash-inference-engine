@@ -202,10 +202,7 @@ fn preload_rank(
                 }
                 let slot = match cache.upload_slot(weights, key, capacity, 0) {
                     Ok(slot) => slot,
-                    Err(e)
-                        if e.downcast_ref::<MoeCudaError>()
-                            .is_some_and(|e| e.0 == CUDA_ERROR_MEMORY_ALLOCATION) =>
-                    {
+                    Err(e) if e.is::<SlotExhausted>() => {
                         return Ok(loaded)
                     }
                     Err(e) => return Err(e),

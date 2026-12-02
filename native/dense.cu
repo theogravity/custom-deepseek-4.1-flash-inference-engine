@@ -397,8 +397,9 @@ extern "C" int ds_alloc_f32(int device, float **out, size_t n) {
   CUDA(cudaSetDevice(device));
   if (ds_async_transients()) {
     CUDA(cudaError_t(ds_slot_pool_configure(device)));
-    auto rc = ds_pool_alloc(device, reinterpret_cast<void **>(out), n * sizeof(float));
-    if (rc == cudaErrorMemoryAllocation) {
+    bool malloc_oom = false;
+    auto rc = ds_pool_alloc(device, reinterpret_cast<void **>(out), n * sizeof(float), &malloc_oom);
+    if (malloc_oom) {
       // A poisoned reader-retirement or allocation-publication stream is
       // terminal for this allocator, even if its CUDA status was also OOM.
       CUDA(lifetime().failure.load());

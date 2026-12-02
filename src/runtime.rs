@@ -487,6 +487,12 @@ impl Pool {
         Ok(bytes)
     }
 
+    pub(crate) fn trim_scratch_checked(&mut self) -> Result<usize> {
+        self.trim_after_oom(|dev, pointers| checked(unsafe {
+            ds_free_scratch_batch(dev, pointers.as_mut_ptr(), pointers.len())
+        }))
+    }
+
     fn checkout(
         &mut self,
         len: usize,
@@ -1076,13 +1082,19 @@ impl Runtime {
                     }
                 } else {
                     let initial = unsafe { CStr::from_ptr(ds_dense_error()) }.to_string_lossy().into_owned();
-                    let released = pool.trim_after_oom(|dev, pointers| checked(unsafe {
-                        ds_free_scratch_batch(dev, pointers.as_mut_ptr(), pointers.len())
-                    }))?;
+                    let released = pool.trim_scratch_checked()?;
                     drop(pool);
                     eprintln!("scratch recovery: {initial}; idle_bytes={idle} released_bytes={released}");
-                    self.moe_cache.recover_trimmed_scratch(self.device, bytes)?;
+                    self.moe_cache.recover_trimmed_scratch(self.device, bytes, false)?;
                     status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
+                    if status == 2 {
+                        // Preserve the allocator's diagnostic if no more eligible memory exists.
+                        let failure = checked(status).unwrap_err();
+                        if !self.moe_cache.recover_trimmed_scratch(self.device, bytes, true)? {
+                            return Err(failure);
+                        }
+                        status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
+                    }
                 }
             } else if status == 2 {
                 if optimistic {

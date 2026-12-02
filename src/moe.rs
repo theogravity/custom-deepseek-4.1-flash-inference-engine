@@ -438,6 +438,28 @@ impl std::fmt::Display for MoeCudaError {
 }
 impl std::error::Error for MoeCudaError {}
 
+#[derive(Debug)]
+struct SlotExhausted { resource: &'static str, device: i32, bytes: usize }
+
+impl std::fmt::Display for SlotExhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CUDA out of memory allocating {} on device {} ({} bytes)", self.resource, self.device, self.bytes)
+    }
+}
+impl std::error::Error for SlotExhausted {}
+
+// The native slot allocator clears only a matching malloc OOM in the target
+// context. Do not consume a pending caller-context error here.
+fn slot_result(code: i32, malloc_oom: bool, resource: &'static str, device: i32, bytes: usize) -> Result<()> {
+    if code == 0 { return Ok(()) }
+    if malloc_oom {
+        return Err(SlotExhausted { resource, device, bytes }.into());
+    }
+    let message = unsafe { CStr::from_ptr(ds_moe_error(code)) }.to_string_lossy();
+    Err(anyhow::Error::new(MoeCudaError(code, message.into_owned())))
+        .with_context(|| format!("allocating {resource} on device {device} ({bytes} bytes)"))
+}
+
 const CUDA_ERROR_MEMORY_ALLOCATION: i32 = 2;
 /// Free VRAM kept outside the expert cache for allocations that do not
 /// reclaim expert slots themselves (CUDA libraries, native scratch).
@@ -499,6 +521,23 @@ fn reservation_shortfall(bytes: usize, available: usize, pooled: bool) -> usize 
         return 0;
     }
     bytes.saturating_add(64 << 20).saturating_sub(available)
+}
+
+#[derive(Clone, Copy)]
+enum Pressure {
+    Plain { reclaim: usize },
+    Pool { retry_failed: bool },
+}
+
+impl Pressure {
+    fn target(self, bytes: usize, first_free: usize) -> usize {
+        let margin = 64 << 20;
+        match self {
+            Self::Plain { .. } => bytes,
+            Self::Pool { retry_failed: false } => bytes.saturating_add(margin),
+            Self::Pool { retry_failed: true } => bytes.max(first_free).saturating_add(margin),
+        }
+    }
 }
 
 type IdlePool = std::sync::Weak<std::sync::Mutex<Pool>>;
@@ -632,11 +671,8 @@ impl MoeCache {
     pub(crate) fn recover_plain(&mut self, device: i32, bytes: usize, resource: &'static str) -> Result<()> {
         self.device(device)?.recover_allocation(resource, bytes, u64::MAX)
     }
-    pub(crate) fn recover_trimmed_scratch(&mut self, device: i32, bytes: usize) -> Result<()> {
-        // Runtime has already retired its scratch through the checked path.
-        // The peer index is still cached. Evict its storage only after the
-        // synchronized physical measurement shows the allocation is short.
-        self.device(device)?.release_pressure("pooled-scratch", bytes, None, u64::MAX)
+    pub(crate) fn recover_trimmed_scratch(&mut self, device: i32, bytes: usize, retry_failed: bool) -> Result<bool> {
+        self.device(device)?.release_pressure("pooled-scratch", bytes, Pressure::Pool { retry_failed }, u64::MAX)
     }
     /// Make room before an uncached dense projection uploads its resident
     /// weight and conversion buffers. Freeing a slot waits for pending uses.
@@ -665,8 +701,8 @@ impl MoeCache {
             // Slot frees can remain in the CUDA pool. Only measured physical
             // bytes can satisfy a caller that subsequently uses cudaMalloc.
             return self.device(device)?.release_pressure(
-                "plain-reservation", bytes.saturating_add(64 << 20), Some(missing), u64::MAX,
-            );
+                "plain-reservation", bytes.saturating_add(64 << 20), Pressure::Plain { reclaim: missing }, u64::MAX,
+            ).map(|_| ());
         }
         let mut released = 0;
         if missing > 0 {
@@ -1156,23 +1192,25 @@ impl DeviceCache {
         bytes: usize,
         group_start: u64,
     ) -> Result<()> {
-        self.release_pressure(resource, bytes, Some(bytes), group_start)
+        self.release_pressure(resource, bytes, Pressure::Plain { reclaim: bytes }, group_start).map(|_| ())
     }
 
     fn release_pressure(
         &mut self,
         resource: &'static str,
         bytes: usize,
-        reclaim_bytes: Option<usize>,
+        pressure: Pressure,
         group_start: u64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let before = self.slots.len();
         let mut original = 0;
         cuda(unsafe { cudaGetDevice(&mut original) })?;
+        let mut first_free = None;
+        let mut final_free = 0;
         let result = (|| {
             cuda(unsafe { cudaSetDevice(self.device) })?;
             let mut idle_pool = self.idle_pool.as_ref().and_then(|p| p.upgrade());
-            if let Some(reclaim) = reclaim_bytes {
+            if let Pressure::Plain { reclaim } = pressure {
                 if let Some(pool) = idle_pool.take() {
                     pool.lock().unwrap_or_else(|p| p.into_inner()).reclaim(reclaim);
                 }
@@ -1193,8 +1231,16 @@ impl DeviceCache {
                 if rc < 0 {
                     return cuda(-rc);
                 }
-                if free >= bytes {
+                final_free = free;
+                let target = pressure.target(bytes, *first_free.get_or_insert(free));
+                if free >= target {
                     break;
+                }
+                if let Some(pool) = &idle_pool {
+                    let released = pool.lock().unwrap_or_else(|p| p.into_inner()).trim_scratch_checked()?;
+                    if released != 0 {
+                        continue; // Re-measure before relinquishing the idle index.
+                    }
                 }
                 if let Some(pool) = idle_pool.take() {
                     let mut idle = pool.lock().unwrap_or_else(|p| p.into_inner());
@@ -1219,7 +1265,7 @@ impl DeviceCache {
                     unsafe { ds_slot_free(self.device, slot as *mut c_void) };
                     remaining -= 1;
                     released += count;
-                    if released >= bytes - free {
+                    if released >= target - free {
                         break;
                     }
                 }
@@ -1229,9 +1275,11 @@ impl DeviceCache {
         let restore = cuda(unsafe { cudaSetDevice(original) });
         let result = result.and(restore);
         let trigger = if resource == "plain-reservation" { "reservation" } else { "OOM" };
-        eprintln!("MoE allocation {trigger} resource={resource} device={} requested_bytes={bytes} evicted_slots={} recovery={}",
-            self.device, before - self.slots.len(), if result.is_ok() { "retry" } else { "failed" });
-        result
+        let retry = !matches!(pressure, Pressure::Pool { retry_failed: true }) || first_free.is_some_and(|n| final_free > n);
+        let outcome = if result.is_err() { "failed" } else if retry { "retry" } else { "exhausted" };
+        eprintln!("MoE allocation {trigger} resource={resource} device={} requested_bytes={bytes} physical_free={final_free} evicted_slots={} recovery={outcome}",
+            self.device, before - self.slots.len());
+        result.map(|_| retry)
     }
 
     fn allocation(
@@ -1274,12 +1322,19 @@ impl DeviceCache {
                     return Ok(slot as *mut c_void);
                 }
             }
-            self.recover_allocation(resource, bytes, group_start)
-                .with_context(|| format!("recovering {resource} on device {device} ({bytes} bytes)"))?;
+            if crate::runtime::async_transients() {
+                self.release_pressure(resource, bytes, Pressure::Pool { retry_failed: false }, group_start)?;
+            } else {
+                self.recover_allocation(resource, bytes, group_start)?;
+            }
             status = unsafe { ds_slot_try_alloc(device, &mut raw, bytes, &mut malloc_oom) };
+            if malloc_oom && crate::runtime::async_transients()
+                && self.release_pressure(resource, bytes, Pressure::Pool { retry_failed: true }, group_start)? {
+                status = unsafe { ds_slot_try_alloc(device, &mut raw, bytes, &mut malloc_oom) };
+            }
             eprintln!("MoE allocation retry resource={resource} device={device} requested_bytes={bytes} status={status}");
         }
-        cuda(status).with_context(|| format!("allocating {resource} on device {device} ({bytes} bytes)"))?;
+        slot_result(status, malloc_oom, resource, device, bytes)?;
         Ok(raw)
     }
 
@@ -6221,6 +6276,28 @@ mod tests {
         assert_eq!(cache.take_slot_after_oom(SLOT_BYTES, 4, |_| panic!("no compatible victim"))?, None);
         for key in [snapshot, pinned, recent, shard] { assert!(cache.slots.contains_key(&key)); }
         Ok(())
+    }
+
+    #[test]
+    fn only_proven_malloc_exhaustion_can_end_preload_early() {
+        let rejected = slot_result(2, true, "expert-slot", 1, SLOT_BYTES).unwrap_err();
+        let publication = slot_result(2, false, "expert-slot", 1, SLOT_BYTES).unwrap_err();
+        let upload = anyhow::Error::new(MoeCudaError(2, "upload failed".into())).context("uploading expert slot");
+        assert!(rejected.is::<SlotExhausted>());
+        assert!(!publication.is::<SlotExhausted>());
+        assert!(!upload.is::<SlotExhausted>());
+        assert!(publication.is::<MoeCudaError>());
+    }
+
+    #[test]
+    fn pool_growth_requires_margin_and_more_physical_bytes_after_rejected_retry() {
+        let bytes = 251_658_240;
+        let physical = 259_194_880;
+        let first = Pressure::Pool { retry_failed: false }.target(bytes, physical);
+        assert!(first > physical);
+        assert_eq!(first, bytes + (64 << 20));
+        assert_eq!(Pressure::Pool { retry_failed: true }.target(bytes, first), first + (64 << 20));
+        assert_eq!(Pressure::Plain { reclaim: bytes }.target(bytes, physical), bytes);
     }
 
     #[test]
