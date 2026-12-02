@@ -231,14 +231,15 @@
         "seed": 4242,
         "start": 1796241200.3563197,
         "end": 1796243193.2728102,
-        "returncode": 0
+        "returncode": 0,
+        "source_revision": "95667ea12d8318895a6421b6c6d567b97a518936"
       },
       "interpretation": [
         "An exit of zero, an Xid count of zero, or close throughput alone cannot establish a release pass.",
         "Prompt timing is ungraded. Needle hits use substring matching; a 400-token empty miss is budget-sensitive. Compare to the same depth on the 2000-token rerun.",
         "GSM8K can extract a fallback number anywhere in the answer. HumanEval pass@1 uses the recipe sandbox. Scores are measurements, not bitwise output parity.",
         "The threshold-free completeness field includes valid records with incorrect answers. Compare measured scores, actual counts and content hashes before accepting.",
-        "Mixed long-context waves omit per-stream finish reason and DONE; only usage, timings and absence of client exceptions are observable."
+        "The historical client omitted per-stream finish reason and DONE. Only usage, timings and absence of client exceptions are observable for its mixed waves."
       ],
       "captured_precision_and_allocator_settings": {
         "DS4_ASYNC_TRANSIENTS": "0",
@@ -3502,11 +3503,3513 @@
         "quality_at_least_round42": true,
         "retrieval_matches_reference_100k_at_2000_and_400k_at_400": true
       }
+    },
+    "round43-async": {
+      "quality": {
+        "gsm8k": {
+          "scored": 200,
+          "expected": 200,
+          "correct": 197,
+          "percent": 98.5,
+          "reference_correct": 197,
+          "delta_vs_reference": 0,
+          "truncated": 0,
+          "request_errors": 0
+        },
+        "humaneval": {
+          "scored": 164,
+          "expected": 164,
+          "correct": 159,
+          "percent": 96.95121951219512,
+          "reference_correct": 159,
+          "delta_vs_reference": 0,
+          "truncated": 0,
+          "request_errors": 0
+        }
+      },
+      "quality_settings": "thinking False | effort None | temperature 0.0 | top_p None",
+      "needles": {
+        "100k": {
+          "hits": 4,
+          "tested": 5,
+          "misses": [
+            0.3
+          ],
+          "empty_answers": [
+            0.3
+          ]
+        },
+        "400k": {
+          "hits": 5,
+          "tested": 5,
+          "misses": [],
+          "empty_answers": []
+        },
+        "100k-2k": {
+          "hits": 5,
+          "tested": 5,
+          "misses": [],
+          "empty_answers": []
+        }
+      },
+      "single_prompt": {
+        "-196k-1.jsonl": {
+          "valid": true,
+          "tokens": 195788,
+          "ttft_s": 15.36844838000252,
+          "answer_graded": false
+        },
+        "-196k-2.jsonl": {
+          "valid": true,
+          "tokens": 195684,
+          "ttft_s": 15.410228070002631,
+          "answer_graded": false
+        },
+        "-196k-3.jsonl": {
+          "valid": true,
+          "tokens": 195797,
+          "ttft_s": 15.314880468999036,
+          "answer_graded": false
+        },
+        "-196k-4.jsonl": {
+          "valid": true,
+          "tokens": 195866,
+          "ttft_s": 15.361454889003653,
+          "answer_graded": false
+        },
+        "-196k-5.jsonl": {
+          "valid": true,
+          "tokens": 195802,
+          "ttft_s": 15.352089922991581,
+          "answer_graded": false
+        },
+        "-505k.warm": {
+          "valid": true,
+          "tokens": 15843,
+          "ttft_s": 1.3806910139974207,
+          "answer_graded": false
+        },
+        "-505k.jsonl": {
+          "valid": true,
+          "tokens": 505357,
+          "ttft_s": 44.00078845399548,
+          "answer_graded": false
+        }
+      },
+      "long": {
+        "-mixed-100k": {
+          "prime_clients": 6,
+          "prime_s": 46.55241405700508,
+          "waves": 3,
+          "expected_waves": 3,
+          "aggregate_tok_s": [
+            226.2,
+            232.8,
+            235.1
+          ]
+        },
+        "-mixed-400k": {
+          "prime_clients": 6,
+          "prime_s": 205.70487705399864,
+          "waves": 1,
+          "expected_waves": 1,
+          "aggregate_tok_s": [
+            170.6
+          ]
+        },
+        "-essay100k": {
+          "prime_clients": 6,
+          "prime_s": 48.34654439300357,
+          "waves": 1,
+          "expected_waves": 1,
+          "aggregate_tok_s": [
+            194.7
+          ]
+        }
+      },
+      "essay_samples": 2,
+      "decode": {
+        "1": {
+          "waves": 5,
+          "requests": 5,
+          "expected_requests": 5,
+          "warm_measured_waves": 4,
+          "mean_shared_tok_s": 320.6383541288909,
+          "measured_shared_tok_s": [
+            333.231,
+            292.605,
+            351.908,
+            304.809
+          ],
+          "control_mean_shared_tok_s": 320.651,
+          "delta_percent": -0.0,
+          "content_hashes_equal": 4,
+          "reasoning_hashes_equal": 4,
+          "measured_hash_pairs": 4,
+          "mismatches": {}
+        },
+        "4": {
+          "waves": 5,
+          "requests": 20,
+          "expected_requests": 20,
+          "warm_measured_waves": 4,
+          "mean_shared_tok_s": 560.7460994844595,
+          "measured_shared_tok_s": [
+            537.436,
+            560.522,
+            592.542,
+            552.484
+          ],
+          "control_mean_shared_tok_s": 541.502,
+          "delta_percent": 3.55,
+          "content_hashes_equal": 16,
+          "reasoning_hashes_equal": 16,
+          "measured_hash_pairs": 16,
+          "mismatches": {}
+        },
+        "6": {
+          "waves": 5,
+          "requests": 30,
+          "expected_requests": 30,
+          "warm_measured_waves": 4,
+          "mean_shared_tok_s": 565.9219067512942,
+          "measured_shared_tok_s": [
+            525.61,
+            592.536,
+            560.363,
+            585.179
+          ],
+          "control_mean_shared_tok_s": 545.948,
+          "delta_percent": 3.66,
+          "content_hashes_equal": 24,
+          "reasoning_hashes_equal": 24,
+          "measured_hash_pairs": 24,
+          "mismatches": {}
+        }
+      },
+      "xids": {
+        "harness_delta": [
+          "0"
+        ],
+        "fresh_boot_rows": [
+          [
+            "1",
+            "ok",
+            "0"
+          ],
+          [
+            "2",
+            "ok",
+            "0"
+          ],
+          [
+            "3",
+            "ok",
+            "0"
+          ],
+          [
+            "4",
+            "ok",
+            "0"
+          ],
+          [
+            "5",
+            "ok",
+            "0"
+          ]
+        ],
+        "scope": "all GPUs, current boot, journal text containing xid; zero also possible with inaccessible journal",
+        "cursor_scan": {
+          "records": [],
+          "scope": "all GPUs since wrapper start cursor; NVRM Xid and GPU has fallen off; identify PCI device from each record"
+        }
+      },
+      "checkpoint": {
+        "label": "round43-async",
+        "image": "ds4-flash-rs:r43-95667ea",
+        "image_id": "sha256:e11549c6be62aeee9f2b26f725ed15c2a2c464b79f56b48afb434d5b718f1588",
+        "async_transients": 1,
+        "reserve_on_fail": 1,
+        "headroom_mib": 1024,
+        "seed": 4242,
+        "start": 1796243193.3607125,
+        "end": 1796245181.6740499,
+        "returncode": 0,
+        "source_revision": "95667ea12d8318895a6421b6c6d567b97a518936"
+      },
+      "interpretation": [
+        "An exit of zero, an Xid count of zero, or close throughput alone cannot establish a release pass.",
+        "Prompt timing is ungraded. Needle hits use substring matching; a 400-token empty miss is budget-sensitive. Compare to the same depth on the 2000-token rerun.",
+        "GSM8K can extract a fallback number anywhere in the answer. HumanEval pass@1 uses the recipe sandbox. Scores are measurements, not bitwise output parity.",
+        "The threshold-free completeness field includes valid records with incorrect answers. Compare measured scores, actual counts and content hashes before accepting.",
+        "The historical client omitted per-stream finish reason and DONE. Only usage, timings and absence of client exceptions are observable for its mixed waves."
+      ],
+      "captured_precision_and_allocator_settings": {
+        "DS4_ASYNC_TRANSIENTS": "1",
+        "DS4_H_BF16": "1",
+        "DS4_MOE_HEADROOM_MIB": "1024",
+        "DS4_MOVE_BF16": "1",
+        "DS4_O_BF16": "1",
+        "DS4_PREFILL_INDEX_FP8": "1",
+        "DS4_Q_BF16": "1",
+        "DS4_RESERVE_ON_FAIL": "1",
+        "DS4_TP2_ASYNC_PEER": "0",
+        "DS4_TP_DENSE_BF16_WIRE": "1",
+        "DS4_Y_BF16": "1"
+      },
+      "artifact_errors": [],
+      "complete_evidence": true,
+      "observed_boots": {
+        "count": 10,
+        "expected": 10,
+        "all_match_requested_settings_and_gpu_ids": true
+      },
+      "quality_cases": [
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "18",
+          "ref": "18",
+          "finish": "stop",
+          "out_tokens": 157
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "3",
+          "ref": "3",
+          "finish": "stop",
+          "out_tokens": 66
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "70000",
+          "ref": "70000",
+          "finish": "stop",
+          "out_tokens": 213
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "540",
+          "ref": "540",
+          "finish": "stop",
+          "out_tokens": 97
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "20",
+          "ref": "20",
+          "finish": "stop",
+          "out_tokens": 150
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "64",
+          "ref": "64",
+          "finish": "stop",
+          "out_tokens": 224
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "260",
+          "ref": "260",
+          "finish": "stop",
+          "out_tokens": 114
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "160",
+          "ref": "160",
+          "finish": "stop",
+          "out_tokens": 267
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "45",
+          "ref": "45",
+          "finish": "stop",
+          "out_tokens": 238
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "460",
+          "ref": "460",
+          "finish": "stop",
+          "out_tokens": 199
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "366",
+          "ref": "366",
+          "finish": "stop",
+          "out_tokens": 130
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "694",
+          "ref": "694",
+          "finish": "stop",
+          "out_tokens": 161
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "13",
+          "ref": "13",
+          "finish": "stop",
+          "out_tokens": 307
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "18",
+          "ref": "18",
+          "finish": "stop",
+          "out_tokens": 439
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "60",
+          "ref": "60",
+          "finish": "stop",
+          "out_tokens": 182
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "125",
+          "ref": "125",
+          "finish": "stop",
+          "out_tokens": 162
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "230",
+          "ref": "230",
+          "finish": "stop",
+          "out_tokens": 278
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "57500",
+          "ref": "57500",
+          "finish": "stop",
+          "out_tokens": 184
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "7",
+          "ref": "7",
+          "finish": "stop",
+          "out_tokens": 141
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "6",
+          "ref": "6",
+          "finish": "stop",
+          "out_tokens": 242
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "15",
+          "ref": "15",
+          "finish": "stop",
+          "out_tokens": 270
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "14",
+          "ref": "14",
+          "finish": "stop",
+          "out_tokens": 90
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "7",
+          "ref": "7",
+          "finish": "stop",
+          "out_tokens": 131
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "8",
+          "ref": "8",
+          "finish": "stop",
+          "out_tokens": 110
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "26",
+          "ref": "26",
+          "finish": "stop",
+          "out_tokens": 116
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "2",
+          "ref": "2",
+          "finish": "stop",
+          "out_tokens": 173
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "243",
+          "ref": "243",
+          "finish": "stop",
+          "out_tokens": 207
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "16",
+          "ref": "16",
+          "finish": "stop",
+          "out_tokens": 151
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "25",
+          "ref": "25",
+          "finish": "stop",
+          "out_tokens": 116
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "104",
+          "ref": "104",
+          "finish": "stop",
+          "out_tokens": 168
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "109",
+          "ref": "109",
+          "finish": "stop",
+          "out_tokens": 155
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "80",
+          "ref": "80",
+          "finish": "stop",
+          "out_tokens": 188
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "35",
+          "ref": "35",
+          "finish": "stop",
+          "out_tokens": 104
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "70",
+          "ref": "70",
+          "finish": "stop",
+          "out_tokens": 182
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "23",
+          "ref": "23",
+          "finish": "stop",
+          "out_tokens": 133
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "9",
+          "ref": "9",
+          "finish": "stop",
+          "out_tokens": 116
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "75",
+          "ref": "75",
+          "finish": "stop",
+          "out_tokens": 127
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "2",
+          "ref": "2",
+          "finish": "stop",
+          "out_tokens": 298
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "10",
+          "ref": "10",
+          "finish": "stop",
+          "out_tokens": 163
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "18",
+          "ref": "18",
+          "finish": "stop",
+          "out_tokens": 335
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "8",
+          "ref": "8",
+          "finish": "stop",
+          "out_tokens": 359
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "200",
+          "ref": "200",
+          "finish": "stop",
+          "out_tokens": 248
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "26",
+          "ref": "26",
+          "finish": "stop",
+          "out_tokens": 93
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "48",
+          "ref": "48",
+          "finish": "stop",
+          "out_tokens": 176
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "20",
+          "ref": "20",
+          "finish": "stop",
+          "out_tokens": 176
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "104",
+          "ref": "104",
+          "finish": "stop",
+          "out_tokens": 237
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "163",
+          "ref": "163",
+          "finish": "stop",
+          "out_tokens": 221
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "800",
+          "ref": "800",
+          "finish": "stop",
+          "out_tokens": 232
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "8",
+          "ref": "8",
+          "finish": "stop",
+          "out_tokens": 118
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "30",
+          "ref": "30",
+          "finish": "stop",
+          "out_tokens": 120
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "294",
+          "ref": "294",
+          "finish": "stop",
+          "out_tokens": 135
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "5",
+          "ref": "5",
+          "finish": "stop",
+          "out_tokens": 115
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "15",
+          "ref": "15",
+          "finish": "stop",
+          "out_tokens": 238
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "40",
+          "ref": "40",
+          "finish": "stop",
+          "out_tokens": 224
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "40",
+          "ref": "40",
+          "finish": "stop",
+          "out_tokens": 135
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "14",
+          "ref": "14",
+          "finish": "stop",
+          "out_tokens": 90
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "3",
+          "ref": "3",
+          "finish": "stop",
+          "out_tokens": 87
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "83",
+          "ref": "83",
+          "finish": "stop",
+          "out_tokens": 219
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "57",
+          "ref": "57",
+          "finish": "stop",
+          "out_tokens": 149
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "187",
+          "ref": "187",
+          "finish": "stop",
+          "out_tokens": 86
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "17",
+          "ref": "17",
+          "finish": "stop",
+          "out_tokens": 163
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "1430",
+          "ref": "1430",
+          "finish": "stop",
+          "out_tokens": 120
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "25000",
+          "ref": "25000",
+          "finish": "stop",
+          "out_tokens": 276
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "1596",
+          "ref": "1596",
+          "finish": "stop",
+          "out_tokens": 235
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "300",
+          "ref": "300",
+          "finish": "stop",
+          "out_tokens": 159
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "36",
+          "ref": "36",
+          "finish": "stop",
+          "out_tokens": 137
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "48",
+          "ref": "48",
+          "finish": "stop",
+          "out_tokens": 172
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "595",
+          "ref": "595",
+          "finish": "stop",
+          "out_tokens": 135
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "36",
+          "ref": "36",
+          "finish": "stop",
+          "out_tokens": 93
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "60",
+          "ref": "60",
+          "finish": "stop",
+          "out_tokens": 119
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "7425",
+          "ref": "7425",
+          "finish": "stop",
+          "out_tokens": 193
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "60",
+          "ref": "60",
+          "finish": "stop",
+          "out_tokens": 79
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "221",
+          "ref": "221",
+          "finish": "stop",
+          "out_tokens": 126
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "255",
+          "ref": "255",
+          "finish": "stop",
+          "out_tokens": 143
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "88",
+          "ref": "88",
+          "finish": "stop",
+          "out_tokens": 156
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "60",
+          "ref": "60",
+          "finish": "stop",
+          "out_tokens": 191
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "5",
+          "ref": "5",
+          "finish": "stop",
+          "out_tokens": 204
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "100",
+          "ref": "100",
+          "finish": "stop",
+          "out_tokens": 141
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "6",
+          "ref": "6",
+          "finish": "stop",
+          "out_tokens": 287
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "70",
+          "ref": "70",
+          "finish": "stop",
+          "out_tokens": 78
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "10",
+          "ref": "10",
+          "finish": "stop",
+          "out_tokens": 169
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "17",
+          "ref": "17",
+          "finish": "stop",
+          "out_tokens": 126
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "623",
+          "ref": "623",
+          "finish": "stop",
+          "out_tokens": 118
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "600",
+          "ref": "600",
+          "finish": "stop",
+          "out_tokens": 78
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "15",
+          "ref": "15",
+          "finish": "stop",
+          "out_tokens": 407
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "44",
+          "ref": "44",
+          "finish": "stop",
+          "out_tokens": 139
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "22",
+          "ref": "22",
+          "finish": "stop",
+          "out_tokens": 124
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "9360",
+          "ref": "9360",
+          "finish": "stop",
+          "out_tokens": 227
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "8000",
+          "ref": "8000",
+          "finish": "stop",
+          "out_tokens": 107
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "24",
+          "ref": "24",
+          "finish": "stop",
+          "out_tokens": 231
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "225",
+          "ref": "225",
+          "finish": "stop",
+          "out_tokens": 136
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "28",
+          "ref": "28",
+          "finish": "stop",
+          "out_tokens": 109
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "4",
+          "ref": "4",
+          "finish": "stop",
+          "out_tokens": 104
+        },
+        {
+          "task": "gsm8k",
+          "ok": false,
+          "pred": "36.36",
+          "ref": "36",
+          "finish": "stop",
+          "out_tokens": 321
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "348",
+          "ref": "348",
+          "finish": "stop",
+          "out_tokens": 153
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "40",
+          "ref": "40",
+          "finish": "stop",
+          "out_tokens": 213
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "3",
+          "ref": "3",
+          "finish": "stop",
+          "out_tokens": 82
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "12",
+          "ref": "12",
+          "finish": "stop",
+          "out_tokens": 215
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "5",
+          "ref": "5",
+          "finish": "stop",
+          "out_tokens": 139
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "58",
+          "ref": "58",
+          "finish": "stop",
+          "out_tokens": 165
+        },
+        {
+          "task": "gsm8k",
+          "ok": false,
+          "pred": "765",
+          "ref": "175",
+          "finish": "stop",
+          "out_tokens": 247
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "6",
+          "ref": "6",
+          "finish": "stop",
+          "out_tokens": 142
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "26",
+          "ref": "26",
+          "finish": "stop",
+          "out_tokens": 162
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "140",
+          "ref": "140",
+          "finish": "stop",
+          "out_tokens": 100
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "500",
+          "ref": "500",
+          "finish": "stop",
+          "out_tokens": 180
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "20",
+          "ref": "20",
+          "finish": "stop",
+          "out_tokens": 74
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "72",
+          "ref": "72",
+          "finish": "stop",
+          "out_tokens": 191
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "3",
+          "ref": "3",
+          "finish": "stop",
+          "out_tokens": 253
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "50",
+          "ref": "50",
+          "finish": "stop",
+          "out_tokens": 244
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "28",
+          "ref": "28",
+          "finish": "stop",
+          "out_tokens": 136
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "45",
+          "ref": "45",
+          "finish": "stop",
+          "out_tokens": 200
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "16",
+          "ref": "16",
+          "finish": "stop",
+          "out_tokens": 239
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "24",
+          "ref": "24",
+          "finish": "stop",
+          "out_tokens": 91
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "25",
+          "ref": "25",
+          "finish": "stop",
+          "out_tokens": 85
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "6",
+          "ref": "6",
+          "finish": "stop",
+          "out_tokens": 257
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "90",
+          "ref": "90",
+          "finish": "stop",
+          "out_tokens": 350
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "42",
+          "ref": "42",
+          "finish": "stop",
+          "out_tokens": 179
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "360",
+          "ref": "360",
+          "finish": "stop",
+          "out_tokens": 83
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "4",
+          "ref": "4",
+          "finish": "stop",
+          "out_tokens": 145
+        },
+        {
+          "task": "gsm8k",
+          "ok": false,
+          "pred": "99076.92",
+          "ref": "95200",
+          "finish": "stop",
+          "out_tokens": 536
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "240",
+          "ref": "240",
+          "finish": "stop",
+          "out_tokens": 112
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "27",
+          "ref": "27",
+          "finish": "stop",
+          "out_tokens": 163
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "48",
+          "ref": "48",
+          "finish": "stop",
+          "out_tokens": 231
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "50",
+          "ref": "50",
+          "finish": "stop",
+          "out_tokens": 157
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "10",
+          "ref": "10",
+          "finish": "stop",
+          "out_tokens": 241
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "10",
+          "ref": "10",
+          "finish": "stop",
+          "out_tokens": 163
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "82",
+          "ref": "82",
+          "finish": "stop",
+          "out_tokens": 83
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "120",
+          "ref": "120",
+          "finish": "stop",
+          "out_tokens": 69
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "880",
+          "ref": "880",
+          "finish": "stop",
+          "out_tokens": 242
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "10000",
+          "ref": "10000",
+          "finish": "stop",
+          "out_tokens": 215
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "30",
+          "ref": "30",
+          "finish": "stop",
+          "out_tokens": 124
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "940",
+          "ref": "940",
+          "finish": "stop",
+          "out_tokens": 58
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "60",
+          "ref": "60",
+          "finish": "stop",
+          "out_tokens": 167
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "13",
+          "ref": "13",
+          "finish": "stop",
+          "out_tokens": 134
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "720",
+          "ref": "720",
+          "finish": "stop",
+          "out_tokens": 92
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "40",
+          "ref": "40",
+          "finish": "stop",
+          "out_tokens": 151
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "6",
+          "ref": "6",
+          "finish": "stop",
+          "out_tokens": 90
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "29.00",
+          "ref": "29",
+          "finish": "stop",
+          "out_tokens": 205
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "105",
+          "ref": "105",
+          "finish": "stop",
+          "out_tokens": 201
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "70",
+          "ref": "70",
+          "finish": "stop",
+          "out_tokens": 107
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "20",
+          "ref": "20",
+          "finish": "stop",
+          "out_tokens": 139
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "400",
+          "ref": "400",
+          "finish": "stop",
+          "out_tokens": 234
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "140",
+          "ref": "140",
+          "finish": "stop",
+          "out_tokens": 102
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "16",
+          "ref": "16",
+          "finish": "stop",
+          "out_tokens": 181
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "20",
+          "ref": "20",
+          "finish": "stop",
+          "out_tokens": 211
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "4000",
+          "ref": "4000",
+          "finish": "stop",
+          "out_tokens": 154
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "2125",
+          "ref": "2125",
+          "finish": "stop",
+          "out_tokens": 156
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "75",
+          "ref": "75",
+          "finish": "stop",
+          "out_tokens": 350
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "30",
+          "ref": "30",
+          "finish": "stop",
+          "out_tokens": 93
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "16",
+          "ref": "16",
+          "finish": "stop",
+          "out_tokens": 105
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "4",
+          "ref": "4",
+          "finish": "stop",
+          "out_tokens": 259
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "5",
+          "ref": "5",
+          "finish": "stop",
+          "out_tokens": 165
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "4.00",
+          "ref": "4",
+          "finish": "stop",
+          "out_tokens": 133
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "48",
+          "ref": "48",
+          "finish": "stop",
+          "out_tokens": 460
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "272",
+          "ref": "272",
+          "finish": "stop",
+          "out_tokens": 160
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "280",
+          "ref": "280",
+          "finish": "stop",
+          "out_tokens": 233
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "1400",
+          "ref": "1400",
+          "finish": "stop",
+          "out_tokens": 129
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "80",
+          "ref": "80",
+          "finish": "stop",
+          "out_tokens": 329
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "34",
+          "ref": "34",
+          "finish": "stop",
+          "out_tokens": 113
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "15",
+          "ref": "15",
+          "finish": "stop",
+          "out_tokens": 123
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "16",
+          "ref": "16",
+          "finish": "stop",
+          "out_tokens": 85
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "32",
+          "ref": "32",
+          "finish": "stop",
+          "out_tokens": 352
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "92",
+          "ref": "92",
+          "finish": "stop",
+          "out_tokens": 234
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "50",
+          "ref": "50",
+          "finish": "stop",
+          "out_tokens": 200
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "15",
+          "ref": "15",
+          "finish": "stop",
+          "out_tokens": 144
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "77",
+          "ref": "77",
+          "finish": "stop",
+          "out_tokens": 136
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "5",
+          "ref": "5",
+          "finish": "stop",
+          "out_tokens": 126
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "16",
+          "ref": "16",
+          "finish": "stop",
+          "out_tokens": 279
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "18",
+          "ref": "18",
+          "finish": "stop",
+          "out_tokens": 65
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "120",
+          "ref": "120",
+          "finish": "stop",
+          "out_tokens": 97
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "150",
+          "ref": "150",
+          "finish": "stop",
+          "out_tokens": 145
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "1210",
+          "ref": "1210",
+          "finish": "stop",
+          "out_tokens": 101
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "51",
+          "ref": "51",
+          "finish": "stop",
+          "out_tokens": 190
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "18000",
+          "ref": "18000",
+          "finish": "stop",
+          "out_tokens": 149
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "95",
+          "ref": "95",
+          "finish": "stop",
+          "out_tokens": 146
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "15",
+          "ref": "15",
+          "finish": "stop",
+          "out_tokens": 205
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "100",
+          "ref": "100",
+          "finish": "stop",
+          "out_tokens": 81
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "350",
+          "ref": "350",
+          "finish": "stop",
+          "out_tokens": 299
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "122",
+          "ref": "122",
+          "finish": "stop",
+          "out_tokens": 141
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "130",
+          "ref": "130",
+          "finish": "stop",
+          "out_tokens": 91
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "20",
+          "ref": "20",
+          "finish": "stop",
+          "out_tokens": 86
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "160",
+          "ref": "160",
+          "finish": "stop",
+          "out_tokens": 311
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "23",
+          "ref": "23",
+          "finish": "stop",
+          "out_tokens": 317
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "2",
+          "ref": "2",
+          "finish": "stop",
+          "out_tokens": 239
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "25",
+          "ref": "25",
+          "finish": "stop",
+          "out_tokens": 277
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "30",
+          "ref": "30",
+          "finish": "stop",
+          "out_tokens": 76
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "5",
+          "ref": "5",
+          "finish": "stop",
+          "out_tokens": 268
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "106",
+          "ref": "106",
+          "finish": "stop",
+          "out_tokens": 219
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "50",
+          "ref": "50",
+          "finish": "stop",
+          "out_tokens": 193
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "34",
+          "ref": "34",
+          "finish": "stop",
+          "out_tokens": 212
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "360",
+          "ref": "360",
+          "finish": "stop",
+          "out_tokens": 88
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "5",
+          "ref": "5",
+          "finish": "stop",
+          "out_tokens": 113
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "91",
+          "ref": "91",
+          "finish": "stop",
+          "out_tokens": 174
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "24",
+          "ref": "24",
+          "finish": "stop",
+          "out_tokens": 185
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "10",
+          "ref": "10",
+          "finish": "stop",
+          "out_tokens": 66
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "12",
+          "ref": "12",
+          "finish": "stop",
+          "out_tokens": 105
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "120",
+          "ref": "120",
+          "finish": "stop",
+          "out_tokens": 89
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "6277",
+          "ref": "6277",
+          "finish": "stop",
+          "out_tokens": 87
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "320",
+          "ref": "320",
+          "finish": "stop",
+          "out_tokens": 202
+        },
+        {
+          "task": "gsm8k",
+          "ok": true,
+          "pred": "7500",
+          "ref": "7500",
+          "finish": "stop",
+          "out_tokens": 219
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/0",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 169
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/1",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 205
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/2",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 91
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/3",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 150
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/4",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 143
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/5",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 131
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/6",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 193
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/7",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 107
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/8",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 150
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/9",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 155
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/10",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 199
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/11",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 102
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/12",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 121
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/13",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 100
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/14",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 79
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/15",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 88
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/16",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 78
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/17",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 319
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/18",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 157
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/19",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 151
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/20",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 259
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/21",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 159
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/22",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 115
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/23",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 46
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/24",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 84
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/25",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 194
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/26",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 129
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/27",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 54
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/28",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 69
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/29",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 104
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/30",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 130
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/31",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 194
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/32",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 425
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/33",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 223
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/34",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 78
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/35",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 84
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/36",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 124
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/37",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 183
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/38",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 234
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/39",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 233
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/40",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 227
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/41",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 159
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/42",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 123
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/43",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 187
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/44",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 136
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/45",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 53
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/46",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 251
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/47",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 135
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/48",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 84
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/49",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 109
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/50",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 127
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/51",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 140
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/52",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 92
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/53",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 56
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/54",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 162
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/55",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 96
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/56",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 149
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/57",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 154
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/58",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 125
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/59",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 130
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/60",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 102
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/61",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 149
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/62",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 127
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/63",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 230
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/64",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 154
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/65",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 132
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/66",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 128
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/67",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 255
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/68",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 386
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/69",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 216
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/70",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 161
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/71",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 195
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/72",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 243
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/73",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 212
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/74",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 240
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/75",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 208
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/76",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 220
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/77",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 162
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/78",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 325
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/79",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 158
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/80",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 168
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/81",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 496
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/82",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 135
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/83",
+          "ok": false,
+          "finish": "stop",
+          "out_tokens": 80
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/84",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 155
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/85",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 84
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/86",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 30
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/87",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 63
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/88",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 237
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/89",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 77
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/90",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 156
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/91",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 166
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/92",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 183
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/93",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 74
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/94",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 421
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/95",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 84
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/96",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 238
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/97",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 112
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/98",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 111
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/99",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 228
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/100",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 146
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/101",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 139
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/102",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 139
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/103",
+          "ok": false,
+          "finish": "stop",
+          "out_tokens": 185
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/104",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 130
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/105",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 103
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/106",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 183
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/107",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 91
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/108",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 209
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/109",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 352
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/110",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 265
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/111",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 216
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/112",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 39
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/113",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 238
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/114",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 143
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/115",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 354
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/116",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 189
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/117",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 245
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/118",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 77
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/119",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 105
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/120",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 239
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/121",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 125
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/122",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 161
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/123",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 300
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/124",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 424
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/125",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 69
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/126",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 324
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/127",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 129
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/128",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 185
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/129",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 566
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/130",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 325
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/131",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 129
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/132",
+          "ok": false,
+          "finish": "stop",
+          "out_tokens": 189
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/133",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 176
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/134",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 189
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/135",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 140
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/136",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 207
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/137",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 76
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/138",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 95
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/139",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 136
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/140",
+          "ok": false,
+          "finish": "stop",
+          "out_tokens": 146
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/141",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 115
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/142",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 232
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/143",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 222
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/144",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 182
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/145",
+          "ok": false,
+          "finish": "stop",
+          "out_tokens": 162
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/146",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 187
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/147",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 318
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/148",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 116
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/149",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 217
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/150",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 133
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/151",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 194
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/152",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 29
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/153",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 115
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/154",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 183
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/155",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 122
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/156",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 251
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/157",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 143
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/158",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 136
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/159",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 43
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/160",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 248
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/161",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 146
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/162",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 106
+        },
+        {
+          "task": "humaneval",
+          "id": "HumanEval/163",
+          "ok": true,
+          "finish": "stop",
+          "out_tokens": 151
+        }
+      ],
+      "needle_cases": {
+        "100k": [
+          {
+            "depth": 0.05,
+            "words": 32000,
+            "ok": true,
+            "secret": "harbor-pepper-saffron-fjord-572",
+            "answer": "harbor-pepper-saffron-fjord-572",
+            "seconds": 10.1
+          },
+          {
+            "depth": 0.3,
+            "words": 32000,
+            "ok": false,
+            "secret": "lagoon-ember-tundra-garnet-549",
+            "answer": "",
+            "seconds": 11.4
+          },
+          {
+            "depth": 0.5,
+            "words": 32000,
+            "ok": true,
+            "secret": "quartz-orchid-delta-saffron-233",
+            "answer": "quartz-orchid-delta-saffron-233",
+            "seconds": 8.7
+          },
+          {
+            "depth": 0.7,
+            "words": 32000,
+            "ok": true,
+            "secret": "quartz-delta-ember-meadow-281",
+            "answer": "quartz-delta-ember-meadow-281",
+            "seconds": 8.6
+          },
+          {
+            "depth": 0.95,
+            "words": 32000,
+            "ok": true,
+            "secret": "raven-meadow-tundra-raven-691",
+            "answer": "raven-meadow-tundra-raven-691",
+            "seconds": 8.7
+          },
+          {
+            "kind": "summary",
+            "words": 32000,
+            "hits": 4,
+            "of": 5
+          }
+        ],
+        "400k": [
+          {
+            "depth": 0.05,
+            "words": 127000,
+            "ok": true,
+            "secret": "orchid-orchid-indigo-fjord-554",
+            "answer": "orchid-orchid-indigo-fjord-554",
+            "seconds": 35.7
+          },
+          {
+            "depth": 0.3,
+            "words": 127000,
+            "ok": true,
+            "secret": "orchid-pepper-amber-saffron-318",
+            "answer": "orchid-pepper-amber-saffron-318",
+            "seconds": 35.9
+          },
+          {
+            "depth": 0.5,
+            "words": 127000,
+            "ok": true,
+            "secret": "garnet-saffron-garnet-raven-249",
+            "answer": "garnet-saffron-garnet-raven-249",
+            "seconds": 35.2
+          },
+          {
+            "depth": 0.7,
+            "words": 127000,
+            "ok": true,
+            "secret": "amber-cedar-kestrel-nectar-166",
+            "answer": "amber-cedar-kestrel-nectar-166",
+            "seconds": 34.6
+          },
+          {
+            "depth": 0.95,
+            "words": 127000,
+            "ok": true,
+            "secret": "saffron-kestrel-amber-harbor-487",
+            "answer": "saffron-kestrel-amber-harbor-487",
+            "seconds": 34.5
+          },
+          {
+            "kind": "summary",
+            "words": 127000,
+            "hits": 5,
+            "of": 5
+          }
+        ],
+        "100k-2k": [
+          {
+            "depth": 0.05,
+            "words": 32000,
+            "ok": true,
+            "secret": "harbor-pepper-saffron-fjord-572",
+            "answer": "harbor-pepper-saffron-fjord-572",
+            "seconds": 1.8
+          },
+          {
+            "depth": 0.3,
+            "words": 32000,
+            "ok": true,
+            "secret": "lagoon-ember-tundra-garnet-549",
+            "answer": "lagoon-ember-tundra-garnet-549",
+            "seconds": 4.0
+          },
+          {
+            "depth": 0.5,
+            "words": 32000,
+            "ok": true,
+            "secret": "quartz-orchid-delta-saffron-233",
+            "answer": "quartz-orchid-delta-saffron-233",
+            "seconds": 0.8
+          },
+          {
+            "depth": 0.7,
+            "words": 32000,
+            "ok": true,
+            "secret": "quartz-delta-ember-meadow-281",
+            "answer": "quartz-delta-ember-meadow-281",
+            "seconds": 0.8
+          },
+          {
+            "depth": 0.95,
+            "words": 32000,
+            "ok": true,
+            "secret": "raven-meadow-tundra-raven-691",
+            "answer": "raven-meadow-tundra-raven-691",
+            "seconds": 0.8
+          },
+          {
+            "kind": "summary",
+            "words": 32000,
+            "hits": 5,
+            "of": 5
+          }
+        ]
+      },
+      "essays": [
+        {
+          "sha256": "7ea92e803f40aec08ba875d6ef6e348b26a9aed98f1ba83d6f30e49f7117a97b",
+          "usage": {
+            "prompt_tokens": 48,
+            "completion_tokens": 405,
+            "total_tokens": 453
+          }
+        },
+        {
+          "sha256": "61a23986a2a74c488879d4339505e1e2129ab679730d995f3a06b093b05fe7be",
+          "usage": {
+            "prompt_tokens": 47,
+            "completion_tokens": 422,
+            "total_tokens": 469
+          }
+        }
+      ],
+      "cold_prompt_results": {
+        "-196k-1.jsonl": [
+          {
+            "seed": 805053563,
+            "words": 62000,
+            "prompt_tokens": 195788,
+            "prompt_sha256": "b84439993e0484d59b636f2e8c8cb9d87189c2e779d696b0da844e985ce70dbc",
+            "output": 28,
+            "finish": "stop",
+            "ttft_s": 15.36844838000252,
+            "total_s": 15.75460008000664,
+            "input_tok_s": 12739.607484042439,
+            "reasoning_sha256": "413c2d3a0dabad9875edf59c9533351a1308ca513442f4442e3ccacced7a0199",
+            "reused": 0,
+            "passed": true,
+            "terminal": true,
+            "requests_started": 1,
+            "logical_active": 0,
+            "answer_graded": false,
+            "content_sha256": "203015c90d8a80d861ac8d868320b9cb484e1f93659721ab6a700fd94879522b"
+          }
+        ],
+        "-196k-2.jsonl": [
+          {
+            "seed": 728435018,
+            "words": 62000,
+            "prompt_tokens": 195684,
+            "prompt_sha256": "8c1fd5dec2475252d4b19b606b498f422ae3ed2850efbed4f6508173af7280dc",
+            "output": 34,
+            "finish": "stop",
+            "ttft_s": 15.410228070002631,
+            "total_s": 15.851586668999516,
+            "input_tok_s": 12698.319525907353,
+            "reasoning_sha256": "b4766c63dce74b305b4bafdeb52a8320ff8eea5f978603f8acfe83273b689379",
+            "reused": 0,
+            "passed": true,
+            "terminal": true,
+            "requests_started": 1,
+            "logical_active": 0,
+            "answer_graded": false,
+            "content_sha256": "153ee2590dd7dd805d540b2fb363ff34924f90d102498fbfa303e843762a5168"
+          }
+        ],
+        "-196k-3.jsonl": [
+          {
+            "seed": 945515342,
+            "words": 62000,
+            "prompt_tokens": 195797,
+            "prompt_sha256": "01b2795d87df2d0d59674c2abe39d31d37b7398b8840a48c338d7dfd46bc3f1f",
+            "output": 28,
+            "finish": "stop",
+            "ttft_s": 15.314880468999036,
+            "total_s": 15.71372195299773,
+            "input_tok_s": 12784.755349304864,
+            "reasoning_sha256": "b1254221ad75a9e38fb91f2b95e6c1d44b60c0a68bdce990839ce8306880c2f5",
+            "reused": 0,
+            "passed": true,
+            "terminal": true,
+            "requests_started": 1,
+            "logical_active": 0,
+            "answer_graded": false,
+            "content_sha256": "6228be2bee209c29031eee2d80a6788e97514a005347b596d13c57923273b4a8"
+          }
+        ],
+        "-196k-4.jsonl": [
+          {
+            "seed": 847201210,
+            "words": 62000,
+            "prompt_tokens": 195866,
+            "prompt_sha256": "6dd3edf6e33a249fb14088329be098cfd6469cbd763ac580290d31f4be56e93d",
+            "output": 28,
+            "finish": "stop",
+            "ttft_s": 15.361454889003653,
+            "total_s": 15.73722066199116,
+            "input_tok_s": 12750.484990859086,
+            "reasoning_sha256": "7c1904605ccbd2fd57853045326e01a877f323d7d7cb756db8b73d3a4466cd80",
+            "reused": 0,
+            "passed": true,
+            "terminal": true,
+            "requests_started": 1,
+            "logical_active": 0,
+            "answer_graded": false,
+            "content_sha256": "6f5e1262fd95598849dc890d6e84b8e1adb8bce19c724e2ced8b4230e184ec57"
+          }
+        ],
+        "-196k-5.jsonl": [
+          {
+            "seed": 713586564,
+            "words": 62000,
+            "prompt_tokens": 195802,
+            "prompt_sha256": "d95b38e7d0b404ba9bb0136c41908bf3d832bc5a760195ccdf04f6959be2902e",
+            "output": 29,
+            "finish": "stop",
+            "ttft_s": 15.352089922991581,
+            "total_s": 15.751187312998809,
+            "input_tok_s": 12754.094131950284,
+            "reasoning_sha256": "96c0f21166c7793ca44964b7c1f3a70bccc6197f780ff310a12091d2b8f5f3ae",
+            "reused": 0,
+            "passed": true,
+            "terminal": true,
+            "requests_started": 1,
+            "logical_active": 0,
+            "answer_graded": false,
+            "content_sha256": "d94520c156dca5b6090339701842152750163664b4d2807c1f38a9a8a37e5136"
+          }
+        ],
+        "-505k.jsonl": [
+          {
+            "seed": 1058738048,
+            "words": 160000,
+            "prompt_tokens": 505357,
+            "prompt_sha256": "ef295c3b57c698cc1ee496cf7c98b56c41c65239e3a5eacb42254fc2b803a9b5",
+            "output": 33,
+            "finish": "stop",
+            "ttft_s": 44.00078845399548,
+            "total_s": 44.280097470997134,
+            "input_tok_s": 11485.180555988676,
+            "reasoning_sha256": "394a788ac231bbff6b997ac4ca60af949b0166d207dbfcdbc1c515417d0ef73f",
+            "reused": 0,
+            "passed": true,
+            "terminal": true,
+            "requests_started": 1,
+            "logical_active": 0,
+            "answer_graded": false,
+            "content_sha256": "1c56a3d982d3d3a92e2d8e8dabaff25911b5348f533c047de19fca09af3ef6d7"
+          }
+        ]
+      },
+      "long_context_records": {
+        "-mixed-100k": [
+          {
+            "kind": "prime",
+            "seconds": 46.55241405700508,
+            "prompt_tokens": [
+              101019,
+              101068,
+              101032,
+              101012,
+              101191,
+              101018
+            ]
+          },
+          {
+            "kind": "wave",
+            "wave": 0,
+            "completion_tokens": 4800,
+            "ttft_s": [
+              0.69,
+              0.25,
+              0.69,
+              0.69,
+              0.69,
+              0.69
+            ],
+            "per_stream_tok_s": [
+              40.1,
+              38.4,
+              40.3,
+              38.2,
+              37.8,
+              39.3
+            ],
+            "aggregate_tok_s": 226.2,
+            "prompt_tokens": [
+              101033,
+              101082,
+              101045,
+              101025,
+              101204,
+              101032
+            ]
+          },
+          {
+            "kind": "wave",
+            "wave": 1,
+            "completion_tokens": 4800,
+            "ttft_s": [
+              0.65,
+              0.2,
+              0.65,
+              0.65,
+              0.65,
+              0.65
+            ],
+            "per_stream_tok_s": [
+              40.3,
+              38.3,
+              39.5,
+              38.9,
+              40.5,
+              41.6
+            ],
+            "aggregate_tok_s": 232.8,
+            "prompt_tokens": [
+              101033,
+              101081,
+              101045,
+              101025,
+              101205,
+              101032
+            ]
+          },
+          {
+            "kind": "wave",
+            "wave": 2,
+            "completion_tokens": 4800,
+            "ttft_s": [
+              0.67,
+              0.21,
+              0.67,
+              0.67,
+              0.67,
+              0.67
+            ],
+            "per_stream_tok_s": [
+              40.9,
+              38.5,
+              40.1,
+              41.9,
+              41.5,
+              40.7
+            ],
+            "aggregate_tok_s": 235.1,
+            "prompt_tokens": [
+              101032,
+              101081,
+              101045,
+              101026,
+              101205,
+              101032
+            ]
+          }
+        ],
+        "-mixed-400k": [
+          {
+            "kind": "prime",
+            "seconds": 205.70487705399864,
+            "prompt_tokens": [
+              401093,
+              400910,
+              401127,
+              400792,
+              401120,
+              400971
+            ]
+          },
+          {
+            "kind": "wave",
+            "wave": 0,
+            "completion_tokens": 4800,
+            "ttft_s": [
+              3.4,
+              3.16,
+              3.16,
+              3.15,
+              0.65,
+              3.15
+            ],
+            "per_stream_tok_s": [
+              33.5,
+              29.3,
+              29.4,
+              29.0,
+              26.4,
+              29.1
+            ],
+            "aggregate_tok_s": 170.6,
+            "prompt_tokens": [
+              401107,
+              400924,
+              401140,
+              400805,
+              401133,
+              400985
+            ]
+          }
+        ],
+        "-essay100k": [
+          {
+            "kind": "prime",
+            "seconds": 48.34654439300357,
+            "prompt_tokens": [
+              101019,
+              101068,
+              101032,
+              101012,
+              101191,
+              101018
+            ]
+          },
+          {
+            "kind": "wave",
+            "wave": 0,
+            "completion_tokens": 4800,
+            "ttft_s": [
+              0.7,
+              0.7,
+              0.21,
+              0.7,
+              0.7,
+              0.7
+            ],
+            "per_stream_tok_s": [
+              34.4,
+              33.6,
+              34.0,
+              32.9,
+              32.6,
+              33.8
+            ],
+            "aggregate_tok_s": 194.7,
+            "prompt_tokens": [
+              101033,
+              101082,
+              101045,
+              101025,
+              101204,
+              101032
+            ]
+          }
+        ]
+      },
+      "acceptance_checks": {
+        "validator_exit": 0,
+        "actual_boots_match": true,
+        "quality_at_least_round42": true,
+        "retrieval_matches_reference_100k_at_2000_and_400k_at_400": true
+      }
     }
   },
   "method": {
     "driver": "benchmarks/harness/gate.sh",
-    "source_revision": "95667ea",
     "settings": {
       "headroom_mib": 1024,
       "reserve_on_fail": 1,
