@@ -336,6 +336,20 @@ int main(int argc, char **) {
     assert(ds_slot_pool_release(0, devs, 2, &bytes) == -int(cudaErrorInvalidValue));
     assert(owners.size() == persistent && device == 0);
 
+    // First host-mode OOM leaves the mailbox and sequence alone. A successful
+    // retry publishes the counter once, even if the next allocation would fail.
+    unsigned prior_seq = g.seq[0];
+    before_launch = launches;
+    device = 1;
+    fail = allocation + 1;
+    assert(ds_cpuexp_prepare_host(0) == cudaErrorMemoryAllocation && device == 1);
+    assert(!g_arrive[0] && pending_job.slot < 0 && g.seq[0] == prior_seq && launches == before_launch);
+    assert(ds_cpuexp_prepare_host(0) == 0 && device == 1);
+    int allocated = allocation;
+    fail = allocation + 1;
+    assert(ds_cpuexp_prepare_host(0) == 0 && allocation == allocated && device == 1);
+    assert(g_arrive[0] && *g_arrive[0] == 0 && launches == before_launch);
+    device = 0;
     int job[] = {0, 0, 1}, token = 0;
     assert(ds_cpuexp_submit(0, 1, job, 1, &token, &x, 1, &x, 0) == 0);
     fail = allocation + 1;

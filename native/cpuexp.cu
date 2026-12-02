@@ -194,6 +194,24 @@ extern "C" int ds_cpuexp_register(int slot, int n_exp, const void *const *table)
     return g.reg(g.rt, slot, n_exp, reinterpret_cast<const CeExpertDesc *>(table), 0);
 }
 
+// Allocate without touching the mailbox or launching the publisher. Hits
+// return before any CUDA call; the allocation-only miss can safely retry.
+extern "C" int ds_cpuexp_prepare_host(int device) {
+    if (device < 0 || device >= 8) return int(cudaErrorInvalidDevice);
+    if (g_arrive[device]) return 0;
+    int old;
+    auto rc = cudaGetDevice(&old);
+    if (rc != cudaSuccess) return int(rc);
+    rc = cudaSetDevice(device);
+    unsigned *next = nullptr;
+    if (rc == cudaSuccess) rc = cudaMalloc(&next, sizeof(unsigned));
+    if (rc == cudaSuccess) rc = cudaMemset(next, 0, sizeof(unsigned));
+    if (rc != cudaSuccess && next) cudaFree(next);
+    if (rc == cudaSuccess) g_arrive[device] = next;
+    auto restore = cudaSetDevice(old);
+    return int(rc == cudaSuccess ? restore : rc);
+}
+
 // Host part of a job: header, compact rows (expert-major) and weights. jobs:
 // n_jobs x (expert, first row, rows). Must be called only after the previous
 // job's done flag was consumed on the GPU (stream order guarantees it here).
@@ -203,13 +221,7 @@ extern "C" int ds_cpuexp_submit(int slot, int T, const int *jobs, int n_jobs, co
         R > MAX_ROWS || device < 0 || device >= 8)
         return int(cudaErrorInvalidValue);
     if (pending_job.slot >= 0) return int(cudaErrorInvalidValue);
-    if (!g_arrive[device]) {
-        unsigned *next = nullptr;
-        auto rc = cudaMalloc(&next, sizeof(unsigned));
-        if (rc == cudaSuccess) rc = cudaMemset(next, 0, sizeof(unsigned));
-        if (rc != cudaSuccess) { if (next) cudaFree(next); return int(rc); }
-        g_arrive[device] = next;
-    }
+    if (!g_arrive[device]) return int(cudaErrorInvalidValue);
     CeHdr *hdr = reinterpret_cast<CeHdr *>(g.mbox + g.off[O_HDR]);
     for (int j = 0; j < n_jobs; ++j) hdr->jobs[j] = CeJobEnt{jobs[3 * j], jobs[3 * j + 1], jobs[3 * j + 2], 0};
     memcpy(g.mbox + g.off[O_TOK], tok, sizeof(int) * R);

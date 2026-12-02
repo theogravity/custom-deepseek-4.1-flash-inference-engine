@@ -94,6 +94,7 @@ unsafe extern "C" {
     fn ds_cpuexp_init(path: *const c_char, cpus: *const i32, ncpus: i32, max_t: i32, prec: i32) -> i32;
     fn ds_cpuexp_register(slot: i32, n_exp: i32, table: *const *const c_void) -> i32;
     fn ds_cpuexp_discard(device: i32, slot: i32);
+    fn ds_cpuexp_prepare_host(device: i32) -> i32;
     fn ds_cpuexp_submit(
         slot: i32,
         t: i32,
@@ -3438,6 +3439,12 @@ fn forward_resident<const E: usize, const K: usize>(
     };
     let mut cpu_routes: Vec<&Route> = Vec::new();
     if cpu_slot.is_some() {
+        // Recovery may evict slots. Prepare the publisher before taking
+        // the residency snapshot that partitions CPU and GPU routes.
+        let cache = rt.moe_cache.device(primary_id)?;
+        cache.allocation("host-cpu-arrival", size_of::<u32>(), cache.clock, || unsafe {
+            ds_cpuexp_prepare_host(primary_id)
+        })?;
         for device in [primary_id, peer_id] {
             if parallel || device == primary_id {
                 cuda(unsafe { cudaSetDevice(device) })?;
