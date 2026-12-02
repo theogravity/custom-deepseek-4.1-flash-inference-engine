@@ -36,7 +36,8 @@
           4800,
           4800
         ],
-        "median": 206.6
+        "median": 206.6,
+        "client_wall_s": 118.481
       },
       "mixed400": {
         "prompt_tokens": [
@@ -64,7 +65,8 @@
           4800,
           4798
         ],
-        "median": 185.6
+        "median": 185.6,
+        "client_wall_s": 363.848
       },
       "essays": [
         {
@@ -84,7 +86,8 @@
           }
         }
       ],
-      "kernel_faults": []
+      "kernel_faults": [],
+      "mixed_client_wall_s": 482.329
     },
     {
       "arm": "async-2g",
@@ -190,7 +193,8 @@
           4800,
           4800
         ],
-        "median": 223.3
+        "median": 223.3,
+        "client_wall_s": 113.199
       },
       "mixed400": {
         "prompt_tokens": [
@@ -218,7 +222,8 @@
           4800,
           4798
         ],
-        "median": 199.4
+        "median": 199.4,
+        "client_wall_s": 353.649
       },
       "essays": [
         {
@@ -238,7 +243,8 @@
           }
         }
       ],
-      "kernel_faults": []
+      "kernel_faults": [],
+      "mixed_client_wall_s": 466.848
     },
     {
       "arm": "async-fixed-1g",
@@ -331,7 +337,8 @@
           4800,
           4800
         ],
-        "median": 224.0
+        "median": 224.0,
+        "client_wall_s": 113.344
       },
       "mixed400": {
         "prompt_tokens": [
@@ -359,7 +366,8 @@
           4800,
           4798
         ],
-        "median": 201.25
+        "median": 201.25,
+        "client_wall_s": 353.711
       },
       "edits": {
         "shared_tok_s": [
@@ -526,7 +534,16 @@
           }
         }
       ],
-      "kernel_faults": []
+      "kernel_faults": [],
+      "mixed_client_wall_s": 467.055,
+      "all_client_phases_wall_s": {
+        "mixed100": 113.344,
+        "mixed400": 353.711,
+        "edits": 137.183,
+        "edits4": 82.998,
+        "parity": 21.929
+      },
+      "all_client_phases_total_s": 709.165
     },
     {
       "arm": "async-reclaim-1g",
@@ -733,7 +750,8 @@
           4800,
           4800
         ],
-        "median": 199.5
+        "median": 199.5,
+        "client_wall_s": 122.99
       },
       "mixed400": {
         "prompt_tokens": [
@@ -762,7 +780,8 @@
           4798
         ],
         "median": 223.25,
-        "combined_tok_s": 209.94
+        "client_wall_s": 351.972,
+        "token_weighted_harmonic_tok_s": 209.94
       },
       "essays": [
         {
@@ -788,7 +807,8 @@
         "phase": "first warmup wave immediately after 401k decode",
         "completed_waves": 0,
         "first_error": "target forward failed: parallel project head.weight: async allocation of 12669440 bytes on device 0: out of memory (physical_free=28508160 pool_reserved=90496303104 pool_used=89437536296)"
-      }
+      },
+      "mixed_client_wall_s": 474.962
     },
     {
       "arm": "async-physical-1g",
@@ -829,7 +849,8 @@
           4800,
           4800
         ],
-        "median": 81.3
+        "median": 81.3,
+        "client_wall_s": 221.709
       },
       "essays": [
         {
@@ -859,6 +880,252 @@
           81.3
         ]
       }
+    },
+    {
+      "arm": "async-staging-1g",
+      "image": "ds4-flash-rs:r43-95667ea",
+      "image_id": "sha256:e11549c6be62aeee9f2b26f725ed15c2a2c464b79f56b48afb434d5b718f1588",
+      "allocator": 1,
+      "optimistic": 1,
+      "headroom": 1024,
+      "seed": 4242,
+      "waves": 6,
+      "phases": [
+        "essay",
+        "mixed100",
+        "mixed400",
+        "edits",
+        "edits4",
+        "parity"
+      ],
+      "devices": "1, 00000000:E1:00.0, 600.00 W\n2, 00000000:F1:00.0, 600.00 W",
+      "mixed100": {
+        "prompt_tokens": [
+          101019,
+          101068,
+          101032,
+          101012,
+          101191,
+          101018
+        ],
+        "prime_s": 48.66,
+        "tok_s": [
+          194.7,
+          201.1,
+          204.6
+        ],
+        "tokens_generated": [
+          4800,
+          4800,
+          4800
+        ],
+        "median": 201.1,
+        "client_wall_s": 122.778
+      },
+      "mixed400": {
+        "prompt_tokens": [
+          401093,
+          400910,
+          401127,
+          400792,
+          401120,
+          400971
+        ],
+        "prime_s": 210.27,
+        "tok_s": [
+          154.0,
+          206.7,
+          224.5,
+          229.0,
+          227.9,
+          226.8
+        ],
+        "tokens_generated": [
+          4800,
+          4800,
+          4800,
+          4793,
+          4800,
+          4798
+        ],
+        "median": 225.65,
+        "client_wall_s": 358.509
+      },
+      "edits": {
+        "shared_tok_s": [
+          509.08,
+          576.97,
+          548.05,
+          571.29,
+          535.69,
+          515.26
+        ],
+        "mean": 542.72,
+        "median": 541.87,
+        "hashes": {
+          "1:57": "52a3e96023ee6ceaa216b98680532e7f972d735a3bb97118d8e00eeea556ddb3",
+          "1:117": "14dd0c9007fb1cb4e5c87ded0764d401aa9c4464c355f8269b89f5535dc4e098",
+          "1:177": "afbabb684551df5aa8f4e3b7d0867376ede3b5b48478584ee2d4773b4fe9ea24",
+          "1:237": "e84abfb102588de670b26bdcf9f9626666fed354d6f6ea363383216c77a92d98",
+          "1:297": "e97106cb40268ba130c97b001c7f453d01f66eb30e28b63cee0baec0a05c7e98",
+          "1:357": "18b5835ec17823076bc2a408e9a5be35f9383d29cb0a136e19371dd32b49ceb7",
+          "2:64": "21307e4a4b506b231b09f5833efc92cd3e036a31cbac6c3713868168cf00d1c0",
+          "2:124": "ffd0bcacec5c2dca5f7648f3f62e3e4ac91f90daa676a664532ac7db6e64f93c",
+          "2:184": "651813c1dfb075ac44dbee9338a9b3e76c4a40ec168ad42d6cbcc258fb4ecdfa",
+          "2:244": "00051dd14b6cdce797fce9bc82136d804d27d93c0d6df8dbd3d9ad33a371261a",
+          "2:304": "ccabdf3b7423354f5adc143853c1c27c21005e506d326bf1f069bbc1597008fe",
+          "2:364": "5f41389167a28a372f2249a56df95726767e5a3951bf2d43cfbdafed44cdfa16",
+          "3:71": "f18d20c6fb276c4efe6bc8fb1423f5be4b111c47abc7a90b8932177e1de76396",
+          "3:131": "8aedc1f050d934202da9adb7b3713ef0056c0b8cbd0aa19618dd25c0a41f7033",
+          "3:191": "278767ab4ffd72719dc026eb0a21e1fe16710d6b399af86e5d94389807d8e6ff",
+          "3:251": "850494ead40c4bab22cf4c9ffa695d635385c75f3ebebf632fdeb024b9aec46b",
+          "3:311": "b3194df5cc124211617bbf979cf7c4141ca48988c1ba604975bf1093c0f35450",
+          "3:371": "4904d2b5bc7ec73b1c01cea160039e87b50645c014c498d5b624f9b730750edb",
+          "4:78": "39fbd21f59c43df79a55e73f201ef66d5cfab6cbd5353dafc4d9d5c946dd281e",
+          "4:138": "c021e544618e738c956fd88c5579b1710bcc40e625c356bccb12bfe28eb84d71",
+          "4:198": "23f23eb9bb36da2a36836224dd2b515c2fed2df193ccb7d766a6b14a1e772b21",
+          "4:258": "4039a07ade23568bc811d92cbb5e3beea54f127a0d9cb84f2acea8115fb461e1",
+          "4:318": "eb8cb6feb28ba53dfd7ebaa62c0c2945574ebb91a0dee5cc447f6736d9b6908f",
+          "4:378": "68bc688843394c36b2069e2944bc434c9f0307a6aafbc1920e26aaa049a8e120",
+          "5:85": "a7d85d1297407e3d7167b8f480d75acbfba1d2167b9887b8d9c553678d0b6646",
+          "5:145": "2f14b857780730c357af35cc514bc239b3381158b61ba7ade5462734f61c5c20",
+          "5:205": "0b4b91090b502c48c9bb8caea5cd35ce7504fe3dc81ff8167205ff7187fcf7a3",
+          "5:265": "f4d20bfae53c729ff08c5569469db36d17511db4fddca5c81ad4f5461a99f433",
+          "5:325": "f2cab5b4d12269f39186ba509d8bd1c544499d1c1273a4dec31ce03f0dcaa66c",
+          "5:385": "fce4e8de27c0be908262ead57df932fad9a5a4f55874ffe0436d7a368e368a9a",
+          "6:92": "1594fc81a0e4451866174619c030af2272e0fb730e6f69b28c3ffb059fde1820",
+          "6:152": "784f882612dadab4da975412e2d143ae82331faac37172c501e323d305affbc0",
+          "6:212": "0889fd69ad0474d718c3d0acd79c1beb9cf776ff2b2809199f61792081fdecb4",
+          "6:272": "20e60f2029f8909abb9b4928b4af1a3ac385a58adc6b75faa1b6c51e90fc4672",
+          "6:332": "560b47923072a6dd5d5d3d0acb1c98a70f29e2d21d5c5e8728c6ac7b3bff48fe",
+          "6:392": "9894e54873fa536bcc79bd7afa152f52cb3387acd3650e303317b08956e9f56a"
+        }
+      },
+      "edits4": {
+        "shared_tok_s": [
+          527.59,
+          549.42,
+          576.59,
+          539.17,
+          514.11,
+          543.24
+        ],
+        "mean": 541.69,
+        "median": 541.2,
+        "hashes": {
+          "1:57": "52a3e96023ee6ceaa216b98680532e7f972d735a3bb97118d8e00eeea556ddb3",
+          "1:117": "14dd0c9007fb1cb4e5c87ded0764d401aa9c4464c355f8269b89f5535dc4e098",
+          "1:177": "afbabb684551df5aa8f4e3b7d0867376ede3b5b48478584ee2d4773b4fe9ea24",
+          "1:237": "e84abfb102588de670b26bdcf9f9626666fed354d6f6ea363383216c77a92d98",
+          "2:64": "21307e4a4b506b231b09f5833efc92cd3e036a31cbac6c3713868168cf00d1c0",
+          "2:124": "ffd0bcacec5c2dca5f7648f3f62e3e4ac91f90daa676a664532ac7db6e64f93c",
+          "2:184": "651813c1dfb075ac44dbee9338a9b3e76c4a40ec168ad42d6cbcc258fb4ecdfa",
+          "2:244": "00051dd14b6cdce797fce9bc82136d804d27d93c0d6df8dbd3d9ad33a371261a",
+          "3:71": "f18d20c6fb276c4efe6bc8fb1423f5be4b111c47abc7a90b8932177e1de76396",
+          "3:131": "8aedc1f050d934202da9adb7b3713ef0056c0b8cbd0aa19618dd25c0a41f7033",
+          "3:191": "278767ab4ffd72719dc026eb0a21e1fe16710d6b399af86e5d94389807d8e6ff",
+          "3:251": "850494ead40c4bab22cf4c9ffa695d635385c75f3ebebf632fdeb024b9aec46b",
+          "4:78": "39fbd21f59c43df79a55e73f201ef66d5cfab6cbd5353dafc4d9d5c946dd281e",
+          "4:138": "c021e544618e738c956fd88c5579b1710bcc40e625c356bccb12bfe28eb84d71",
+          "4:198": "23f23eb9bb36da2a36836224dd2b515c2fed2df193ccb7d766a6b14a1e772b21",
+          "4:258": "4039a07ade23568bc811d92cbb5e3beea54f127a0d9cb84f2acea8115fb461e1",
+          "5:85": "a7d85d1297407e3d7167b8f480d75acbfba1d2167b9887b8d9c553678d0b6646",
+          "5:145": "2f14b857780730c357af35cc514bc239b3381158b61ba7ade5462734f61c5c20",
+          "5:205": "0b4b91090b502c48c9bb8caea5cd35ce7504fe3dc81ff8167205ff7187fcf7a3",
+          "5:265": "f4d20bfae53c729ff08c5569469db36d17511db4fddca5c81ad4f5461a99f433",
+          "6:92": "1594fc81a0e4451866174619c030af2272e0fb730e6f69b28c3ffb059fde1820",
+          "6:152": "784f882612dadab4da975412e2d143ae82331faac37172c501e323d305affbc0",
+          "6:212": "0889fd69ad0474d718c3d0acd79c1beb9cf776ff2b2809199f61792081fdecb4",
+          "6:272": "20e60f2029f8909abb9b4928b4af1a3ac385a58adc6b75faa1b6c51e90fc4672"
+        }
+      },
+      "parity": [
+        {
+          "seed": 81143,
+          "words": 1960,
+          "prompt_tokens": 6241,
+          "prompt_sha256": "0af17f129e2da3ced2d87dde0e54a0e98bf6781e2912cdb23ef4a242c6163c12",
+          "output": 28,
+          "finish": "stop",
+          "ttft_s": 0.6613704119954491,
+          "total_s": 0.932905869995011,
+          "input_tok_s": 9436.466897831142,
+          "reasoning_sha256": "9c67a4994c4b5dd366b8ef4b8d8cd3b8c98d1a017d13b6744b64126ad3eb4843",
+          "reused": 0,
+          "passed": true,
+          "terminal": true,
+          "requests_started": 1,
+          "logical_active": 0,
+          "answer_graded": false,
+          "content_sha256": "069d87fc6aabd7d9947049b9cf5010cfddfb6b162752b04483b1f88434643264"
+        },
+        {
+          "seed": 81144,
+          "words": 19000,
+          "prompt_tokens": 60003,
+          "prompt_sha256": "f644e1e2c159f23942e8eaff0d045036f5242d36e2702caaf4bba8844e653256",
+          "output": 29,
+          "finish": "stop",
+          "ttft_s": 5.095594087993959,
+          "total_s": 5.3521018899919,
+          "input_tok_s": 11775.466994393595,
+          "reasoning_sha256": "54c05b0ea77b4166f14f2d93271c87d2b40066c5c2972d7956bb39fe480ec3f6",
+          "reused": 0,
+          "passed": true,
+          "terminal": true,
+          "requests_started": 1,
+          "logical_active": 0,
+          "answer_graded": false,
+          "content_sha256": "81f3007b1709839072e5cdd1f1b2fa08f7ceb7a9e4dd47f84fb5cc1209984490"
+        },
+        {
+          "seed": 81145,
+          "words": 62000,
+          "prompt_tokens": 195796,
+          "prompt_sha256": "144479eb3fd4253ffe72345db7c625b67b21c13be291a496be72e51a9be4d962",
+          "output": 29,
+          "finish": "stop",
+          "ttft_s": 16.437676781002665,
+          "total_s": 16.727971753003658,
+          "input_tok_s": 11911.415622083843,
+          "reasoning_sha256": "925c7fb8327cc0fd1c0305f689773dbf6488c8b7e13575ed7bcf5baf01fcd9a4",
+          "reused": 0,
+          "passed": true,
+          "terminal": true,
+          "requests_started": 1,
+          "logical_active": 0,
+          "answer_graded": false,
+          "content_sha256": "44e53e1297fdc08ac2bf9de3c62ff38050001f32f7acc358ad491ef1f1bb61fe"
+        }
+      ],
+      "essays": [
+        {
+          "sha256": "7ea92e803f40aec08ba875d6ef6e348b26a9aed98f1ba83d6f30e49f7117a97b",
+          "usage": {
+            "prompt_tokens": 48,
+            "completion_tokens": 405,
+            "total_tokens": 453
+          }
+        },
+        {
+          "sha256": "61a23986a2a74c488879d4339505e1e2129ab679730d995f3a06b093b05fe7be",
+          "usage": {
+            "prompt_tokens": 47,
+            "completion_tokens": 422,
+            "total_tokens": 469
+          }
+        }
+      ],
+      "kernel_faults": [],
+      "mixed_client_wall_s": 481.287,
+      "all_client_phases_wall_s": {
+        "mixed100": 122.778,
+        "mixed400": 358.509,
+        "edits": 129.372,
+        "edits4": 78.589,
+        "parity": 23.183
+      },
+      "all_client_phases_total_s": 712.431
     }
   ],
   "regression_tests": {
@@ -1179,5 +1446,78 @@
         }
       }
     }
+  },
+  "timing": "client_wall_s measures from creation of the empty client stderr file immediately before process launch to the final flushed JSONL record, on the same host clock. It includes prompt construction, cold prime, TTFT and complete decode waves. mixed_client_wall_s sums the two client invocations and excludes boot, essays and edit tests. Per-wave aggregate_tok_s is the client\u2019s shared decode-window metric.",
+  "matched_comparison": {
+    "mixed100": {
+      "pair": [
+        224.0,
+        201.1
+      ],
+      "delta_percent": -10.22,
+      "same_tokens_in_each_wave": true
+    },
+    "mixed400": {
+      "pair": [
+        201.25,
+        225.65
+      ],
+      "delta_percent": 12.12,
+      "same_tokens_in_each_wave": true
+    },
+    "edits4": {
+      "pair_mean": [
+        513.68,
+        541.69
+      ],
+      "delta_percent": 5.45,
+      "measured_outputs": 24,
+      "hash_matches": 24,
+      "hash_mismatch_cases": []
+    },
+    "edits": {
+      "pair_mean": [
+        503.19,
+        542.72
+      ],
+      "delta_percent": 7.86,
+      "measured_outputs": 36,
+      "hash_matches": 36,
+      "hash_mismatch_cases": []
+    },
+    "parity": [
+      {
+        "tokens": 6241,
+        "ttft_s": [
+          0.7008297580032377,
+          0.6613704119954491
+        ],
+        "content_match": true,
+        "reasoning_match": true
+      },
+      {
+        "tokens": 60003,
+        "ttft_s": [
+          4.803615381009877,
+          5.095594087993959
+        ],
+        "content_match": true,
+        "reasoning_match": true
+      },
+      {
+        "tokens": 195796,
+        "ttft_s": [
+          15.383796095993603,
+          16.437676781002665
+        ],
+        "content_match": true,
+        "reasoning_match": true
+      }
+    ],
+    "essay_hashes_match": true,
+    "arms": [
+      "first-final-1g",
+      "async-staging-1g"
+    ]
   }
 }
