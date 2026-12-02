@@ -135,11 +135,6 @@ unsigned *g_arrive[8] = {};
 
 }  // namespace
 
-// The sole inference worker calls this between execution phases. A completed
-// CPU job has a wait and acknowledgment queued on the device stream. The
-// subsequent device drain also waits for the CPU to post its done flag.
-extern "C" bool ds_cpuexp_unjoined_job() { return pending_job.slot >= 0; }
-
 extern "C" int ds_cpuexp_init(const char *path, const int *cpus, int ncpus, int max_T, int prec) {
     if (g.rt) return 0;
     g.lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);

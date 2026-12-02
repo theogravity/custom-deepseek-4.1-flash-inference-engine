@@ -6,12 +6,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <cstdlib>
 #include <vector>
 
-extern "C" int ds_alloc_f32_mode(int device, float **out, size_t n, bool pooled);
-extern "C" int ds_free_scratch_batch(int device, void **ptrs, size_t count);
+extern "C" int ds_alloc_f32(int device, float **out, size_t n);
 extern "C" void ds_free(int device, void *ptr);
 
 namespace {
@@ -75,9 +73,9 @@ struct Stream {
     Stream &operator=(const Stream &) = delete;
 };
 
-float *allocate(int device, bool pooled) {
+float *allocate(int device) {
     float *ptr = nullptr;
-    CUDA(static_cast<cudaError_t>(ds_alloc_f32_mode(device, &ptr, Words, pooled)));
+    CUDA(static_cast<cudaError_t>(ds_alloc_f32(device, &ptr, Words)));
     require(ptr != nullptr, "ds_alloc_f32 returned a null pointer");
     return ptr;
 }
@@ -106,7 +104,7 @@ struct Result {
 };
 
 Result trial(const Stream &writer, const Stream &reader, unsigned char original,
-             unsigned char replacement, bool source_pooled, bool next_pooled, bool mixed_batch) {
+             unsigned char replacement) {
     const int owner = writer.device;
     const int consumer = reader.device;
     std::printf("starting trial owner=%d reader=%d canary=0x%02x\n",
@@ -118,8 +116,7 @@ Result trial(const Stream &writer, const Stream &reader, unsigned char original,
     CUDA(cudaMalloc(&snapshot, Bytes));
     CUDA(cudaEventCreateWithFlags(&read_done, cudaEventDisableTiming));
 
-    float *source = allocate(owner, source_pooled);
-    float *companion = mixed_batch ? allocate(owner, !source_pooled) : nullptr;
+    float *source = allocate(owner);
     // The first use is on a registered nonblocking stream, with no
     // allocation event or synchronization supplied by the caller.
     CUDA(cudaMemsetAsync(source, original, Bytes, writer.value));
@@ -142,17 +139,12 @@ Result trial(const Stream &writer, const Stream &reader, unsigned char original,
 
     const uintptr_t source_address = reinterpret_cast<uintptr_t>(source);
     const bool pending_before_free = pending(read_done);
-    if (mixed_batch) {
-        void *ptrs[] = {source, companion};
-        require(ds_free_scratch_batch(owner, ptrs, 2) == 0, "mixed scratch retirement failed");
-    } else {
-        ds_free(owner, source);
-    }
+    ds_free(owner, source);
     int current = -1;
     CUDA(cudaGetDevice(&current));
     require(current == consumer, "ds_free changed the caller's device");
     const bool pending_after_free = pending(read_done);
-    float *next_ptr = allocate(owner, next_pooled);
+    float *next_ptr = allocate(owner);
     CUDA(cudaMemsetAsync(next_ptr, replacement, Bytes, writer.value));
     CUDA(cudaStreamSynchronize(writer.value));
 
@@ -169,7 +161,7 @@ Result trial(const Stream &writer, const Stream &reader, unsigned char original,
     bool reused = reinterpret_cast<uintptr_t>(next_ptr) == source_address;
     std::vector<float *> additional;
     for (int i = 0; i < 8 && !reused; ++i) {
-        float *ptr = allocate(owner, source_pooled);
+        float *ptr = allocate(owner);
         additional.push_back(ptr);
         reused = reinterpret_cast<uintptr_t>(ptr) == source_address;
         if (reused) {
@@ -191,8 +183,7 @@ Result trial(const Stream &writer, const Stream &reader, unsigned char original,
 int main() {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::puts("Starting CUDA allocation lifetime probe");
-    require(ds_async_transients(), "run with DS4_ASYNC_TRANSIENTS=1 or 2");
-    const bool hybrid = std::strcmp(std::getenv("DS4_ASYNC_TRANSIENTS"), "2") == 0;
+    require(ds_async_transients(), "run with DS4_ASYNC_TRANSIENTS=1");
     int count = 0;
     CUDA(cudaGetDeviceCount(&count));
     require(count == 2, "make exactly two inference GPUs visible");
@@ -200,12 +191,6 @@ int main() {
         int capable = 0;
         CUDA(cudaDeviceCanAccessPeer(&capable, device, 1 - device));
         require(capable, "inference GPU pair does not support peer access in both directions");
-        if (hybrid) {
-            CUDA(cudaSetDevice(device));
-            auto status = cudaDeviceEnablePeerAccess(1 - device, 0);
-            if (status == cudaErrorPeerAccessAlreadyEnabled) cudaGetLastError();
-            else CUDA(status);
-        }
     }
     bool all_paths_overlapped = true;
     bool all_paths_recycled = true;
@@ -216,15 +201,8 @@ int main() {
         for (const Stream *reader : {&local, &peer}) {
             bool overlapped = false;
             bool recycled = false;
-            for (int i = 0; i < (hybrid ? 4 : 3); ++i) {
-                const bool source_pooled = !hybrid || i % 2 != 0;
-                const Result result = trial(writer, *reader, 0x17 + i, 0xc0 + i, source_pooled,
-                                            !hybrid || !source_pooled, hybrid && i >= 2);
-                if (hybrid) {
-                    require(result.overlapping_retirement, "hybrid trial did not overlap a pending reader");
-                    std::printf("hybrid owner=%d reader=%d pooled_source=%d mixed_batch=%d pass\n",
-                                owner, reader->device, source_pooled, i >= 2);
-                }
+            for (int i = 0; i < 3; ++i) {
+                const Result result = trial(writer, *reader, 0x17 + i, 0xc0 + i);
                 overlapped |= result.overlapping_retirement;
                 recycled |= result.recycled_address;
             }

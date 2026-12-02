@@ -9,17 +9,8 @@
 #include <vector>
 #include <utility>
 
-extern "C" int ds_hybrid_finish_retire(int, bool);
-extern "C" int ds_hybrid_quiesce(int, int);
-extern "C" int ds_scratch_snapshot(int device, void **event);
-extern "C" int ds_scratch_wait(void *event);
-extern "C" int ds_scratch_query(void *event, bool *ready);
-extern "C" void ds_scratch_destroy(void *event);
 extern "C" void ds_free(int device, void *ptr);
 extern "C" int ds_slot_pool_release(int device, const int *devices, int count, size_t *free);
-extern "C" int ds_alloc_f32_mode(int, float **, size_t, bool);
-extern "C" int ds_free_scratch_batch(int, void **, size_t);
-extern "C" int ds_collect_plain_pressure(int);
 extern "C" int ds_alloc_f32(int, float **, size_t);
 extern "C" int ds_slot_alloc(int, void **, size_t);
 extern "C" int ds_slot_try_alloc(int, void **, size_t, bool *);
@@ -50,7 +41,6 @@ cudaError_t pending[2] = {};
 bool reject_pool = false, reject_publication = false;
 int device = 0, allocation = 0, fail = -1, transfers = 0, launches = 0, drains = 0;
 bool fail_push = false, fail_free = false, fail_join = false, fail_drain = false;
-cudaError_t next_sync = cudaSuccess;
 bool track_copies = false;
 int copy_attempt = 0, fail_copy = -1, fail_record = -1;
 cudaStream_t transfer_stream = nullptr;
@@ -60,8 +50,6 @@ int join_waits = 0, mailbox_ops = 0, event_drains = 0;
 std::unordered_map<void *, int> owners;
 std::unordered_map<void *, int> ready;
 int clocks[2] = {};
-int fail_sync_device = -1, trims = 0;
-std::vector<int> synced_devices;
 cudaStream_t launching = nullptr;
 int &clock(cudaStream_t stream) { return stream ? ready[stream] : clocks[device]; }
 cudaError_t alloc(void **ptr, size_t size) {
@@ -95,7 +83,6 @@ cudaError_t __wrap_cudaMemGetInfo(size_t *available, size_t *total) { *available
 cudaError_t __wrap_cudaMemPoolGetAttribute(cudaMemPool_t, cudaMemPoolAttr, void *value) {
     *static_cast<unsigned long long *>(value) = 0; return cudaSuccess;
 }
-cudaError_t __wrap_cudaMemPoolTrimTo(cudaMemPool_t, size_t target) { assert(target == 0); ++mock::trims; return cudaSuccess; }
 cudaError_t __wrap_cudaMemPoolSetAttribute(cudaMemPool_t, cudaMemPoolAttr, void *) { return cudaSuccess; }
 cudaError_t __wrap_cudaMemPoolSetAccess(cudaMemPool_t, const cudaMemAccessDesc *, size_t) { return cudaSuccess; }
 cudaError_t __wrap_cudaMalloc(void **out, size_t size) { return mock::alloc(out, size); }
@@ -110,7 +97,7 @@ cudaError_t __wrap_cudaEventDestroy(cudaEvent_t e) { return mock::release(e); }
 cudaError_t __wrap_cudaStreamCreateWithFlags(cudaStream_t *s, unsigned) { return mock::alloc((void **)s, 1); }
 cudaError_t __wrap_cudaStreamDestroy(cudaStream_t s) { return mock::release(s); }
 cudaError_t __wrap_cudaEventQuery(cudaEvent_t) { return cudaSuccess; }
-cudaError_t __wrap_cudaEventSynchronize(cudaEvent_t) { ++mock::event_drains; return std::exchange(mock::next_sync, cudaSuccess); }
+cudaError_t __wrap_cudaEventSynchronize(cudaEvent_t) { ++mock::event_drains; return cudaSuccess; }
 cudaError_t __wrap_cudaEventRecord(cudaEvent_t e, cudaStream_t s) {
     if (mock::track_copies && s == mock::transfer_stream && mock::copy_attempt == mock::fail_record) return cudaErrorInvalidValue;
     if (mock::fail_join && e == publishers[0].join) return cudaErrorInvalidValue;
@@ -120,11 +107,7 @@ cudaError_t __wrap_cudaStreamWaitEvent(cudaStream_t s, cudaEvent_t e, unsigned) 
     if (e == publishers[0].join) ++mock::join_waits;
     mock::clock(s) = std::max(mock::clock(s), mock::ready[e]); return cudaSuccess;
 }
-cudaError_t __wrap_cudaDeviceSynchronize() {
-    ++mock::drains;
-    mock::synced_devices.push_back(mock::device);
-    return mock::device == mock::fail_sync_device ? cudaErrorUnknown : cudaSuccess;
-}
+cudaError_t __wrap_cudaDeviceSynchronize() { ++mock::drains; return cudaSuccess; }
 cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t stream) {
     ++mock::drains;
     if (mock::reject_publication) return cudaErrorMemoryAllocation;
@@ -213,69 +196,6 @@ static void pooled_collect_errors() {
 }
 
 int main(int argc, char **argv) {
-    if (argc > 1 && std::strcmp(argv[1], "scratch-transition") == 0) {
-        mock::device = 1;
-        assert(ds_hybrid_quiesce(1, 0) == 0);
-        assert((mock::synced_devices == std::vector<int>{1, 0}) && mock::device == 1);
-        assert(ds_hybrid_finish_retire(0, false) == 0 && mock::trims == 0 && mock::device == 1);
-        assert(ds_hybrid_finish_retire(0, true) == 0 && mock::trims == 1 && mock::device == 1);
-        mock::synced_devices.clear();
-        pending_job = {3, 1, nullptr};
-        assert(ds_hybrid_quiesce(1, 0) != 0);
-        assert(pending_job.slot == 3 && mock::synced_devices.empty());
-        pending_job = {};
-        assert(ds_hybrid_quiesce(1, 0) != 0 && mock::synced_devices.empty());
-        return 0;
-    }
-    if (argc > 1 && std::strcmp(argv[1], "scratch-transition-error") == 0) {
-        mock::device = 1;
-        mock::fail_sync_device = 0;
-        assert(ds_hybrid_quiesce(1, 0) != 0 && mock::device == 1);
-        assert((mock::synced_devices == std::vector<int>{1, 0}));
-        mock::fail_sync_device = -1;
-        assert(ds_hybrid_quiesce(1, 0) != 0 && mock::synced_devices.size() == 2);
-        return 0;
-    }
-    if (argc > 1 && std::strcmp(argv[1], "scratch-wait-error") == 0) {
-        void *fence = nullptr;
-        assert(ds_scratch_snapshot(0, &fence) == 0);
-        mock::next_sync = cudaErrorInvalidValue;
-        assert(ds_scratch_wait(fence) == -1);
-        assert(mock::next_sync == cudaSuccess);
-        assert(ds_scratch_wait(fence) == -1);
-        assert(mock::event_drains == 1);
-        bool ready = true;
-        assert(ds_scratch_query(fence, &ready) == -1 && !ready);
-        ds_scratch_destroy(fence);
-        return 0;
-    }
-    if (argc > 1 && std::strcmp(argv[1], "hybrid-scratch") == 0) {
-        using namespace mock;
-        assert(ds_async_transients());
-        float *plain = nullptr, *pooled = nullptr;
-        for (int owner : {0, 1}) {
-            assert(ds_alloc_f32_mode(owner, &plain, 64, false) == 0);
-            assert(ds_alloc_f32_mode(owner, &pooled, 64, true) == 0);
-            assert(plain && pooled && plain != pooled);
-            device = 1 - owner; // drop from the other GPU while both origins are live
-            void *mixed[] = {plain, pooled};
-            assert(ds_free_scratch_batch(owner, mixed, 2) == 0 && device == 1 - owner);
-            assert(pool_idle == pooled && owners.count(plain));
-            device = owner;
-            assert(ds_collect_plain_pressure(owner) == 0 && !owners.count(plain));
-            assert(release(pool_idle) == cudaSuccess); pool_idle = nullptr;
-            assert(ds_alloc_f32_mode(owner, &pooled, 64, true) == 0);
-            assert(ds_alloc_f32_mode(owner, &plain, 64, false) == 0);
-            device = 1 - owner;
-            ds_free(owner, pooled);
-            assert(pool_idle == pooled && device == 1 - owner);
-            ds_free(owner, plain);
-            assert(!owners.count(plain) && device == 1 - owner);
-            device = owner;
-            assert(release(pool_idle) == cudaSuccess); pool_idle = nullptr;
-        }
-        return 0;
-    }
     if (argc > 1 && std::strcmp(argv[1], "slot-pressure") == 0) {
         using namespace mock;
         // Stream initialization is cached by call_once. A setup OOM must

@@ -311,7 +311,7 @@ unsafe extern "C" {
     fn ds_slot_pool_release(device: i32, devices: *const i32, n: i32, free: *mut usize) -> i32;
     fn cudaSetDevice(device: i32) -> i32;
     fn cudaDeviceSynchronize() -> i32;
-    fn ds_alloc_f32_mode(device: i32, out: *mut *mut f32, len: usize, pooled: bool) -> i32;
+    fn ds_alloc_f32(device: i32, out: *mut *mut f32, len: usize) -> i32;
     fn ds_free(device: i32, ptr: *mut c_void);
     fn ds_moe_peer_begin(link: *mut *mut c_void, primary: i32, peer: i32) -> i32;
     fn ds_prompt_desc_prepare(device: i32, batch: i32, bytes: *mut usize) -> i32;
@@ -530,15 +530,6 @@ enum Pressure {
 }
 
 impl Pressure {
-    fn transient(bytes: usize, pooled: bool, hybrid: bool, retry_failed: bool) -> (Self, usize) {
-        if pooled || hybrid {
-            // Hybrid plain pointers also share a checked reader registry. On
-            // measured shortfall reclaim its idle index before expert slots.
-            (Self::Pool { retry_failed }, bytes)
-        } else {
-            (Self::Plain { reclaim: 0 }, bytes.saturating_add(64 << 20))
-        }
-    }
     fn target(self, bytes: usize, first_free: usize) -> usize {
         let margin = 64 << 20;
         match self {
@@ -582,7 +573,6 @@ pub(crate) fn reclaim_rank_headroom(
 
 #[derive(Default)]
 pub struct MoeCache {
-    scratch_phase: crate::runtime::ScratchPhase,
     pub(crate) execution_devices: Vec<i32>,
     pub(crate) reclaimable: HashMap<i32, IdlePool>,
     devices: HashMap<i32, DeviceCache>,
@@ -598,13 +588,6 @@ struct Metrics {
 }
 
 impl MoeCache {
-    pub(crate) fn enter_hybrid(&self, warm: bool) -> crate::runtime::ScratchPhaseGuard {
-        self.scratch_phase.enter(warm)
-    }
-    pub(crate) fn pooled_scratch(&self) -> bool {
-        crate::runtime::scratch_mode().pooled(self.scratch_phase.warm())
-    }
-
     /// Called once per scheduler step: whether any resident request decodes.
     pub(crate) fn set_decoders_active(&mut self, active: bool) {
         for cache in self.devices.values_mut() {
@@ -683,7 +666,6 @@ impl MoeCache {
             std::collections::hash_map::Entry::Occupied(v) => v.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => {
                 let mut cache = DeviceCache::new(device)?;
-                cache.scratch_phase = self.scratch_phase.clone();
                 if !self.execution_devices.is_empty() {
                     cache.execution_devices.clone_from(&self.execution_devices);
                 }
@@ -699,9 +681,13 @@ impl MoeCache {
         &mut self, device: i32, bytes: usize, resource: &'static str, pooled: bool, retry_failed: bool,
     ) -> Result<bool> {
         let cache = self.device(device)?;
-        let (pressure, target) = Pressure::transient(bytes, pooled,
-            crate::runtime::scratch_mode() == crate::runtime::ScratchMode::Hybrid, retry_failed);
-        cache.release_pressure(resource, target, pressure, u64::MAX)
+        if pooled {
+            cache.release_pressure(resource, bytes, Pressure::Pool { retry_failed }, u64::MAX)
+        } else {
+            // Ordinary malloc needs physical bytes. The preflight has already
+            // reclaimed idle buffers; drain all execution devices before eviction.
+            cache.release_pressure(resource, bytes.saturating_add(64 << 20), Pressure::Plain { reclaim: 0 }, u64::MAX)
+        }
     }
     /// Make room before an uncached dense projection uploads its resident
     /// weight and conversion buffers. Freeing a slot waits for pending uses.
@@ -711,7 +697,7 @@ impl MoeCache {
 
     /// ds_alloc_f32 uses the default CUDA pool when async transients are enabled.
     pub(crate) fn reserve_transient(&mut self, device: i32, bytes: usize) -> Result<()> {
-        self.reserve_storage(device, bytes, self.pooled_scratch())
+        self.reserve_storage(device, bytes, crate::runtime::async_transients())
     }
 
     fn reserve_storage(&mut self, device: i32, bytes: usize, pooled: bool) -> Result<()> {
@@ -968,7 +954,6 @@ impl Drop for PendingSlot {
 unsafe impl Send for DeviceCache {}
 
 struct DeviceCache {
-    scratch_phase: crate::runtime::ScratchPhase,
     execution_devices: Vec<i32>,
     idle_pool: Option<IdlePool>,
     device: i32,
@@ -1094,7 +1079,6 @@ impl DeviceCache {
         };
         let recipe_prefill = recipe_prefill_enabled()?;
         Ok(Self {
-            scratch_phase: Default::default(),
             execution_devices: vec![device],
             idle_pool: None,
             recipe_prefill,
@@ -1299,32 +1283,6 @@ impl DeviceCache {
         let Some(victim) = victim else { return Ok(None) };
         wait(self.device)?;
         Ok(Some(self.remove_victim(victim)?.0))
-    }
-
-    // Capacity already requires an eviction. Keep its address only when this
-    // exact victim by itself makes room, preserving the cache's eviction order.
-    fn capacity_replacement(
-        &mut self, slot_bytes: usize, capacity: usize, group_start: u64,
-        mode: crate::runtime::ScratchMode, wait: impl FnOnce(i32) -> Result<()>,
-    ) -> Result<Option<usize>> {
-        if mode != crate::runtime::ScratchMode::Hybrid || self.scratch_phase.warm() {
-            return Ok(None);
-        }
-        let budget = capacity.saturating_mul(slot_bytes);
-        if self.resident_bytes > budget || slot_bytes <= budget - self.resident_bytes {
-            return Ok(None);
-        }
-        let Some(victim) = self.eviction_candidate(group_start) else { return Ok(None) };
-        let (_, _, key) = victim;
-        if key.2.bytes() != slot_bytes { return Ok(None); }
-        wait(self.device).context("retiring expert-slot capacity victim")?;
-        let (slot, _) = self.remove_victim(victim)?;
-        static REUSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = REUSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        if n.is_power_of_two() {
-            eprintln!("MoE capacity replacement device={} requested_bytes={slot_bytes} reuse_count={n}", self.device);
-        }
-        Ok(Some(slot))
     }
 
     // An allocator can reject a slot even when aggregate pool/driver bytes
@@ -1593,9 +1551,8 @@ impl DeviceCache {
             }
             let mut raw: *mut f32 = ptr::null_mut();
             let device = self.device;
-            let pooled = crate::runtime::scratch_mode().pooled(self.scratch_phase.warm());
             self.allocation("decode-descriptors", bytes, self.clock, || unsafe {
-                ds_alloc_f32_mode(device, &mut raw, bytes.div_ceil(4), pooled)
+                ds_alloc_f32(device, &mut raw, bytes.div_ceil(4))
             })?;
             self.desc = raw as *mut c_void;
             self.desc_bytes = bytes;
@@ -1622,8 +1579,7 @@ impl DeviceCache {
         let Some(&src) = cold_experts().get(&key) else {
             return Ok(());
         };
-        let mut reuse = self.capacity_replacement(SLOT_BYTES, capacity, group_start,
-            crate::runtime::scratch_mode(), crate::runtime::ScratchFence::wait)?;
+        let mut reuse = None;
         while self.resident_bytes + SLOT_BYTES > capacity * SLOT_BYTES && self.has_evictable() {
             let Ok((old, bytes)) = self.evict_slot(group_start) else {
                 break;
@@ -1858,10 +1814,9 @@ impl DeviceCache {
         // Check all sizes before passing mmap pointers over FFI.
         let parts = checkpoint_parts(weights, key)?;
         let slot_bytes = key.2.bytes();
+        let mut reuse = None;
         let t = crate::runtime::phase::start();
         crate::runtime::phase::count(crate::runtime::phase::UPLOAD_COUNT);
-        let mut reuse = self.capacity_replacement(slot_bytes, capacity, group_start,
-            crate::runtime::scratch_mode(), crate::runtime::ScratchFence::wait)?;
         while self.resident_bytes + slot_bytes > capacity * slot_bytes && self.has_evictable() {
             let Ok((old, bytes)) = self.evict_slot(group_start) else {
                 break;
@@ -2203,7 +2158,7 @@ fn wide_stage() -> bool {
 /// `DS4_FULL_TAIL_ROWS` (default 8192): prompts with fewer new tokens run
 /// their expert layers on full-format slots (see `set_prompt_full_path`).
 /// 0 disables the full-slot prompt path.
-pub(crate) fn full_tail_rows() -> usize {
+fn full_tail_rows() -> usize {
     static ROWS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *ROWS.get_or_init(|| {
         std::env::var("DS4_FULL_TAIL_ROWS")
@@ -6305,46 +6260,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "recipe-prefill")]
-    #[test]
-    fn capacity_replacement_fences_only_a_required_matching_cold_victim() -> Result<()> {
-        use crate::runtime::ScratchMode::{Hybrid, Plain, Pooled};
-        let mut cache = DeviceCache::new(0)?;
-        let pinned = Backbone(1).full(0);
-        let victim = Backbone(1).full(1);
-        let group = Backbone(1).full(2);
-        for (age, key) in [(1, pinned), (2, victim), (3, group)] {
-            cache.slots.insert(key, (0, age));
-            cache.eviction_order.insert((0, age, key));
-            cache.resident_bytes += key.2.bytes();
-        }
-        cache.pinned.insert(pinned);
-        let no_wait = |_| panic!("unnecessary victim retirement");
-        for (cap, mode) in [(2, Hybrid), (4, Hybrid), (3, Plain), (3, Pooled)] {
-            assert_eq!(cache.capacity_replacement(SLOT_BYTES, cap, 2, mode, no_wait)?, None);
-        }
-        let warm = cache.scratch_phase.enter(true);
-        assert_eq!(cache.capacity_replacement(SLOT_BYTES, 3, 2, Hybrid, no_wait)?, None);
-        drop(warm);
-        let shard = Key(Backbone(1), 3, SlotFormat::Rank(0));
-        let mut mixed = DeviceCache::new(0)?;
-        mixed.prefill_shard_share = 0.;
-        for (age, key) in [(1, shard), (2, victim)] {
-            mixed.slots.insert(key, (0, age));
-            mixed.eviction_order.insert((0, age, key));
-            mixed.resident_bytes += key.2.bytes();
-        }
-        mixed.rank_bytes = shard.2.bytes();
-        assert_eq!(mixed.capacity_replacement(SLOT_BYTES, 2, 2, Hybrid, no_wait)?, None);
-        assert!(cache.capacity_replacement(SLOT_BYTES, 3, 2, Hybrid, |_| anyhow::bail!("fence")).is_err());
-        assert!(cache.slots.contains_key(&victim));
-        assert_eq!(cache.resident_bytes, 3 * SLOT_BYTES);
-        assert_eq!(cache.capacity_replacement(SLOT_BYTES, 3, 2, Hybrid, |_| Ok(()))?, Some(0));
-        assert!(cache.slots.contains_key(&pinned) && cache.slots.contains_key(&group));
-        assert_eq!(cache.resident_bytes, 2 * SLOT_BYTES);
-        Ok(())
-    }
-
     #[test]
     fn only_proven_malloc_exhaustion_can_end_preload_early() {
         let rejected = slot_result(2, true, "expert-slot", 1, SLOT_BYTES).unwrap_err();
@@ -6377,14 +6292,6 @@ mod tests {
         }
         assert_eq!((measured, idle.get(), index.get()), (3, 64, 32));
         Ok(())
-    }
-
-    #[test]
-    fn hybrid_plain_oom_uses_checked_idle_index_reclamation() {
-        let (pressure, bytes) = Pressure::transient(512, false, true, false);
-        assert!(matches!(pressure, Pressure::Pool { retry_failed: false }));
-        assert_eq!(pressure.target(bytes, 0), 512 + (64 << 20));
-        assert!(matches!(Pressure::transient(512, false, false, false).0, Pressure::Plain { .. }));
     }
 
     #[test]

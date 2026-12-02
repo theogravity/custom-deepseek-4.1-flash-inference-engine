@@ -7,16 +7,13 @@
 #include <cstdio>
 #include <cstdlib>
 
-static int scratch_allocator_mode() {
-    static const int mode = [] {
+bool ds_async_transients() {
+    static const bool on = [] {
         const char *v = std::getenv("DS4_ASYNC_TRANSIENTS");
-        if (v && std::strcmp(v, "2") == 0) return 2;
-        return v && std::strcmp(v, "1") == 0 ? 1 : 0;
+        return v && std::strcmp(v, "1") == 0;
     }();
-    return mode;
+    return on;
 }
-// Lifetime protection is process-wide even when hybrid execution selects plain scratch.
-bool ds_async_transients() { return scratch_allocator_mode() != 0; }
 
 namespace {
 struct Reader {
@@ -174,56 +171,14 @@ extern "C" int ds_scratch_snapshot(int device, void **out) {
     *out = done;
     return 0;
 }
-extern "C" bool ds_cpuexp_unjoined_job();
-extern "C" int ds_hybrid_quiesce(int primary, int peer) {
-    CUDA(lifetime().failure.load());
-    CUDA(remember_failure(ds_cpuexp_unjoined_job() ? cudaErrorInvalidResourceHandle : cudaSuccess,
-                          "unjoined CPU job at scratch transition"));
-    int old;
-    CUDA(remember_failure(cudaGetDevice(&old), "scratch transition device"));
-    auto rc = cudaSuccess;
-    for (int device : {primary, peer}) {
-        rc = cudaSetDevice(device);
-        if (rc == cudaSuccess) rc = cudaDeviceSynchronize();
-        if (rc != cudaSuccess) break;
-    }
-    auto restore = cudaSetDevice(old);
-    CUDA(remember_failure(rc == cudaSuccess ? restore : rc, "drain scratch transition"));
-    CUDA(lifetime().failure.load());
-    return 0;
-}
-
-// Batch retirement enqueues frees on this device's private retire stream.
-extern "C" int ds_hybrid_finish_retire(int device, bool trim_pool) {
-    int old;
-    CUDA(remember_failure(cudaGetDevice(&old), "scratch retirement device"));
-    auto rc = cudaSetDevice(device);
-    if (rc == cudaSuccess) rc = cudaDeviceSynchronize();
-    if (rc == cudaSuccess) rc = cudaError_t(ds_collect_plain_pressure(device));
-    if (rc == cudaSuccess && trim_pool) {
-        cudaMemPool_t pool;
-        rc = cudaDeviceGetDefaultMemPool(&pool, device);
-        if (rc == cudaSuccess) rc = cudaMemPoolTrimTo(pool, 0);
-    }
-    auto restore = cudaSetDevice(old);
-    CUDA(remember_failure(rc == cudaSuccess ? restore : rc, "finish scratch retirement"));
-    return 0;
-}
-
 extern "C" int ds_scratch_wait(void *event) {
-    CUDA(lifetime().failure.load());
     CUDA(remember_failure(cudaEventSynchronize(static_cast<cudaEvent_t>(event)), "wait for scratch readers"));
-    CUDA(lifetime().failure.load());
     return 0;
 }
 extern "C" int ds_scratch_query(void *event, bool *ready) {
-    *ready = false;
-    CUDA(lifetime().failure.load());
     auto rc = cudaEventQuery(static_cast<cudaEvent_t>(event));
-    if (rc == cudaErrorNotReady) return 0;
-    CUDA(remember_failure(rc, "query scratch readers"));
-    CUDA(lifetime().failure.load());
-    *ready = true;
+    *ready = rc == cudaSuccess;
+    if (rc != cudaErrorNotReady) CUDA(rc);
     return 0;
 }
 extern "C" void ds_scratch_destroy(void *event) {
