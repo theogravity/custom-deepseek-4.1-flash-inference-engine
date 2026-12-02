@@ -9,6 +9,7 @@
 #include <vector>
 #include <utility>
 
+extern "C" int ds_hybrid_finish_retire(int, bool);
 extern "C" int ds_hybrid_quiesce(int, int);
 extern "C" int ds_scratch_snapshot(int device, void **event);
 extern "C" int ds_scratch_wait(void *event);
@@ -59,7 +60,7 @@ int join_waits = 0, mailbox_ops = 0, event_drains = 0;
 std::unordered_map<void *, int> owners;
 std::unordered_map<void *, int> ready;
 int clocks[2] = {};
-int fail_sync_device = -1;
+int fail_sync_device = -1, trims = 0;
 std::vector<int> synced_devices;
 cudaStream_t launching = nullptr;
 int &clock(cudaStream_t stream) { return stream ? ready[stream] : clocks[device]; }
@@ -94,6 +95,7 @@ cudaError_t __wrap_cudaMemGetInfo(size_t *available, size_t *total) { *available
 cudaError_t __wrap_cudaMemPoolGetAttribute(cudaMemPool_t, cudaMemPoolAttr, void *value) {
     *static_cast<unsigned long long *>(value) = 0; return cudaSuccess;
 }
+cudaError_t __wrap_cudaMemPoolTrimTo(cudaMemPool_t, size_t target) { assert(target == 0); ++mock::trims; return cudaSuccess; }
 cudaError_t __wrap_cudaMemPoolSetAttribute(cudaMemPool_t, cudaMemPoolAttr, void *) { return cudaSuccess; }
 cudaError_t __wrap_cudaMemPoolSetAccess(cudaMemPool_t, const cudaMemAccessDesc *, size_t) { return cudaSuccess; }
 cudaError_t __wrap_cudaMalloc(void **out, size_t size) { return mock::alloc(out, size); }
@@ -215,11 +217,14 @@ int main(int argc, char **argv) {
         mock::device = 1;
         assert(ds_hybrid_quiesce(1, 0) == 0);
         assert((mock::synced_devices == std::vector<int>{1, 0}) && mock::device == 1);
+        assert(ds_hybrid_finish_retire(0, false) == 0 && mock::trims == 0 && mock::device == 1);
+        assert(ds_hybrid_finish_retire(0, true) == 0 && mock::trims == 1 && mock::device == 1);
+        mock::synced_devices.clear();
         pending_job = {3, 1, nullptr};
         assert(ds_hybrid_quiesce(1, 0) != 0);
-        assert(pending_job.slot == 3 && mock::synced_devices.size() == 2);
+        assert(pending_job.slot == 3 && mock::synced_devices.empty());
         pending_job = {};
-        assert(ds_hybrid_quiesce(1, 0) != 0 && mock::synced_devices.size() == 2);
+        assert(ds_hybrid_quiesce(1, 0) != 0 && mock::synced_devices.empty());
         return 0;
     }
     if (argc > 1 && std::strcmp(argv[1], "scratch-transition-error") == 0) {
