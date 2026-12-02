@@ -35,7 +35,12 @@ inline int attention_error(cudaError_t status, const char *call, int line) {
 struct Buffer {
     void *ptr = nullptr;
     size_t capacity = 0;
-    ~Buffer() { if (ptr) cudaFree(ptr); }
+    cudaEvent_t flash_copied = nullptr, flash_done = nullptr;
+    ~Buffer() {
+        if (ptr) cudaFree(ptr);
+        if (flash_copied) cudaEventDestroy(flash_copied);
+        if (flash_done) cudaEventDestroy(flash_done);
+    }
 
     cudaError_t grow(size_t bytes, size_t preserve = 0, bool exact = false, int *malloc_oom = nullptr) {
         if (bytes <= capacity) return cudaSuccess;
@@ -658,38 +663,24 @@ extern "C" int ds4_attn_flash_pages(int dev, void *scratch, const uint16_t *prio
 }
 extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *queries, int pos, int batch,
         int compressed_rows, const int *picks, int width, const float *sink, float *out, int nheads,
-        const float *freqs);
-// Per-device one-shot: the next fused-rotation flash call reads BF16 queries.
-static bool q_bf16_next[16], o_bf16_next[16];
-// Peer compressed-page store for the next mirror / flash call (`DS4_PEER_PAGES`).
-static uint8_t *peer_pages_next[16], *pages_override[16];
-static int peer_mirrored_next[16];
-extern "C" void ds4_attn_q_bf16_once(int dev) { if (dev >= 0 && dev < 16) q_bf16_next[dev] = true; }
-// The next fused-rotation flash call writes BF16 outputs (exact: they are FP8-quantized).
-extern "C" void ds4_attn_o_bf16_once(int dev) { if (dev >= 0 && dev < 16) o_bf16_next[dev] = true; }
+        const float *freqs, bool q_b16, bool o_b16, uint8_t *store);
 extern "C" int ds4_attn_flash_heads(int dev, void *scratch, const float *queries, int pos, int batch,
         int compressed_rows, const int *picks, int width, const float *sink, float *out, int nheads) {
     return ds4_attn_flash_heads_rot(dev, scratch, queries, pos, batch, compressed_rows, picks, width, sink,
-                                    out, nheads, nullptr);
+                                    out, nheads, nullptr, false, false, nullptr);
 }
 // `freqs` non-null: queries arrive unrotated and outputs leave rotated and
 // quantized (the transform_heads passes are fused into the casts).
 extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *queries, int pos, int batch,
         int compressed_rows, const int *picks, int width, const float *sink, float *out, int nheads,
-        const float *freqs) {
+        const float *freqs, bool q_b16, bool o_b16, uint8_t *store) {
     TRY(cudaSetDevice(dev));
-    const bool q_b16 = dev >= 0 && dev < 16 && q_bf16_next[dev];
-    const bool o_b16 = dev >= 0 && dev < 16 && o_bf16_next[dev];
-    if (dev >= 0 && dev < 16) q_bf16_next[dev] = o_bf16_next[dev] = false;
     if ((q_b16 || o_b16) && !freqs) return (int)cudaErrorInvalidValue;
     auto *buf = static_cast<Buffer *>(scratch);
     FlashWorkspace w(pos,batch,compressed_rows,width,nheads);
     TRY(buf->grow(w.layout.used));
     auto swa = at<uint8_t>(buf,w.swa), compressed = at<uint8_t>(buf,w.compressed);
-    if (dev >= 0 && dev < 16 && pages_override[dev]) {
-        compressed = pages_override[dev];
-        pages_override[dev] = nullptr;
-    }
+    if (store) compressed = store;
     auto q = at<__nv_bfloat16>(buf,w.q), result = at<__nv_bfloat16>(buf,w.result);
     auto si = at<int>(buf,w.swa_ids), ei = at<int>(buf,w.extra_ids);
     auto sl = at<int>(buf,w.swa_len), el = at<int>(buf,w.extra_len);
@@ -716,26 +707,13 @@ extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *que
 // Copy the built pages from the owner's workspace into the peer's, on the
 // owner's stream after the pages were built. `done` gates reuse of the peer
 // workspace: the owner stream waits for the peer's previous heads first.
-// Persistent compressed pages on the peer (`DS4_PEER_PAGES`): the next mirror
-// to `dev` copies only the pages holding rows past `mirrored` into `pages`, and
-// the next flash heads call on `dev` reads its compressed pages from there.
-extern "C" void ds4_attn_peer_pages_once(int dev, void *pages, int mirrored) {
-    if (dev >= 0 && dev < 16) { peer_pages_next[dev] = static_cast<uint8_t *>(pages); peer_mirrored_next[dev] = mirrored; }
-}
 extern "C" size_t ds4_attn_flash_page_bytes(int rows) {
     return size_t((rows + 1 + 63) / 64) * flash_page * flash_record;
 }
 extern "C" int ds4_attn_flash_mirror(int dst_dev, void *dst_scratch, int src_dev, const void *src_scratch,
         int pos, int batch, int compressed_rows, int width, int nheads, cudaEvent_t peer_done,
-        int *dst_picks, const int *src_picks) {
+        int *dst_picks, const int *src_picks, uint8_t *store, int mirrored) {
     FlashWorkspace w(pos,batch,compressed_rows,width,nheads);
-    uint8_t *store = nullptr;
-    int mirrored = 0;
-    if (dst_dev >= 0 && dst_dev < 16) {
-        store = peer_pages_next[dst_dev];
-        mirrored = peer_mirrored_next[dst_dev];
-        peer_pages_next[dst_dev] = nullptr;
-    }
     if (!width) store = nullptr;
     TRY(cudaSetDevice(dst_dev));
     auto *dst = static_cast<Buffer *>(dst_scratch);
@@ -752,7 +730,6 @@ extern "C" int ds4_attn_flash_mirror(int dst_dev, void *dst_scratch, int src_dev
         const size_t end = ds4_attn_flash_page_bytes(compressed_rows);
         if (end > from)
             TRY(cudaMemcpyPeerAsync(store + from, dst_dev, at<uint8_t>(src,w.compressed) + from, src_dev, end - from, ds_stream()));
-        pages_override[dst_dev] = store;
     } else {
         size_t pages = w.q - w.swa; // swa and compressed pages are the leading slices
         TRY(cudaMemcpyPeerAsync(at<uint8_t>(dst,w.swa), dst_dev, at<uint8_t>(src,w.swa), src_dev, pages, ds_stream()));
@@ -766,36 +743,52 @@ extern "C" int ds4_attn_flash_mirror(int dst_dev, void *dst_scratch, int src_dev
 // workspace), copy pages and picks into it, record `copied`. Peer stream: wait
 // for `copied`, run its heads, record `done`. The peer workspace and its
 // pick buffer are persistent; queued copies only write them.
-extern "C" int ds4_attn_flash_peer_rot(int dev, void *scratch, int peer, void *peer_scratch,
-        int pos, int batch, int compressed_rows, const int *picks, int *peer_picks, int width,
-        const float *queries, const float *sink, float *out, int nheads, const float *freqs);
-extern "C" int ds4_attn_flash_peer(int dev, void *scratch, int peer, void *peer_scratch,
-        int pos, int batch, int compressed_rows, const int *picks, int *peer_picks, int width,
-        const float *queries, const float *sink, float *out, int nheads) {
-    return ds4_attn_flash_peer_rot(dev, scratch, peer, peer_scratch, pos, batch, compressed_rows, picks,
-                                   peer_picks, width, queries, sink, out, nheads, nullptr);
+// A partial mirror or heads launch can leave writes on the owner and reads
+// on the peer even when recording the completion event failed.
+extern "C" void ds4_attn_drain_pair(int owner, int peer) {
+    for (int dev : {owner, peer}) {
+        auto rc = cudaSetDevice(dev);
+        if (rc == cudaSuccess) rc = cudaDeviceSynchronize();
+        if (rc != cudaSuccess) {
+            std::fprintf(stderr, "Unable to retire attention on device %d (status=%d)\n", dev, int(rc));
+            std::_Exit(EXIT_FAILURE);
+        }
+    }
+    if (cudaSetDevice(owner) != cudaSuccess) std::_Exit(EXIT_FAILURE);
 }
 extern "C" int ds4_attn_flash_peer_rot(int dev, void *scratch, int peer, void *peer_scratch,
         int pos, int batch, int compressed_rows, const int *picks, int *peer_picks, int width,
-        const float *queries, const float *sink, float *out, int nheads, const float *freqs) {
-    static cudaEvent_t copied[16] = {}, done[16] = {};
+        const float *queries, const float *sink, float *out, int nheads, const float *freqs, bool q_b16, bool o_b16, uint8_t *store, int mirrored);
+extern "C" int ds4_attn_flash_peer(int dev, void *scratch, int peer, void *peer_scratch,
+        int pos, int batch, int compressed_rows, const int *picks, int *peer_picks, int width,
+        const float *queries, const float *sink, float *out, int nheads) {
+    int status = ds4_attn_flash_peer_rot(dev, scratch, peer, peer_scratch, pos, batch, compressed_rows, picks,
+                                   peer_picks, width, queries, sink, out, nheads, nullptr, false, false, nullptr, 0);
+    if (status) ds4_attn_drain_pair(dev, peer);
+    return status;
+}
+extern "C" int ds4_attn_flash_peer_rot(int dev, void *scratch, int peer, void *peer_scratch,
+        int pos, int batch, int compressed_rows, const int *picks, int *peer_picks, int width,
+        const float *queries, const float *sink, float *out, int nheads, const float *freqs, bool q_b16, bool o_b16, uint8_t *store, int mirrored) {
+    auto &copied = static_cast<Buffer *>(scratch)->flash_copied;
+    auto &done = static_cast<Buffer *>(peer_scratch)->flash_done;
     if (dev < 0 || dev >= 16 || peer < 0 || peer >= 16) return int(cudaErrorInvalidDevice);
     TRY(cudaSetDevice(dev));
-    if (!copied[dev]) TRY(cudaEventCreateWithFlags(&copied[dev], cudaEventDisableTiming));
+    if (!copied) TRY(cudaEventCreateWithFlags(&copied, cudaEventDisableTiming));
     TRY(cudaSetDevice(peer));
-    if (!done[peer]) {
-        TRY(cudaEventCreateWithFlags(&done[peer], cudaEventDisableTiming));
-        TRY(cudaEventRecord(done[peer], ds_stream()));
+    if (!done) {
+        TRY(cudaEventCreateWithFlags(&done, cudaEventDisableTiming));
+        TRY(cudaEventRecord(done, ds_stream()));
     }
     if (int e = ds4_attn_flash_mirror(peer, peer_scratch, dev, scratch, pos, batch, compressed_rows, width,
-                                      nheads, done[peer], peer_picks, picks)) return e;
+                                      nheads, done, peer_picks, picks, store, mirrored)) return e;
     TRY(cudaSetDevice(dev));
-    TRY(cudaEventRecord(copied[dev], ds_stream()));
+    TRY(cudaEventRecord(copied, ds_stream()));
     TRY(cudaSetDevice(peer));
-    TRY(cudaStreamWaitEvent(ds_stream(), copied[dev], 0));
+    TRY(cudaStreamWaitEvent(ds_stream(), copied, 0));
     if (int e = ds4_attn_flash_heads_rot(peer, peer_scratch, queries, pos, batch, compressed_rows,
-                                         width ? peer_picks : nullptr, width, sink, out, nheads, freqs)) return e;
-    TRY(cudaEventRecord(done[peer], ds_stream()));
+                                         width ? peer_picks : nullptr, width, sink, out, nheads, freqs, q_b16, o_b16, store)) return e;
+    TRY(cudaEventRecord(done, ds_stream()));
     TRY(cudaSetDevice(dev));
     return 0;
 }
@@ -809,7 +802,7 @@ extern "C" int ds4_attn_flash_rot(int dev, void *scratch, const float *queries, 
         const uint16_t *current, int pos, int batch, const void *cache, int compressed_rows,
         const int *picks, int width, const float *sink, float *out, const float *freqs) {
     if (int e = ds4_attn_flash_pages(dev,scratch,prior,current,pos,batch,cache,compressed_rows,width,heads)) return e;
-    return ds4_attn_flash_heads_rot(dev,scratch,queries,pos,batch,compressed_rows,picks,width,sink,out,heads,freqs);
+    return ds4_attn_flash_heads_rot(dev,scratch,queries,pos,batch,compressed_rows,picks,width,sink,out,heads,freqs,false,false,nullptr);
 }
 #endif
 extern "C" size_t ds4_attn_fp8_query_bytes(int rows) {

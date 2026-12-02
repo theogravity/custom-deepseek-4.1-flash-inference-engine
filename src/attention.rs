@@ -70,9 +70,7 @@ unsafe extern "C" {
         heads: i32,
     ) -> i32;
     #[cfg(feature = "flashinfer-prefill")]
-    fn ds4_attn_q_bf16_once(dev: i32);
-    #[cfg(feature = "flashinfer-prefill")]
-    fn ds4_attn_o_bf16_once(dev: i32);
+    fn ds4_attn_drain_pair(owner: i32, peer: i32);
     #[cfg(feature = "flashinfer-prefill")]
     fn ds4_attn_flash_heads_rot(
         dev: i32,
@@ -87,9 +85,10 @@ unsafe extern "C" {
         out: *mut f32,
         heads: i32,
         freqs: *const f32,
+        q_b16: bool,
+        o_b16: bool,
+        store: *mut c_void,
     ) -> i32;
-    #[cfg(feature = "flashinfer-prefill")]
-    fn ds4_attn_peer_pages_once(dev: i32, pages: *mut c_void, mirrored: i32);
     #[cfg(feature = "flashinfer-prefill")]
     fn ds4_attn_flash_page_bytes(rows: i32) -> usize;
     #[cfg(feature = "flashinfer-prefill")]
@@ -109,6 +108,10 @@ unsafe extern "C" {
         out: *mut f32,
         heads: i32,
         freqs: *const f32,
+        q_b16: bool,
+        o_b16: bool,
+        store: *mut c_void,
+        mirrored: i32,
     ) -> i32;
     #[cfg(feature = "flashinfer-prefill")]
     fn ds4_attn_flash_rot(
@@ -443,6 +446,25 @@ fn prepare_buffer(
         rc = allocate(&mut malloc_oom);
     }
     state_allocation(rc, op)
+}
+
+#[cfg(feature = "flashinfer-prefill")]
+fn checked_flash_pair(
+    pages: impl FnOnce() -> Result<()>,
+    peer_heads: impl FnOnce() -> Result<()>,
+    local_heads: impl FnOnce() -> Result<()>,
+    retire: impl FnOnce(),
+    mirrored: Option<&mut usize>,
+    rows: usize,
+) -> Result<()> {
+    if let Err(error) = pages().and_then(|_| peer_heads()).and_then(|_| local_heads()) {
+        retire();
+        return Err(error);
+    }
+    if let Some(mirrored) = mirrored {
+        *mirrored = rows;
+    }
+    Ok(())
 }
 
 impl Drop for GpuBuffer {
@@ -3390,23 +3412,6 @@ fn apply_span(
         let ring_data = ring.data();
         let work = scratch(rt, needed)?;
         if let Some(half) = &peer {
-            cuda_ok(
-                unsafe {
-                    ds4_attn_flash_pages(
-                        rt.device,
-                        work,
-                        ring_data,
-                        cur_ptr.cast_const().cast(),
-                        window_pos as i32,
-                        batch as i32,
-                        values,
-                        compressed as i32,
-                        width as i32,
-                        local_heads as i32,
-                    )
-                },
-                "FlashInfer prompt attention pages",
-            )?;
             // Queue the peer's copy and heads before the local heads so the
             // two halves run concurrently.
             let mut peer_ids = rt.buffer_on(half.device, (batch * width).max(1))?;
@@ -3417,20 +3422,10 @@ fn apply_span(
             if half.q_b16 || half.o_b16 {
                 require_state!(fused_rot, "BF16 queries/outputs need the fused flash rotation");
             }
-            if half.q_b16 {
-                unsafe {
-                    ds4_attn_q_bf16_once(half.device);
-                    ds4_attn_q_bf16_once(rt.device);
-                }
-            }
-            if half.o_b16 {
-                unsafe {
-                    ds4_attn_o_bf16_once(half.device);
-                    ds4_attn_o_bf16_once(rt.device);
-                }
-            }
             // Persistent peer pages: send only the pages with new rows.
             let store_owner = group.filter(|_| peer_pages() && width != 0 && compressed > 0);
+            let mut store = ptr::null_mut();
+            let mut mirrored_rows = 0;
             if let Some((owner, ratio)) = store_owner {
                 use std::sync::atomic::Ordering::Relaxed;
                 let need = unsafe { ds4_attn_flash_page_bytes(compressed as i32) };
@@ -3460,54 +3455,78 @@ fn apply_span(
                 };
                 if let Some(mirrored) = mirrored {
                     let p = state.peer_pages.get_mut(&owner).unwrap();
-                    unsafe { ds4_attn_peer_pages_once(half.device, p.dev.as_mut_ptr().cast(), mirrored as i32) };
-                    p.rows = compressed;
+                    store = p.dev.as_mut_ptr().cast();
+                    mirrored_rows = mirrored as i32;
                 }
             }
-            cuda_ok(
-                unsafe {
-                    ds4_attn_flash_peer_rot(
-                        rt.device,
-                        work,
-                        half.device,
-                        peer_work,
-                        window_pos as i32,
-                        batch as i32,
-                        compressed as i32,
-                        ids,
-                        peer_ids.as_mut_ptr().cast(),
-                        width as i32,
-                        half.q,
-                        peer_sink,
-                        half.out,
-                        (HEADS / 2) as i32,
-                        if fused_rot {
-                            peer_freqs.unwrap_or(ptr::null())
-                        } else {
-                            ptr::null()
-                        },
-                    )
-                },
-                "FlashInfer sparse MLA prompt attention (peer heads)",
-            )?;
-            cuda_ok(
-                unsafe {
-                    ds4_attn_flash_heads_rot(
-                        rt.device,
-                        work,
-                        q_ptr,
-                        window_pos as i32,
-                        batch as i32,
-                        compressed as i32,
-                        ids,
-                        width as i32,
-                        sink,
-                        out_ptr,
-                        local_heads as i32,
-                        if fused_rot { freqs } else { ptr::null() },
-                    )
-                },
-                "FlashInfer sparse MLA prompt attention (local heads)",
+            checked_flash_pair(
+                || cuda_ok(
+                    unsafe {
+                        ds4_attn_flash_pages(
+                            rt.device,
+                            work,
+                            ring_data,
+                            cur_ptr.cast_const().cast(),
+                            window_pos as i32,
+                            batch as i32,
+                            values,
+                            compressed as i32,
+                            width as i32,
+                            local_heads as i32,
+                        )
+                    },
+                    "FlashInfer prompt attention pages",
+                ),
+                || cuda_ok(
+                    unsafe {
+                        ds4_attn_flash_peer_rot(
+                            rt.device,
+                            work,
+                            half.device,
+                            peer_work,
+                            window_pos as i32,
+                            batch as i32,
+                            compressed as i32,
+                            ids,
+                            peer_ids.as_mut_ptr().cast(),
+                            width as i32,
+                            half.q,
+                            peer_sink,
+                            half.out,
+                            (HEADS / 2) as i32,
+                            if fused_rot {
+                                peer_freqs.unwrap_or(ptr::null())
+                            } else {
+                                ptr::null()
+                            },
+                            half.q_b16, half.o_b16, store, mirrored_rows,
+                        )
+                    },
+                    "FlashInfer sparse MLA prompt attention (peer heads)",
+                ),
+                || cuda_ok(
+                    unsafe {
+                        ds4_attn_flash_heads_rot(
+                            rt.device,
+                            work,
+                            q_ptr,
+                            window_pos as i32,
+                            batch as i32,
+                            compressed as i32,
+                            ids,
+                            width as i32,
+                            sink,
+                            out_ptr,
+                            local_heads as i32,
+                            if fused_rot { freqs } else { ptr::null() },
+                            half.q_b16, half.o_b16, ptr::null_mut(),
+                        )
+                    },
+                    "FlashInfer sparse MLA prompt attention (local heads)",
+                ),
+                || unsafe { ds4_attn_drain_pair(rt.device, half.device) },
+                store_owner.and_then(|(owner, _)| state.peer_pages.get_mut(&owner)).map(|p| &mut p.rows),
+                compressed,
             )?;
             drop(peer_ids);
             if pos + batch >= state.prompt_len {

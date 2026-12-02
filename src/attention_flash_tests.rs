@@ -1,3 +1,67 @@
+#[test]
+fn flash_pair_retires_partial_submissions_before_reusing_page_state() {
+    use std::cell::Cell;
+    for failure in [Some(0), Some(1), Some(2), None] {
+        let submitted = Cell::new(0);
+        let pending = Cell::new(false);
+        let mut drains = 0;
+        let mut mirrored = 64;
+        let submit = |step| {
+            assert_eq!(submitted.get(), step);
+            submitted.set(step + 1);
+            pending.set(true);
+            ensure!(failure != Some(step), "injected fault after partial submission");
+            Ok(())
+        };
+        let result = checked_flash_pair(|| submit(0), || submit(1), || submit(2), || {
+            drains += 1;
+            pending.set(false);
+        }, Some(&mut mirrored), 128);
+        if let Some(step) = failure {
+            assert!(result.is_err());
+            assert_eq!((submitted.get(), drains, pending.get(), mirrored), (step + 1, 1, false, 64));
+        } else {
+            assert!(result.is_ok());
+            assert_eq!((submitted.get(), drains, pending.get(), mirrored), (3, 0, true, 128));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires two CUDA devices"]
+fn cuda_flash_pair_error_drains_submitted_owner_and_peer_work() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    unsafe extern "C" {
+        fn cudaSetDevice(device: i32) -> i32;
+        fn cudaLaunchHostFunc(stream: *mut c_void, callback: extern "C" fn(*mut c_void), data: *mut c_void) -> i32;
+    }
+    extern "C" fn finish(data: *mut c_void) {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        unsafe { &*data.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+    let owner: i32 = std::env::var("DS4_TEST_DEVICE")?.parse()?;
+    let peer: i32 = std::env::var("DS4_TEST_PEER")?.parse()?;
+    ensure!(owner != peer, "pair test requires different devices");
+    for failure in [0, 1, 2] {
+        let finished = AtomicUsize::new(0);
+        let mut mirrored = 16;
+        let submit = |step, device| {
+            cuda_ok(unsafe { cudaSetDevice(device) }, "selecting test device")?;
+            cuda_ok(unsafe {
+                cudaLaunchHostFunc(ptr::null_mut(), finish, (&finished as *const AtomicUsize).cast_mut().cast())
+            }, "submitting delayed work")?;
+            ensure!(step != failure, "injected attention failure");
+            Ok(())
+        };
+        let result = checked_flash_pair(|| submit(0, owner), || submit(1, peer), || submit(2, owner),
+            || unsafe { ds4_attn_drain_pair(owner, peer) }, Some(&mut mirrored), 32);
+        assert_eq!(result.unwrap_err().to_string(), "injected attention failure");
+        assert_eq!(finished.load(Ordering::SeqCst), failure + 1);
+        assert_eq!(mirrored, 16);
+    }
+    Ok(())
+}
+
 // The host oracle uses an exactly zero query head and sink, for which the
 // output is the arithmetic mean of visible values plus one zero-valued sink.
 #[test]
