@@ -107,16 +107,17 @@ impl AttentionState {
                 .get(&owner)
                 .context("missing snapshot source")?;
             let (kv, keys, pending) = source_lengths(owner, pos);
+            let (pending_kv, pending_gate) = src.pending_host()?;
             ensure!(
                 src.values.len() == kv
                     && src.keys.len() == keys
-                    && src.pending_kv.len() == pending
-                    && src.pending_gate.len() == pending,
+                    && pending_kv.len() == pending
+                    && pending_gate.len() == pending,
                 "invalid compressed snapshot shape at layer {owner}"
             );
             src.values.append_snapshot(&mut out)?;
             src.keys.append_snapshot(&mut out)?;
-            for x in src.pending_kv.iter().chain(&src.pending_gate) {
+            for x in pending_kv.iter().chain(&pending_gate) {
                 out.extend_from_slice(&x.to_le_bytes());
             }
         }
@@ -223,6 +224,7 @@ impl AttentionState {
                     keys,
                     pending_kv: floats(),
                     pending_gate: floats(),
+                    pending_dev: None,
                 },
             );
         }

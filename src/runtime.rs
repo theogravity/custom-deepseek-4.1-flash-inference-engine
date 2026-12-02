@@ -65,6 +65,7 @@ extern "C" {
     fn ds_fill_bytes(dev: c_int, ptr: *mut c_void, bytes: usize, value: c_int) -> c_int;
     fn ds_copy_f32(dev: c_int, dst: *mut f32, src: *const f32, len: usize, to_host: c_int)
         -> c_int;
+    fn cudaGetDevice(device: *mut c_int) -> c_int;
     fn ds_copy_peer_bf16(
         dst_dev: c_int,
         dst: *mut f32,
@@ -493,6 +494,26 @@ pub struct Dev {
     pool: Arc<Mutex<Pool>>,
     len: usize,
 }
+/// Synchronous read of a device range without a `Runtime` (snapshots of state
+/// kept on the device); restores the caller's current device.
+pub(crate) fn read_dev(input: &Dev, start: usize, len: usize) -> Result<Vec<f32>> {
+    ensure!(
+        start.checked_add(len).is_some_and(|end| end <= input.len()),
+        "invalid device read range"
+    );
+    let mut out = vec![0.; len];
+    if len == 0 {
+        return Ok(out);
+    }
+    let mut current = 0;
+    unsafe { cudaGetDevice(&mut current) };
+    let copied =
+        checked(unsafe { ds_copy_f32(input.device(), out.as_mut_ptr(), input.as_ptr().add(start), len, 1) });
+    checked(unsafe { ds_set_device(current) })?;
+    copied?;
+    Ok(out)
+}
+
 impl Dev {
     pub fn len(&self) -> usize {
         self.len

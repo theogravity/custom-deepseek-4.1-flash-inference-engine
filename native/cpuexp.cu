@@ -22,6 +22,7 @@ namespace {
 
 constexpr int H = 5120, I = 2304;
 constexpr int MAX_SLOTS = 128, MAX_JOBS = 512, MAX_ROWS = 768, MAX_T = 128, DONE_STRIDE = 16;
+constexpr unsigned long long RING = 4096;
 
 struct CeJobEnt {
     int32_t e, row0, m, pad;
@@ -259,4 +260,191 @@ extern "C" int ds_promote_done(void *done) {
     if (e != cudaSuccess) return -int(e);
     cudaEventDestroy(static_cast<cudaEvent_t>(done));
     return 1;
+}
+
+// ---------------------------------------------------------------------------
+// Sync-free decode (`DS4_SYNC_FREE=1`): the GPU decides which routes go to the
+// CPU (no slot on the device that owns the expert), writes the job into the
+// mailbox and keeps the combine list on the device. The host never reads the
+// routes.
+namespace {
+__device__ __forceinline__ bool owner_of(int e, int div) { return div > 0 ? (e % div == 0) : (e % (-div) != 0); }
+
+template <int E, int K>
+__global__ void dev_jobs(const float *packed, int batch, const unsigned long long *table_p,
+                         const unsigned long long *table_q, int parity, int div, uint8_t *mbox, size_t hdr_off,
+                         size_t tok_off, size_t w_off, int slot, int *scratch, unsigned long long *ring,
+                         unsigned long long *ring_ctr, int dev_p, int dev_q) {
+    __shared__ int cnt[E], roff[E], joff[E];
+    __shared__ int ncodes;
+    const int e = threadIdx.x;
+    const bool on_p = parity < 0 || (owner_of(e, div) == (parity == 0));
+    const unsigned long long *tab = on_p ? table_p : table_q;
+    int c = 0;
+    for (int i = 0; i < batch * K; ++i)
+        if (__float_as_int(packed[size_t(i) * 2]) == e) ++c;
+    const bool cold = c > 0 && tab && tab[e] == 0ull;
+    cnt[e] = cold ? c : 0;
+    if (e == 0) ncodes = 0;
+    __syncthreads();
+    CeHdr *hdr = reinterpret_cast<CeHdr *>(mbox + hdr_off);
+    if (e == 0) {
+        int r = 0, j = 0;
+        for (int i = 0; i < E; ++i) {
+            roff[i] = r; joff[i] = j;
+            r += cnt[i];
+            j += cnt[i] > 0;
+        }
+        hdr->slot = uint32_t(slot);
+        hdr->n_jobs = uint32_t(j);
+        hdr->R = uint32_t(r);
+        hdr->T = uint32_t(batch);
+        hdr->limit = 10.f;
+        scratch[0] = r;
+    }
+    __syncthreads();
+    if (cnt[e] > 0) {
+        // Miss log for the host's asynchronous promotion (sequence-tagged so
+        // a lagging reader can tell overwritten entries).
+        if (ring) {
+            const unsigned long long seq = atomicAdd(ring_ctr, 1ull) + 1ull;
+            const unsigned long long v = (seq << 32) | (unsigned long long)((slot << 16) | ((on_p ? dev_p : dev_q) << 10) | e);
+            *reinterpret_cast<volatile unsigned long long *>(&ring[(seq - 1) % RING]) = v;
+        }
+        hdr->jobs[joff[e]] = CeJobEnt{e, roff[e], cnt[e], 0};
+        int32_t *tok = reinterpret_cast<int32_t *>(mbox + tok_off);
+        float *w = reinterpret_cast<float *>(mbox + w_off);
+        int r = roff[e];
+        for (int i = 0; i < batch * K; ++i)
+            if (__float_as_int(packed[size_t(i) * 2]) == e) {
+                tok[r] = i / K;
+                w[r] = __half2float(__float2half(packed[size_t(i) * 2 + 1]));
+                ++r;
+            }
+    }
+    // Combine list: one code per cold route, bit 31 on the token's first.
+    for (int t = e; t < batch; t += E) {
+        bool first = true;
+        for (int k = 0; k < K; ++k) {
+            const int x = __float_as_int(packed[(size_t(t) * K + k) * 2]);
+            if (x < 0 || x >= E || cnt[x] == 0) continue;
+            int rank = 0;
+            for (int k2 = 0; k2 < K; ++k2)
+                if (__float_as_int(packed[(size_t(t) * K + k2) * 2]) < x) ++rank;
+            const int i = atomicAdd(&ncodes, 1);
+            scratch[1 + i] = (t * K + rank) | (first ? int(0x80000000u) : 0);
+            first = false;
+        }
+    }
+    __threadfence_system();
+}
+
+// x -> fp16 mailbox; the last CTA raises ready (cold routes) or done (none).
+__global__ void dev_publish_x(const float *x, __half *dst, int n, uint32_t *ready, uint32_t *done,
+                              const int *scratch, unsigned *arrive) {
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x)
+        dst[i] = __float2half(x[i]);
+    __threadfence_system();
+    __syncthreads();
+    if (threadIdx.x == 0 && atomicAdd(arrive, 1u) == gridDim.x - 1) {
+        *arrive = 0;
+        __threadfence_system();
+        st_release_sys(scratch[0] > 0 ? ready : done, 1u);
+    }
+}
+
+__global__ void combine_dev(const int *scratch, const uint8_t *mbox, size_t res0, size_t res1, size_t hdr_off,
+                            int top_k, float *weighted) {
+    const int r = blockIdx.y;
+    if (r >= scratch[0]) return;
+    const int code = scratch[1 + r];
+    const int row = code & 0x7fffffff;
+    float *out = weighted + size_t(row) * H;
+    const int i = 4 * (blockIdx.x * blockDim.x + threadIdx.x);
+    if (i >= H) return;
+    if (code >= 0) {
+        *reinterpret_cast<float4 *>(out + i) = make_float4(0.f, 0.f, 0.f, 0.f);
+        return;
+    }
+    const CeHdr *hdr = reinterpret_cast<const CeHdr *>(mbox + hdr_off);
+    const uint32_t sel = *reinterpret_cast<const volatile uint32_t *>(&hdr->res_sel);
+    const float *res = reinterpret_cast<const float *>(mbox + (sel ? res1 : res0)) + size_t(row / top_k) * H;
+    *reinterpret_cast<float4 *>(out + i) = __ldcv(reinterpret_cast<const float4 *>(res + i));
+}
+
+int *g_scratch[8] = {};
+unsigned long long *g_ring[8] = {}, *g_ring_ctr[8] = {};
+unsigned long long g_ring_read[8] = {};
+}  // namespace
+
+// Publish this layer's cold routes from the device routes (`packed`: batch x
+// K (expert bits, weight)). table_q: the peer's slot table for this layer
+// (P2P-readable) or null; parity: the primary's parity code, -1 = all experts
+// on the primary.
+extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, int experts, int top_k,
+                                     const void *table_p, const void *table_q, int parity, int div,
+                                     const float *x, int device, int peer_device) {
+    if (!g.rt || slot < 0 || slot >= MAX_SLOTS || batch < 1 || batch > g.max_T || experts != 384 || top_k != 6 ||
+        device < 0 || device >= 8 || div == 0)
+        return int(cudaErrorInvalidValue);
+    if (!g_arrive[device]) {
+        if (cudaMalloc(&g_arrive[device], sizeof(unsigned)) != cudaSuccess) return int(cudaErrorMemoryAllocation);
+        if (cudaMemset(g_arrive[device], 0, sizeof(unsigned)) != cudaSuccess) return int(cudaGetLastError());
+    }
+    if (!g_scratch[device] && cudaMalloc(&g_scratch[device], sizeof(int) * (1 + MAX_ROWS)) != cudaSuccess)
+        return int(cudaErrorMemoryAllocation);
+    if (!g_ring[device]) {
+        void *r = nullptr;
+        if (cudaHostAlloc(&r, RING * sizeof(unsigned long long), cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess)
+            return int(cudaErrorMemoryAllocation);
+        memset(r, 0, RING * sizeof(unsigned long long));
+        g_ring[device] = static_cast<unsigned long long *>(r);
+        if (cudaMalloc(&g_ring_ctr[device], sizeof(unsigned long long)) != cudaSuccess) return int(cudaErrorMemoryAllocation);
+        if (cudaMemset(g_ring_ctr[device], 0, sizeof(unsigned long long)) != cudaSuccess) return int(cudaGetLastError());
+    }
+    dev_jobs<384, 6><<<1, 384>>>(packed, batch, static_cast<const unsigned long long *>(table_p),
+                                 static_cast<const unsigned long long *>(table_q), parity, div, g.mbox,
+                                 g.off[O_HDR], g.off[O_TOK], g.off[O_W], slot, g_scratch[device], g_ring[device],
+                                 g_ring_ctr[device], device, peer_device);
+    const int n = batch * H;
+    const int blocks = (n + 4095) / 4096 < 16 ? (n + 4095) / 4096 : 16;
+    dev_publish_x<<<blocks, 256>>>(x, reinterpret_cast<__half *>(g.mbox + g.off[O_X]), n,
+                                   reinterpret_cast<uint32_t *>(g.mbox + g.off[O_READY]) + slot,
+                                   reinterpret_cast<uint32_t *>(g.mbox + g.off[O_DONE]) + size_t(slot) * DONE_STRIDE,
+                                   g_scratch[device], g_arrive[device]);
+    return int(cudaGetLastError());
+}
+
+// Wait for the pool (or the publish's own release), reset the flag, write the
+// results into `weighted` (max_rows = batch * top_k upper bound).
+extern "C" int ds_cpuexp_combine_dev(int slot, int max_rows, int top_k, float *weighted, int device) {
+    if (!g.rt || max_rows < 1 || max_rows > MAX_ROWS || !g_scratch[device]) return int(cudaErrorInvalidValue);
+    const CUdeviceptr done = CUdeviceptr(g.mbox + g.off[O_DONE] + size_t(slot) * DONE_STRIDE * 4);
+    if (g.wait(CU_STREAM_LEGACY, done, 1u, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return 9001;
+    if (g.write(CU_STREAM_LEGACY, done, 0u, CU_STREAM_WRITE_VALUE_DEFAULT) != CUDA_SUCCESS) return 9002;
+    combine_dev<<<dim3(H / 4 / 256, max_rows), 256>>>(g_scratch[device], g.mbox, g.off[O_RES0], g.off[O_RES1],
+                                                      g.off[O_HDR], top_k, weighted);
+    return int(cudaGetLastError());
+}
+
+// Drain the miss log written by `device`'s publishes: up to `max` entries of
+// (slot << 16) | (device << 10) | expert. Entries overwritten before they were
+// read are skipped.
+extern "C" int ds_cpuexp_misses(int device, unsigned *out, int max) {
+    if (device < 0 || device >= 8 || !g_ring[device]) return 0;
+    int n = 0;
+    while (n < max) {
+        const unsigned long long want = g_ring_read[device] + 1;
+        const unsigned long long v =
+            *reinterpret_cast<volatile unsigned long long *>(&g_ring[device][(want - 1) % RING]);
+        const unsigned long long seq = v >> 32;
+        if (seq < want) break;            // not written yet
+        if (seq > want) {                 // lapped: jump to the oldest live entry
+            g_ring_read[device] = seq - 1 >= RING ? seq - RING : 0;
+            continue;
+        }
+        out[n++] = unsigned(v & 0xffffffffu);
+        g_ring_read[device] = want;
+    }
+    return n;
 }

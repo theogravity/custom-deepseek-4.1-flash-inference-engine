@@ -193,12 +193,14 @@ __global__ void cast_rot_out(const __nv_bfloat16 *src, const float2 *freqs, int 
 // [KV, gate] of the preceding unpaired row, when present. The elementary
 // FP32 operations follow pool_pairs exactly; round exp from FP64 to avoid
 // extra approximation in CUDA's single-precision expf implementation.
-__global__ void pool_pair_rows(const float *kv, const float *gate, const float *carry, float *out) {
+// carry_gate: the carried row's gates (null = carry + dim, one [kv; gates] row).
+__global__ void pool_pair_rows(const float *kv, const float *gate, const float *carry, float *out,
+                               const float *carry_gate = nullptr) {
     int pair = blockIdx.x;
     int second = 2 * pair + (carry ? 0 : 1);
     const float *right = kv + size_t(second)*dim, *gr = gate + size_t(second)*dim;
     const float *left = second ? right-dim : carry;
-    const float *gl = second ? gr-dim : carry+dim;
+    const float *gl = second ? gr-dim : (carry_gate ? carry_gate : carry+dim);
     for (int j = threadIdx.x; j < dim; j += blockDim.x) {
         float m = fmaxf(gl[j], gr[j]);
         float da = __fsub_rn(gl[j],m), db = __fsub_rn(gr[j],m);
@@ -897,6 +899,12 @@ extern "C" int ds4_attn_pool_pairs(int dev, const float *kv, const float *gates,
                                    const float *carry, int pairs, float *out) {
     TRY(cudaSetDevice(dev));
     pool_pair_rows<<<pairs,256>>>(kv,gates,carry,out);
+    return cudaGetLastError();
+}
+extern "C" int ds4_attn_pool_pairs_split(int dev, const float *kv, const float *gates,
+                                         const float *carry_kv, const float *carry_gate, int pairs, float *out) {
+    TRY(cudaSetDevice(dev));
+    pool_pair_rows<<<pairs,256>>>(kv,gates,carry_kv,out,carry_gate);
     return cudaGetLastError();
 }
 extern "C" int ds4_attn_index_select(int dev, uint8_t *work, const void *cache, const float *queries,

@@ -13,7 +13,7 @@ use half::bf16;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 const HIDDEN: usize = 5120;
@@ -165,6 +165,15 @@ unsafe extern "C" {
         kv: *const f32,
         gates: *const f32,
         carry: *const f32,
+        pairs: i32,
+        out: *mut f32,
+    ) -> i32;
+    fn ds4_attn_pool_pairs_split(
+        dev: i32,
+        kv: *const f32,
+        gates: *const f32,
+        carry_kv: *const f32,
+        carry_gate: *const f32,
         pairs: i32,
         out: *mut f32,
     ) -> i32;
@@ -660,6 +669,69 @@ struct Source {
     keys: Rows,
     pending_kv: Vec<f32>,
     pending_gate: Vec<f32>,
+    /// `DS4_DECODE_DEVICE_PAIRS`: the unpaired compressor row kept on the
+    /// device (a row of a retained projection) instead of `pending_*`.
+    pending_dev: Option<PendingRow>,
+}
+
+/// A projection kept alive for its rows (shared between the pending row and
+/// a verification's rollback rows).
+struct SharedDev(Dev);
+// The device pointer is only read by kernels on the owner's stream.
+unsafe impl Sync for SharedDev {}
+
+#[derive(Clone)]
+struct PendingRow {
+    kv: Arc<SharedDev>,
+    gates: Arc<SharedDev>,
+    row: usize,
+}
+
+impl PendingRow {
+    fn pointers(&self) -> (*const f32, *const f32) {
+        unsafe {
+            (
+                self.kv.0.as_ptr().add(self.row * DIM),
+                self.gates.0.as_ptr().add(self.row * DIM),
+            )
+        }
+    }
+}
+
+impl Source {
+    /// Rows of the logical pending pair state (0 or 1).
+    fn pending_rows(&self) -> usize {
+        if self.pending_dev.is_some() {
+            1
+        } else {
+            self.pending_kv.len() / DIM
+        }
+    }
+    /// The pending row on the host (reads the device row if it lives there).
+    fn pending_host(&self) -> Result<(Vec<f32>, Vec<f32>)> {
+        match &self.pending_dev {
+            Some(p) => Ok((
+                crate::runtime::read_dev(&p.kv.0, p.row * DIM, DIM)?,
+                crate::runtime::read_dev(&p.gates.0, p.row * DIM, DIM)?,
+            )),
+            None => Ok((self.pending_kv.clone(), self.pending_gate.clone())),
+        }
+    }
+    /// Move a device pending row back into `pending_*` (host paths).
+    fn materialize_pending(&mut self) -> Result<()> {
+        if self.pending_dev.is_some() {
+            let (kv, gates) = self.pending_host()?;
+            self.pending_dev = None;
+            self.pending_kv = kv;
+            self.pending_gate = gates;
+        }
+        Ok(())
+    }
+}
+
+fn decode_device_pairs() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DS4_DECODE_DEVICE_PAIRS").is_some_and(|v| v == "1"))
 }
 
 /// Layer 20 produces the last shared compressed KV source. Subsequent layers
@@ -799,6 +871,9 @@ struct Verification {
     pos: usize,
     batch: usize,
     pending: HashMap<usize, PendingPairs>,
+    /// Device-pooled sources: the pending row before the block and the
+    /// block's projections (rollback picks the unpaired row from them).
+    pending_dev: HashMap<usize, (Option<PendingRow>, Arc<SharedDev>, Arc<SharedDev>)>,
 }
 
 #[derive(Default)]
@@ -862,6 +937,7 @@ impl AttentionState {
             pos,
             batch,
             pending: HashMap::new(),
+            pending_dev: HashMap::new(),
         });
         Ok(())
     }
@@ -887,7 +963,25 @@ impl AttentionState {
             for (&owner, src) in &mut self.sources {
                 let (_, ratio) =
                     source(owner).ok_or_else(|| state_error("unknown compressed source"))?;
-                if ratio == 2 && next % 2 == 1 {
+                if let Some((prior, kv, gates)) = mark.pending_dev.get(&owner) {
+                    src.pending_kv.clear();
+                    src.pending_gate.clear();
+                    src.pending_dev = if ratio == 2 && next % 2 == 1 {
+                        // The unpaired row is position next - 1.
+                        if next - 1 >= mark.pos {
+                            Some(PendingRow {
+                                kv: kv.clone(),
+                                gates: gates.clone(),
+                                row: next - 1 - mark.pos,
+                            })
+                        } else {
+                            require_state!(prior.is_some(), "missing verified compressor rows");
+                            prior.clone()
+                        }
+                    } else {
+                        None
+                    };
+                } else if ratio == 2 && next % 2 == 1 {
                     let pairs = mark
                         .pending
                         .get(&owner)
@@ -902,6 +996,7 @@ impl AttentionState {
                 } else {
                     src.pending_kv.clear();
                     src.pending_gate.clear();
+                    src.pending_dev = None;
                 }
                 let rows = next / ratio;
                 src.keys.truncate(rows * INDEX_BYTES);
@@ -992,8 +1087,9 @@ impl AttentionState {
                     Source {
                         values: host_rows(&source.values)?,
                         keys: host_rows(&source.keys)?,
-                        pending_kv: source.pending_kv.clone(),
-                        pending_gate: source.pending_gate.clone(),
+                        pending_kv: source.pending_host()?.0,
+                        pending_gate: source.pending_host()?.1,
+                        pending_dev: None,
                     },
                 ))
             })
@@ -1243,7 +1339,9 @@ pub(crate) fn prefill_gpu_pool_pairs() -> bool {
 fn pair_span(src: &Source, pos: usize, batch: usize) -> Result<(usize, bool)> {
     let carry = pos % 2;
     require_state!(
-        batch > 0 && src.pending_kv.len() == carry * DIM && src.pending_gate.len() == carry * DIM,
+        batch > 0
+            && src.pending_rows() == carry
+            && (src.pending_dev.is_some() || src.pending_gate.len() == carry * DIM),
         "inconsistent pending compressor row at {pos}"
     );
     Ok(((carry + batch) / 2, (carry + batch) % 2 != 0))
@@ -1325,6 +1423,10 @@ fn append_source(
             ensure!(g.len() == batch * DIM, "{k} output shape mismatch");
             g
         };
+        if ratio == 2 && resident && rt.gpu_pair_pool && decode_device_pairs() && !rt.target_prefill {
+            return device_pairs_decode(rt, src, prefix, kv, gates, pos, batch, owner, verify);
+        }
+        src.materialize_pending()?;
         if ratio == 2
             && resident
             && rt.target_prefill
@@ -1384,6 +1486,80 @@ fn append_source(
     }
     pack_index_keys(&keys, src.keys.packed.for_append());
     pack_values(&latent, src.values.packed.for_append());
+    Ok(())
+}
+
+/// Decode-side pair pooling on the device (`DS4_DECODE_DEVICE_PAIRS=1`): no
+/// host copies of the projections. The unpaired row stays a row of the
+/// retained projection; a verification keeps the block's projections so a
+/// rollback can point the pending row at the right one.
+#[allow(clippy::too_many_arguments)]
+fn device_pairs_decode(
+    rt: &mut Runtime,
+    src: &mut Source,
+    prefix: &str,
+    kv: Dev,
+    gates: Dev,
+    pos: usize,
+    batch: usize,
+    owner: usize,
+    verify: Option<&mut Verification>,
+) -> Result<()> {
+    let (pairs, has_tail) = pair_span(src, pos, batch)?;
+    let kv = Arc::new(SharedDev(kv));
+    let gates = Arc::new(SharedDev(gates));
+    // Host pending rows (a prompt ended on an odd position) move to the device.
+    let uploaded;
+    let carry: (*const f32, *const f32) = match &src.pending_dev {
+        Some(p) => p.pointers(),
+        None if !src.pending_kv.is_empty() => {
+            uploaded = rt.to_device(&[src.pending_kv.as_slice(), src.pending_gate.as_slice()].concat())?;
+            unsafe { (uploaded.as_ptr(), uploaded.as_ptr().add(DIM)) }
+        }
+        None => (ptr::null(), ptr::null()),
+    };
+    let pooled = if pairs != 0 {
+        let mut pooled = rt.buffer(pairs * DIM)?;
+        cuda_ok(
+            unsafe {
+                ds4_attn_pool_pairs_split(
+                    rt.device,
+                    kv.0.as_ptr(),
+                    gates.0.as_ptr(),
+                    carry.0,
+                    carry.1,
+                    pairs as i32,
+                    pooled.as_mut_ptr(),
+                )
+            },
+            "pooling decode compressor pairs",
+        )?;
+        Some(pooled)
+    } else {
+        None
+    };
+    if let Some(mark) = verify {
+        let prior = match &src.pending_dev {
+            Some(p) => Some(p.clone()),
+            None if !src.pending_kv.is_empty() => Some(PendingRow {
+                kv: Arc::new(SharedDev(rt.to_device(&src.pending_kv)?)),
+                gates: Arc::new(SharedDev(rt.to_device(&src.pending_gate)?)),
+                row: 0,
+            }),
+            None => None,
+        };
+        mark.pending_dev.insert(owner, (prior, kv.clone(), gates.clone()));
+    }
+    src.pending_kv.clear();
+    src.pending_gate.clear();
+    src.pending_dev = has_tail.then(|| PendingRow {
+        kv: kv.clone(),
+        gates: gates.clone(),
+        row: batch - 1,
+    });
+    if let Some(latent) = pooled {
+        append_resident(rt, src, prefix, latent, pos, pairs, 2)?;
+    }
     Ok(())
 }
 

@@ -1843,6 +1843,23 @@ extern "C" int ds_moe_peer_collect_dev(PeerEvents *p, const float *peer_output, 
     return int(cudaGetLastError());
 }
 
+// Sync-free variant: the row count stays on the device (the peer builder's
+// counts[0], read over P2P); the copy moves the upper bound.
+__global__ void scatter_peer_dev_n(const int *dest, const int *count, const float *compact, float *weighted) {
+    if (int(blockIdx.y) >= *count) return;
+    size_t c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c < H) weighted[size_t(dest[blockIdx.y]) * H + c] = compact[size_t(blockIdx.y) * H + c];
+}
+extern "C" int ds_moe_peer_collect_dev_n(PeerEvents *p, const float *peer_output, float *compact,
+                                          const int *dest_dev, const int *count_dev, int max_rows,
+                                          float *weighted) {
+    if (max_rows <= 0) return 0;
+    CHECK(cudaSetDevice(p->primary));
+    if (int rc = peer_collect_copy(p, compact, peer_output, size_t(max_rows) * H * sizeof(float))) return rc;
+    scatter_peer_dev_n<<<dim3((H + 255) / 256, max_rows), 256>>>(dest_dev, count_dev, compact, weighted);
+    return int(cudaGetLastError());
+}
+
 // ---------------------------------------------------------------------------
 // Device-built prompt descriptors (static expert layout). From the GPU
 // router's packed routes and this layer's slot table, produce exactly what

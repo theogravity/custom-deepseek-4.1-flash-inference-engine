@@ -103,6 +103,31 @@ unsafe extern "C" {
     ) -> i32;
     fn ds_cpuexp_combine(slot: i32, rows: *const i32, n: i32, top_k: i32, weighted: *mut f32) -> i32;
     fn ds_cpuexp_stats(out: *mut u64, n: i32) -> i32;
+    fn ds_cpuexp_publish_dev(
+        slot: i32,
+        packed: *const f32,
+        batch: i32,
+        experts: i32,
+        top_k: i32,
+        table_p: *const c_void,
+        table_q: *const c_void,
+        parity: i32,
+        div: i32,
+        x: *const f32,
+        device: i32,
+        peer_device: i32,
+    ) -> i32;
+    fn ds_cpuexp_misses(device: i32, out: *mut u32, max: i32) -> i32;
+    fn ds_cpuexp_combine_dev(slot: i32, max_rows: i32, top_k: i32, weighted: *mut f32, device: i32) -> i32;
+    fn ds_moe_peer_collect_dev_n(
+        link: *mut c_void,
+        peer_output: *const f32,
+        compact: *mut f32,
+        dest: *const i32,
+        count: *const i32,
+        max_rows: i32,
+        weighted: *mut f32,
+    ) -> i32;
     fn ds_promote_copy(
         dst: *mut c_void,
         src: *const c_void,
@@ -2917,7 +2942,7 @@ fn forward_resident<const E: usize, const K: usize>(
     // read-back and the acquire loop every layer. Misses are fixed up after
     // the kernels: the builder left those routes out, the host uploads the
     // experts and runs the few rows, then the collect and finish run.
-    if resident_nowait()
+    if (resident_nowait() || sync_free_layer(layer, batch))
         && !gpu_dispatch_verify()
         && expert_stats::path().is_none()
         && !rt.moe_cache.device(primary_id)?.metrics
@@ -3282,6 +3307,68 @@ fn lazy_capacity() -> bool {
     *ON.get_or_init(|| std::env::var("DS4_LAZY_CAPACITY").as_deref() == Ok("1"))
 }
 
+/// `DS4_SYNC_FREE=1` (needs `DS4_CPU_EXPERTS=1`): backbone decode layers
+/// never read routes back. Routes without a slot on their device go to the
+/// CPU pool, published and combined on the GPU; the peer's rows are collected
+/// at the upper bound with the count read on the device. No LFU updates.
+fn sync_free_layer(layer: Layer, batch: usize) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_SYNC_FREE").as_deref() == Ok("1"))
+        && matches!(layer, Layer::Backbone(_))
+        && batch <= cpu_experts_max_t()
+}
+
+/// Sync-free decode: land finished promotions, then start promotions for the
+/// cold experts the GPUs logged as CPU-served (`ds_cpuexp_misses`).
+fn sync_free_promote(rt: &mut Runtime, primary: i32, peer: Option<i32>) -> Result<()> {
+    let mut wanted: HashMap<i32, Vec<Key>> = HashMap::new();
+    let mut buf = [0u32; 512];
+    for logger in [Some(primary), peer].into_iter().flatten() {
+        loop {
+            let n = unsafe { ds_cpuexp_misses(logger, buf.as_mut_ptr(), buf.len() as i32) };
+            for &v in &buf[..n.max(0) as usize] {
+                let (slot, device, expert) = ((v >> 16) as usize, ((v >> 10) & 0x3f) as i32, (v & 0x3ff) as usize);
+                let key = Key(Layer::Backbone(slot), expert, SlotFormat::Full);
+                let list = wanted.entry(device).or_default();
+                if !list.contains(&key) {
+                    list.push(key);
+                }
+            }
+            if (n as usize) < buf.len() {
+                break;
+            }
+        }
+    }
+    for device in [Some(primary), peer].into_iter().flatten() {
+        cuda(unsafe { cudaSetDevice(device) })?;
+        let result = (|| -> Result<()> {
+            let cache = rt.moe_cache.device(device)?;
+            cache.land_promoted()?;
+            let Some(keys) = wanted.get(&device) else {
+                return Ok(());
+            };
+            let keys: Vec<Key> = keys
+                .iter()
+                .copied()
+                .filter(|k| !cache.slots.contains_key(k) && !cache.promoting.iter().any(|p| p.0 == *k))
+                .take(promote_limit().saturating_sub(cache.promoting.len()))
+                .collect();
+            if keys.is_empty() {
+                return Ok(());
+            }
+            let capacity = cache.capacity(SLOT_BYTES)?;
+            let group_start = cache.clock;
+            for key in keys {
+                cache.promote(key, capacity, group_start)?;
+            }
+            Ok(())
+        })();
+        cuda(unsafe { cudaSetDevice(primary) })?;
+        result?;
+    }
+    Ok(())
+}
+
 /// `DS4_RESIDENT_NOWAIT=1`: decode layers launch their expert kernels from
 /// device-built descriptors before the host has seen the routes (see
 /// `forward_resident`).
@@ -3344,10 +3431,49 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
         1,
         dest,
     )?;
-    cuda(unsafe { ds_desc_counts_begin(primary_id, counts) })?;
+    let sync_free = sync_free_layer(layer, batch);
+    if !sync_free {
+        cuda(unsafe { ds_desc_counts_begin(primary_id, counts) })?;
+    }
     if let Some((pp, _, pj, pr, pc, pd)) = &peer_desc {
         build(rt, peer_id, *pp, 1, true, *pj, *pr, *pc, 1, *pd)?;
-        cuda(unsafe { ds_desc_counts_begin(peer_id, *pc) })?;
+        if !sync_free {
+            cuda(unsafe { ds_desc_counts_begin(peer_id, *pc) })?;
+        }
+    }
+    // Sync-free: publish the slot-less routes to the CPU pool right away, so
+    // it computes them while the GPUs run the resident experts.
+    let cpu_slot = match layer {
+        Layer::Backbone(index) if sync_free => Some(index as i32),
+        _ => None,
+    };
+    if let Some(slot) = cpu_slot {
+        let base = frequency_index(Key(layer, 0, SlotFormat::Full));
+        let table_p = unsafe { (rt.moe_cache.device(primary_id)?.slot_table as *const u64).add(base) };
+        let table_q = if parallel {
+            unsafe { (rt.moe_cache.device(peer_id)?.slot_table as *const u64).add(base) }
+        } else {
+            ptr::null()
+        };
+        cuda(unsafe {
+            ds_cpuexp_publish_dev(
+                slot,
+                packed,
+                batch as i32,
+                E as i32,
+                K as i32,
+                table_p.cast(),
+                table_q.cast(),
+                if parallel { 0 } else { -1 },
+                device_div(),
+                x.as_ptr(),
+                primary_id,
+                peer_id,
+            )
+        })?;
+        if promote_limit() > 0 {
+            sync_free_promote(rt, primary_id, if parallel { Some(peer_id) } else { None })?;
+        }
     }
     // 2. Expert kernels on both devices at the upper bounds.
     {
@@ -3393,6 +3519,39 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
         cache.scratch = scratch as usize;
         cuda(unsafe { cudaSetDevice(primary_id) })?;
         cuda(status)?;
+    }
+    if let Some(slot) = cpu_slot {
+        if let (Some(work), Some((_, buffers, _, _, pc, pd))) = (&peer_work, &peer_desc) {
+            let link = work.0;
+            cuda(unsafe { ds_moe_peer_end(link) })?;
+            let mut compact = rt.buffer(max_rows * HIDDEN)?;
+            cuda(unsafe {
+                ds_moe_peer_collect_dev_n(
+                    link,
+                    buffers.output,
+                    compact.as_mut_ptr(),
+                    *pd,
+                    *pc,
+                    max_rows as i32,
+                    weighted.as_mut_ptr(),
+                )
+            })?;
+            rt.moe_cache.device(primary_id)?.retired_collect = Some(compact);
+        }
+        drop(peer_work);
+        cuda(unsafe {
+            ds_cpuexp_combine_dev(slot, max_rows as i32, K as i32, weighted.as_mut_ptr(), primary_id)
+        })?;
+        cpu_experts_report();
+        cuda(unsafe {
+            ds_moe_finish(
+                weighted.as_ptr(),
+                shared_out.as_mut_ptr(),
+                shared_out.len(),
+                K as i32,
+            )
+        })?;
+        return Ok(Some(shared_out));
     }
     // 3. Counts: ready as soon as the builders ran, long before the kernels end.
     let t = crate::runtime::phase::start();
