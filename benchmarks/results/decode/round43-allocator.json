@@ -1,4 +1,6 @@
 {
+  "date": "2026-12-02",
+  "timezone": "America/Los_Angeles",
   "workload": "Two sequential greedy essays, then concurrent long_ctx_decode.py with 6 clients and 800 output tokens. Fresh isolated disk prefix tier for each arm. Aggregate decode rate excludes TTFT.",
   "arms": [
     {
@@ -602,12 +604,14 @@
       "kernel_faults": [],
       "status": "rejected",
       "pressure_log_counts": {
-        "rust_idle_release": 51,
         "pooled-scratch": 51,
         "rust_idle_reuse": 7455,
         "plain-reservation": 129,
         "kernel-scratch": 8,
-        "expert-slot": 1
+        "expert-slot": 1,
+        "rust_idle_trim_attempts": 51,
+        "nonempty_idle_trims": 34,
+        "empty_idle_trims": 17
       },
       "last_recovery_log": "MoE allocation OOM resource=expert-slot device=0 requested_bytes=13315584 evicted_slots=0 recovery=retry"
     },
@@ -1518,6 +1522,7 @@
     "arms": [
       "first-final-1g",
       "async-staging-1g"
-    ]
+    ],
+    "interpretation": "Identical prompts, output budgets, wave order and GPU power limits. The two arms use different engine revisions. The first 401k wave was 201.7 vs 154.0 tok/s and the six-wave medians were 201.25 vs 225.65 tok/s. Total measured 101k plus 401k client time was 467.055 vs 481.287 s. This comparison measures the configurations as run."
   }
 }
