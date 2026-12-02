@@ -7025,5 +7025,35 @@
     },
     "decode": "C1, C4 and C6 on a fresh boot with --vary 7. Four measured waves per client count. The table uses the arithmetic mean of shared decode-window rates. Hash comparisons are against the same fresh edit control in round43-allocator.json.",
     "scoped_fault_check": "Read the kernel journal cursor before each gate and scan newer kernel entries for NVRM Xid and GPU has fallen off."
+  },
+  "production_checkpoint": {
+    "release_gate": "round43",
+    "runtime_source": "95667ea12d8318895a6421b6c6d567b97a518936",
+    "image": "ds4-flash-rs:tp2-round43-20261202",
+    "image_id": "sha256:e11549c6be62aeee9f2b26f725ed15c2a2c464b79f56b48afb434d5b718f1588",
+    "engine_tag": "checkpoint-2026-12-02-round43",
+    "setup_tag": "checkpoint-2026-12-02-dsv41-round43",
+    "started_at": "2026-12-02T21:36:45.352940121Z",
+    "smoke_verified_at": "2026-12-02T21:38:52.462377+00:00",
+    "health": "healthy",
+    "restart_count": 0,
+    "device_ids": [
+      "1",
+      "2"
+    ],
+    "prefix_destination": "/prefix",
+    "persistent_prefix_mount": true,
+    "flags": {
+      "DS4_ASYNC_TRANSIENTS": "0",
+      "DS4_RESERVE_ON_FAIL": "1",
+      "DS4_MOE_HEADROOM_MIB": "1024",
+      "DS4_TP2_ASYNC_PEER": "0",
+      "DS4_SLOT_ASYNC_ALLOC": "1"
+    },
+    "model": "DeepSeek V4.1 Flash",
+    "direct_answer": "ready",
+    "proxy_route": "DeepSeek V4.1 Flash Rust (openai)",
+    "proxy_answer": "ready",
+    "new_gpu_faults_through_smoke_check": []
   }
 }
