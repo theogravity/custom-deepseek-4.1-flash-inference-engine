@@ -118,7 +118,7 @@ fn idle_checkpoints(start: usize, last: usize) -> Vec<usize> {
 // Long restored prefixes with a short extension are the observed warm regime.
 // Base this on admission, never on progress through a fresh long prompt.
 fn warm_scratch(restored: usize, new_rows: usize, short_tail: usize) -> bool {
-    restored >= 256 * 1024 && new_rows < short_tail
+    restored >= 256 * 1024 && new_rows < short_tail.min(8192)
 }
 
 fn prefill_rows(pos: usize, prompt: usize, chunk: usize, next_checkpoint: Option<usize>) -> usize {
@@ -1399,6 +1399,9 @@ mod tests {
         assert!(!warm_scratch(401_088, 8192, 8192));
         assert!(warm_scratch(401_088, 7891, 8192));
         assert!(!warm_scratch(401_088, 0, 0));
+        assert!(warm_scratch(401_088, 8191, 524_288));
+        assert!(!warm_scratch(401_088, 8192, 524_288));
+        assert!(!warm_scratch(401_088, 100_000, 524_288));
     }
 
     #[test]
