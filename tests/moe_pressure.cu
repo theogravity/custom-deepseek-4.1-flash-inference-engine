@@ -11,6 +11,7 @@
 
 extern "C" void ds_free(int device, void *ptr);
 extern "C" int ds_slot_pool_release(int device, const int *devices, int count, size_t *free);
+extern "C" int ds_alloc_f32(int, float **, size_t);
 extern "C" int ds_slot_alloc(int, void **, size_t);
 extern "C" int ds_slot_try_alloc(int, void **, size_t, bool *);
 struct PeerEvents;
@@ -78,6 +79,10 @@ cudaError_t __wrap_cudaDeviceCanAccessPeer(int *out, int, int) { *out = 1; retur
 cudaError_t __wrap_cudaDeviceEnablePeerAccess(int, unsigned) { return cudaSuccess; }
 cudaError_t __wrap_cudaPeekAtLastError() { return mock::pending[mock::device]; }
 cudaError_t __wrap_cudaGetLastError() { return std::exchange(mock::pending[mock::device], cudaSuccess); }
+cudaError_t __wrap_cudaMemGetInfo(size_t *available, size_t *total) { *available = 0; *total = 1 << 20; return cudaSuccess; }
+cudaError_t __wrap_cudaMemPoolGetAttribute(cudaMemPool_t, cudaMemPoolAttr, void *value) {
+    *static_cast<unsigned long long *>(value) = 0; return cudaSuccess;
+}
 cudaError_t __wrap_cudaMemPoolSetAttribute(cudaMemPool_t, cudaMemPoolAttr, void *) { return cudaSuccess; }
 cudaError_t __wrap_cudaMemPoolSetAccess(cudaMemPool_t, const cudaMemAccessDesc *, size_t) { return cudaSuccess; }
 cudaError_t __wrap_cudaMalloc(void **out, size_t size) { return mock::alloc(out, size); }
@@ -193,6 +198,20 @@ static void pooled_collect_errors() {
 int main(int argc, char **argv) {
     if (argc > 1 && std::strcmp(argv[1], "slot-pressure") == 0) {
         using namespace mock;
+        // Stream initialization is cached by call_once. A setup OOM must
+        // never be interpreted as scratch capacity pressure, even later.
+        auto child = fork();
+        assert(child >= 0);
+        if (child == 0) {
+            float *scratch = nullptr;
+            fail = allocation + 1;
+            assert(ds_alloc_f32(0, &scratch, 64) == -1 && !scratch);
+            fail = -1;
+            assert(ds_alloc_f32(0, &scratch, 64) == -1 && !scratch);
+            std::_Exit(0);
+        }
+        int child_status = 0;
+        assert(waitpid(child, &child_status, 0) == child && WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
         void *slot = nullptr;
         bool oom;
         reject_pool = true;
@@ -200,10 +219,15 @@ int main(int argc, char **argv) {
         pending[1] = cudaErrorInvalidValue;
         assert(ds_slot_try_alloc(0, &slot, 256, &oom) == cudaErrorMemoryAllocation && oom && !slot);
         assert(device == 1 && pending[0] == cudaSuccess && pending[1] == cudaErrorInvalidValue);
+        float *scratch = nullptr;
+        assert(ds_alloc_f32(0, &scratch, 64) == 2 && !scratch);
+        assert(pending[0] == cudaSuccess && pending[1] == cudaErrorInvalidValue);
+        device = 1;
         reject_pool = false;
         reject_publication = true;
         assert(ds_slot_try_alloc(0, &slot, 256, &oom) == cudaErrorMemoryAllocation && !oom && !slot);
         assert(device == 1);
+        assert(ds_alloc_f32(0, &scratch, 64) == -1 && !scratch);
         return 0;
     }
     if (argc > 1) { pooled_collect_errors(); return 0; }
