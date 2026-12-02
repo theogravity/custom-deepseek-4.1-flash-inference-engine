@@ -188,7 +188,7 @@ impl Staging {
             return Ok(());
         }
         checked(unsafe { ds_set_device(self.device) })?;
-        cache.reserve(
+        cache.reserve_transient(
             self.device,
             len.checked_mul(4).context("TP staging size overflow")?,
         )?;

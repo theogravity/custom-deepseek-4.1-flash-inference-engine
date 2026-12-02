@@ -1026,7 +1026,7 @@ impl Runtime {
                 false
             };
             if !optimistic {
-                self.moe_cache.reserve(self.device, capacity * 4)?;
+                self.moe_cache.reserve_transient(self.device, capacity * 4)?;
                 let status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
                 if status == 2 {
                     let devices: Vec<i32> = self.pools.keys().copied().collect();

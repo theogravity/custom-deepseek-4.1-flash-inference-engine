@@ -9,6 +9,8 @@ int main() {
             for (bool legacy : {false, true}) {
                 assert(count_slot_slack(scratch, slots, false, legacy) ==
                        (!scratch && slots && legacy));
+                assert(count_slot_slack(scratch, slots, false, legacy, true) ==
+                       (scratch || (slots && legacy)));
                 assert(count_slot_slack(scratch, slots, true, legacy) ==
                        (slots && (scratch || legacy)));
             }

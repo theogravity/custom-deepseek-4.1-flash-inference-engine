@@ -573,7 +573,7 @@ extern "C" const char *ds_moe_error(int e) { return cudaGetErrorString(cudaError
 // decode slows down after any prompt that touched many experts.
 #include "pool_pressure.h"
 static bool slot_async();
-static int available_bytes(int device, size_t *free_bytes, bool cache_budget) {
+static int available_bytes(int device, size_t *free_bytes, bool cache_budget, bool transient = false) {
     auto status = cudaSetDevice(device);
     if (status != cudaSuccess) return int(status);
     size_t total;
@@ -586,7 +586,7 @@ static int available_bytes(int device, size_t *free_bytes, bool cache_budget) {
         const char *v = std::getenv("DS4_POOL_SLACK_FREE");
         return v && v[0] == '1';
     }();
-    if (count_slot_slack(ds_async_transients(), slot_async(), cache_budget, count_slack)) {
+    if (count_slot_slack(ds_async_transients(), slot_async(), cache_budget, count_slack, transient)) {
         cudaMemPool_t pool;
         unsigned long long reserved = 0, used = 0;
         if (cudaDeviceGetDefaultMemPool(&pool, device) == cudaSuccess &&
@@ -601,6 +601,9 @@ static int available_bytes(int device, size_t *free_bytes, bool cache_budget) {
 }
 extern "C" int ds_moe_free_bytes(int device, size_t *free_bytes) {
     return available_bytes(device, free_bytes, false);
+}
+extern "C" int ds_moe_transient_bytes(int device, size_t *free_bytes) {
+    return available_bytes(device, free_bytes, false, true);
 }
 extern "C" int ds_moe_cache_bytes(int device, size_t *free_bytes) {
     return available_bytes(device, free_bytes, true);

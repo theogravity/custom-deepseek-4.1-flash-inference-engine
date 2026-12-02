@@ -3,8 +3,8 @@
 // Scratch opt-in separates cache budgeting from physical free memory. Preserve
 // the historic estimate for both callers when only slot allocation is enabled.
 constexpr bool count_slot_slack(bool scratch_async, bool slots_async,
-                                bool cache_budget, bool legacy_count_slack) {
-    return slots_async && (scratch_async ? cache_budget : legacy_count_slack);
+                                bool cache_budget, bool legacy_count_slack, bool transient = false) {
+    return (transient && scratch_async) || (slots_async && (scratch_async ? cache_budget : legacy_count_slack));
 }
 
 // The all-device fence precedes this sequence. Draining pending ordinary frees

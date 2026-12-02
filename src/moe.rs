@@ -83,6 +83,7 @@ unsafe extern "C" {
     fn ds_moe_error(error: i32) -> *const c_char;
     fn ds_moe_cache_bytes(device: i32, bytes: *mut usize) -> i32;
     fn ds_moe_free_bytes(device: i32, bytes: *mut usize) -> i32;
+    fn ds_moe_transient_bytes(device: i32, bytes: *mut usize) -> i32;
     fn cudaGetDevice(device: *mut i32) -> i32;
     fn cudaPeekAtLastError() -> i32;
     fn cudaGetLastError() -> i32;
@@ -489,6 +490,15 @@ fn retry_allocation(
     cuda(allocate())
 }
 
+// Plain allocations reserve a safety margin. A pooled allocation that fits
+// can reuse committed CUDA pool bytes immediately, even inside that margin.
+fn reservation_shortfall(bytes: usize, available: usize, pooled: bool) -> usize {
+    if pooled && available >= bytes {
+        return 0;
+    }
+    bytes.saturating_add(64 << 20).saturating_sub(available)
+}
+
 type IdlePool = std::sync::Weak<std::sync::Mutex<Pool>>;
 pub(crate) fn reclaim_rank_headroom(
     device: i32,
@@ -623,15 +633,27 @@ impl MoeCache {
     /// Make room before an uncached dense projection uploads its resident
     /// weight and conversion buffers. Freeing a slot waits for pending uses.
     pub fn reserve(&mut self, device: i32, bytes: usize) -> Result<()> {
+        self.reserve_storage(device, bytes, false)
+    }
+
+    /// ds_alloc_f32 uses the default CUDA pool when async transients are enabled.
+    pub(crate) fn reserve_transient(&mut self, device: i32, bytes: usize) -> Result<()> {
+        self.reserve_storage(device, bytes, crate::runtime::async_transients())
+    }
+
+    fn reserve_storage(&mut self, device: i32, bytes: usize, pooled: bool) -> Result<()> {
         let pool = self.reclaimable.get(&device).and_then(|p| p.upgrade());
         let cache = self.devices.get_mut(&device);
         if pool.is_none() && cache.as_ref().is_none_or(|c| c.slots.is_empty()) {
             return Ok(());
         }
         let mut free = 0;
-        cuda(unsafe { ds_moe_free_bytes(device, &mut free) })?;
-        let missing = bytes.saturating_add(64 << 20).saturating_sub(free);
-        if missing > 0 && crate::runtime::async_transients() {
+        cuda(unsafe {
+            if pooled { ds_moe_transient_bytes(device, &mut free) }
+            else { ds_moe_free_bytes(device, &mut free) }
+        })?;
+        let missing = reservation_shortfall(bytes, free, pooled);
+        if missing > 0 && !pooled && crate::runtime::async_transients() {
             // Slot frees can remain in the CUDA pool. Only measured physical
             // bytes can satisfy a caller that subsequently uses cudaMalloc.
             return self.device(device)?.release_pressure(
@@ -6170,6 +6192,15 @@ mod tests {
         assert_eq!(retired.get(), 1);
         run(Ok(())).unwrap();
         assert_eq!(retired.get(), 1);
+    }
+
+    #[test]
+    fn pooled_preallocation_uses_available_slack_without_a_physical_margin() {
+        let mib = 1 << 20;
+        let wanted = 64 * mib;
+        assert_eq!(reservation_shortfall(wanted, (32 + 512) * mib, true), 0);
+        assert_eq!(reservation_shortfall(wanted, wanted, true), 0);
+        assert_eq!(reservation_shortfall(wanted, 32 * mib, false), 96 * mib);
     }
 
     #[test]
