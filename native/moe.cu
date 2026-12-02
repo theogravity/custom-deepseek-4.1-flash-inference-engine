@@ -1470,6 +1470,22 @@ extern "C" int ds_moe_peer_mark_compact(PeerEvents *p) {
     return 0;
 }
 
+// A nonblocking transfer can outlive both Rust owners following any failed
+// submission (including failure to record its completion). On success the
+// consuming stream or the deferred-finish guard assumes that dependency.
+struct UnjoinedTransfer {
+    cudaStream_t stream;
+    ~UnjoinedTransfer() {
+        if (!stream) return;
+        auto rc = cudaStreamSynchronize(stream);
+        if (rc != cudaSuccess) {
+            std::fprintf(stderr, "Could not retire peer transfer (%d); terminating worker\n", int(rc));
+            std::_Exit(EXIT_FAILURE);
+        }
+    }
+    void joined() { stream = nullptr; }
+};
+
 // The collect copy: on the transfer stream when marked (ordered after the
 // peer's `done` and the compact buffer's last use), else on the null stream.
 static int peer_collect_copy(PeerEvents *p, float *dst, const float *src, size_t bytes) {
@@ -1477,9 +1493,12 @@ static int peer_collect_copy(PeerEvents *p, float *dst, const float *src, size_t
         p->compact_marked = false;
         CHECK(cudaStreamWaitEvent(p->xfer, p->done, 0));
         CHECK(cudaStreamWaitEvent(p->xfer, p->compact_ready, 0));
+        UnjoinedTransfer transfer{p->xfer};
         CHECK(cudaMemcpyPeerAsync(dst, p->primary, src, p->peer, bytes, p->xfer));
         CHECK(cudaEventRecord(p->copied, p->xfer));
-        return int(cudaStreamWaitEvent(ds_stream(), p->copied, 0));
+        CHECK(cudaStreamWaitEvent(ds_stream(), p->copied, 0));
+        transfer.joined();
+        return 0;
     }
     p->compact_marked = false;
     return int(cudaMemcpyPeerAsync(dst, p->primary, src, p->peer, bytes, ds_stream()));
@@ -1729,10 +1748,12 @@ extern "C" int ds_moe_peer_collect_finish(PeerEvents *p, const float *peer_sum, 
         const int n = p->slices, per = p->slice_tokens;
         p->slices = 0;
         p->compact_marked = false;
+        for (int k = 0; k < n; ++k)
+            if (!p->landed[k]) CHECK(cudaEventCreateWithFlags(&p->landed[k], cudaEventDisableTiming));
+        UnjoinedTransfer transfer{p->xfer};
         CHECK(cudaStreamWaitEvent(p->xfer, p->compact_ready, 0));
         for (int k = 0; k < n; ++k) {
             const int a = k * per, b = std::min(tokens, a + per);
-            if (!p->landed[k]) CHECK(cudaEventCreateWithFlags(&p->landed[k], cudaEventDisableTiming));
             CHECK(cudaStreamWaitEvent(p->xfer, p->reduced[k], 0));
             if (b > a) {
                 const size_t off = size_t(a) * H * sizeof(__half), bytes = size_t(b - a) * H * sizeof(__half);
@@ -1750,6 +1771,7 @@ extern "C" int ds_moe_peer_collect_finish(PeerEvents *p, const float *peer_sum, 
             d.tokens = tokens; d.top_k = top_k; d.ns = n; d.per = per; d.next = 0;
             for (int k = 0; k < n; ++k) d.landed[k] = p->landed[k];
             d.pending = true;
+            transfer.joined();
             return 0;
         }
         for (int k = 0; k < n; ++k) {
@@ -1762,6 +1784,7 @@ extern "C" int ds_moe_peer_collect_finish(PeerEvents *p, const float *peer_sum, 
             else finish_peer<3, true><<<blocks, 256, 0, ds_stream()>>>(weighted, compact, dcode, shared_out, end, i0, y16);
             CHECK(cudaGetLastError());
         }
+        transfer.joined();
         return 0;
     }
     p->slices = 0;
@@ -1908,9 +1931,11 @@ extern "C" int ds_moe_peer_stage_early(PeerEvents *p, const void *input, size_t 
         CHECK(cudaEventRecord(p->x_src_ready, ds_stream()));
         CHECK(cudaSetDevice(p->peer));
         CHECK(cudaStreamWaitEvent(p->x_stream, p->x_src_ready, 0));
+        UnjoinedTransfer transfer{p->x_stream};
         CHECK(cudaMemcpyPeerAsync(p->x_early, p->peer, input, p->primary, bytes, p->x_stream));
         CHECK(cudaEventRecord(p->x_staged, p->x_stream));
         CHECK(cudaStreamWaitEvent(ds_stream(), p->x_staged, 0));
+        transfer.joined();
     } else {
         // Peer null stream: ordered after the link's ready event (the primary's
         // conversion) and after this layer's previous readers of the buffer.

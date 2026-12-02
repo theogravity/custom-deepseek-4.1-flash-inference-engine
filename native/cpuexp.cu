@@ -112,6 +112,25 @@ __global__ void combine(const __grid_constant__ CombineRows list, const uint8_t 
     *reinterpret_cast<float4 *>(out + i) = __ldcv(reinterpret_cast<const float4 *>(res + i));
 }
 
+// One CPU mailbox is shared by both publish paths. A token remains pending
+// until the done-flag acknowledgment has actually been queued.
+struct PublishedJob { int slot = -1, device = -1; cudaStream_t reader = nullptr; };
+PublishedJob pending_job;
+
+[[noreturn]] void mailbox_fatal(const char *operation, int status) {
+    std::fprintf(stderr, "CPU expert mailbox could not %s (status=%d); terminating worker\n", operation, status);
+    std::_Exit(EXIT_FAILURE);
+}
+
+void acknowledge_job(int slot) {
+    const CUdeviceptr done = CUdeviceptr(g.mbox + g.off[O_DONE] + size_t(slot) * DONE_STRIDE * 4);
+    auto stream = (CUstream)ds_stream();
+    auto rc = g.wait(stream, done, 1u, CU_STREAM_WAIT_VALUE_EQ);
+    if (rc != CUDA_SUCCESS) mailbox_fatal("wait for published job", int(rc));
+    rc = g.write(stream, done, 0u, CU_STREAM_WRITE_VALUE_DEFAULT);
+    if (rc != CUDA_SUCCESS) mailbox_fatal("acknowledge published job", int(rc));
+    pending_job = {};
+}
 unsigned *g_arrive[8] = {};
 
 }  // namespace
@@ -183,6 +202,14 @@ extern "C" int ds_cpuexp_submit(int slot, int T, const int *jobs, int n_jobs, co
     if (!g.rt || slot < 0 || slot >= MAX_SLOTS || T < 1 || T > g.max_T || n_jobs < 1 || n_jobs > MAX_JOBS || R < 1 ||
         R > MAX_ROWS || device < 0 || device >= 8)
         return int(cudaErrorInvalidValue);
+    if (pending_job.slot >= 0) return int(cudaErrorInvalidValue);
+    if (!g_arrive[device]) {
+        unsigned *next = nullptr;
+        auto rc = cudaMalloc(&next, sizeof(unsigned));
+        if (rc == cudaSuccess) rc = cudaMemset(next, 0, sizeof(unsigned));
+        if (rc != cudaSuccess) { if (next) cudaFree(next); return int(rc); }
+        g_arrive[device] = next;
+    }
     CeHdr *hdr = reinterpret_cast<CeHdr *>(g.mbox + g.off[O_HDR]);
     for (int j = 0; j < n_jobs; ++j) hdr->jobs[j] = CeJobEnt{jobs[3 * j], jobs[3 * j + 1], jobs[3 * j + 2], 0};
     memcpy(g.mbox + g.off[O_TOK], tok, sizeof(int) * R);
@@ -194,24 +221,22 @@ extern "C" int ds_cpuexp_submit(int slot, int T, const int *jobs, int n_jobs, co
     hdr->limit = 10.f;
     hdr->seq = ++g.seq[slot];
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    if (!g_arrive[device]) {
-        if (cudaMalloc(&g_arrive[device], sizeof(unsigned)) != cudaSuccess) return int(cudaErrorMemoryAllocation);
-        if (cudaMemset(g_arrive[device], 0, sizeof(unsigned)) != cudaSuccess) return int(cudaGetLastError());
-    }
     const int n = T * H;
     const int blocks = (n + 4095) / 4096 < 16 ? (n + 4095) / 4096 : 16;
     publish<<<blocks, 256, 0, ds_stream()>>>(x, reinterpret_cast<__half *>(g.mbox + g.off[O_X]), n,
                              reinterpret_cast<uint32_t *>(g.mbox + g.off[O_READY]) + slot, g_arrive[device]);
-    return int(cudaGetLastError());
+    auto launch = cudaGetLastError();
+    if (launch != cudaSuccess) mailbox_fatal("establish host publication", int(launch));
+    pending_job = {slot, device, ds_stream()};
+    return 0;
 }
 
 // Wait for the pool on the current device's legacy stream, reset the flag,
 // then write the results into `weighted` (rows as in CombineRows).
 extern "C" int ds_cpuexp_combine(int slot, const int *rows, int n, int top_k, float *weighted) {
     if (!g.rt || n < 1 || n > MAX_ROWS) return int(cudaErrorInvalidValue);
-    const CUdeviceptr done = CUdeviceptr(g.mbox + g.off[O_DONE] + size_t(slot) * DONE_STRIDE * 4);
-    if (g.wait((CUstream)ds_stream(), done, 1u, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return 9001;
-    if (g.write((CUstream)ds_stream(), done, 0u, CU_STREAM_WRITE_VALUE_DEFAULT) != CUDA_SUCCESS) return 9002;
+    if (pending_job.slot != slot) return int(cudaErrorInvalidValue);
+    acknowledge_job(slot);
     CombineRows list;
     list.n = n;
     memcpy(list.rows, rows, sizeof(int) * n);
@@ -463,6 +488,7 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
     if (!g.rt || slot < 0 || slot >= MAX_SLOTS || batch < 1 || batch > g.max_T || experts != 384 || top_k != 6 ||
         device < 0 || device >= 8 || div == 0)
         return int(cudaErrorInvalidValue);
+    if (pending_job.slot >= 0) return int(cudaErrorInvalidValue);
     auto &pub = publishers[device];
     if (!pub.side || (table_q && !pub.peer_ready)) return int(cudaErrorInvalidValue);
     auto side = pub.side;
@@ -491,7 +517,11 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
         auto restore = cudaSetDevice(device);
         if (rc == cudaSuccess) rc = restore;
     }
-    if (rc != cudaSuccess) { cudaStreamSynchronize(side); return int(rc); }
+    if (rc != cudaSuccess) {
+        auto drained = cudaStreamSynchronize(side);
+        if (drained != cudaSuccess) mailbox_fatal("retire route-table reader", int(drained));
+        return int(rc);
+    }
     const int n = batch * H;
     const int blocks = (n + 4095) / 4096 < 16 ? (n + 4095) / 4096 : 16;
     dev_publish_x<<<blocks, 256, 0, side>>>(x, reinterpret_cast<__half *>(g.mbox + g.off[O_X]), n,
@@ -499,7 +529,7 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
                                    reinterpret_cast<uint32_t *>(g.mbox + g.off[O_DONE]) + size_t(slot) * DONE_STRIDE,
                                    pub.scratch, pub.arrive);
     rc = cudaGetLastError();
-    if (rc != cudaSuccess) return int(rc);
+    if (rc != cudaSuccess) mailbox_fatal("establish device publication", int(rc));
     rc = cudaEventRecord(pub.join, side);
     pub.join_recorded = rc == cudaSuccess;
     if (!pub.join_recorded) {
@@ -514,6 +544,7 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
             std::_Exit(EXIT_FAILURE);
         }
     }
+    pending_job = {slot, device, side};
     return 0;
 }
 
@@ -521,16 +552,35 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
 // results into `weighted` (max_rows = batch * top_k upper bound).
 extern "C" int ds_cpuexp_combine_dev(int slot, int max_rows, int top_k, float *weighted, int device) {
     if (!g.rt || max_rows < 1 || max_rows > MAX_ROWS || !publishers[device].scratch) return int(cudaErrorInvalidValue);
-    const CUdeviceptr done = CUdeviceptr(g.mbox + g.off[O_DONE] + size_t(slot) * DONE_STRIDE * 4);
+    if (pending_job.slot != slot || pending_job.device != device) return int(cudaErrorInvalidValue);
     if (publishers[device].join_recorded) {
         const auto rc = cudaStreamWaitEvent(ds_stream(), publishers[device].join, 0);
         if (rc != cudaSuccess) return int(rc);
     }
-    if (g.wait((CUstream)ds_stream(), done, 1u, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return 9001;
-    if (g.write((CUstream)ds_stream(), done, 0u, CU_STREAM_WRITE_VALUE_DEFAULT) != CUDA_SUCCESS) return 9002;
+    acknowledge_job(slot);
     combine_dev<<<dim3(H / 4 / 256, max_rows), 256, 0, ds_stream()>>>(publishers[device].scratch, g.mbox, g.off[O_RES0], g.off[O_RES1],
                                                       g.off[O_HDR], top_k, weighted);
     return int(cudaGetLastError());
+}
+
+// Error unwind only. Retire the activation reader, discard this job's CPU
+// output and complete its acknowledgment before the mailbox may be reused.
+extern "C" void ds_cpuexp_discard(int device, int slot) {
+    int old;
+    auto rc = cudaGetDevice(&old);
+    if (rc == cudaSuccess) rc = cudaSetDevice(device);
+    if (rc != cudaSuccess) mailbox_fatal("select cancellation device", int(rc));
+    if (pending_job.slot >= 0) {
+        if (pending_job.slot != slot || pending_job.device != device) mailbox_fatal("identify pending job", slot);
+        rc = cudaStreamSynchronize(pending_job.reader);
+        if (rc != cudaSuccess) mailbox_fatal("retire activation reader", int(rc));
+        acknowledge_job(slot);
+    }
+    // The combine may have enqueued an acknowledgment before reporting a
+    // kernel error. In that case only its completion remains to be checked.
+    rc = cudaStreamSynchronize(ds_stream());
+    if (rc == cudaSuccess) rc = cudaSetDevice(old);
+    if (rc != cudaSuccess) mailbox_fatal("complete cancellation", int(rc));
 }
 
 // Drain the miss log written by `device`'s publishes: up to `max` entries of

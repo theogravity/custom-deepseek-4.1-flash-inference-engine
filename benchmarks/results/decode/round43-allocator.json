@@ -1,0 +1,159 @@
+{
+  "workload": "Two sequential greedy essays, then concurrent long_ctx_decode.py with 6 clients and 800 output tokens. Fresh isolated disk prefix tier for each arm. Aggregate decode rate excludes TTFT.",
+  "arms": [
+    {
+      "arm": "control-a",
+      "image": "ds4-flash-rs:tp2-round39-20261201",
+      "image_id": "sha256:88bc3313ba25341a016fdd589ec25f3a00263a2b599b0e32a0df53e530e71e47",
+      "allocator": 0,
+      "optimistic": 0,
+      "headroom": 2048,
+      "seed": 4242,
+      "waves": 6,
+      "phases": [
+        "essay",
+        "mixed100",
+        "mixed400"
+      ],
+      "devices": "1, 00000000:E1:00.0, 600.00 W\n2, 00000000:F1:00.0, 600.00 W",
+      "mixed100": {
+        "prompt_tokens": [
+          101019,
+          101068,
+          101032,
+          101012,
+          101191,
+          101018
+        ],
+        "prime_s": 46.54,
+        "tok_s": [
+          207.1,
+          203.6,
+          206.6
+        ],
+        "tokens_generated": [
+          4800,
+          4800,
+          4800
+        ],
+        "median": 206.6
+      },
+      "mixed400": {
+        "prompt_tokens": [
+          401093,
+          400910,
+          401127,
+          400792,
+          401120,
+          400971
+        ],
+        "prime_s": 199.1,
+        "tok_s": [
+          186.6,
+          183.2,
+          180.3,
+          187.9,
+          187.0,
+          184.6
+        ],
+        "tokens_generated": [
+          4800,
+          4800,
+          4800,
+          4793,
+          4800,
+          4798
+        ],
+        "median": 185.6
+      },
+      "essays": [
+        {
+          "sha256": "7ea92e803f40aec08ba875d6ef6e348b26a9aed98f1ba83d6f30e49f7117a97b",
+          "usage": {
+            "prompt_tokens": 48,
+            "completion_tokens": 405,
+            "total_tokens": 453
+          }
+        },
+        {
+          "sha256": "61a23986a2a74c488879d4339505e1e2129ab679730d995f3a06b093b05fe7be",
+          "usage": {
+            "prompt_tokens": 47,
+            "completion_tokens": 422,
+            "total_tokens": 469
+          }
+        }
+      ],
+      "kernel_faults": []
+    },
+    {
+      "arm": "async-2g",
+      "image": "ds4-flash-rs:r43-e4310a7",
+      "allocator": 1,
+      "optimistic": 1,
+      "headroom": 2048,
+      "seed": 4242,
+      "phases": [
+        "essay",
+        "mixed100",
+        "mixed400"
+      ],
+      "essays": [
+        {
+          "sha256": "7ea92e803f40aec08ba875d6ef6e348b26a9aed98f1ba83d6f30e49f7117a97b",
+          "usage": {
+            "prompt_tokens": 48,
+            "completion_tokens": 405,
+            "total_tokens": 453
+          }
+        },
+        {
+          "sha256": "61a23986a2a74c488879d4339505e1e2129ab679730d995f3a06b093b05fe7be",
+          "usage": {
+            "prompt_tokens": 47,
+            "completion_tokens": 422,
+            "total_tokens": 469
+          }
+        }
+      ],
+      "mixed100": {
+        "prefills_completed": 5,
+        "error": "CUDA FlashInfer sparse MLA prompt attention failed with error 2",
+        "phase": "cold prime"
+      },
+      "kernel_faults": [],
+      "moe_recoveries": [
+        {
+          "device": 0,
+          "bytes": 758419456,
+          "evicted_slots": 0
+        },
+        {
+          "device": 0,
+          "bytes": 775837440,
+          "evicted_slots": 0
+        },
+        {
+          "device": 1,
+          "bytes": 882234368,
+          "evicted_slots": 0
+        },
+        {
+          "device": 0,
+          "bytes": 778882304,
+          "evicted_slots": 0
+        },
+        {
+          "device": 0,
+          "bytes": 792829952,
+          "evicted_slots": 0
+        },
+        {
+          "device": 0,
+          "bytes": 805131008,
+          "evicted_slots": 0
+        }
+      ]
+    }
+  ]
+}

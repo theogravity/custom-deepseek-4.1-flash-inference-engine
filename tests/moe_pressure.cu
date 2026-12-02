@@ -6,9 +6,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <unordered_map>
+#include <vector>
 
 extern "C" void ds_free(int device, void *ptr);
 extern "C" int ds_slot_pool_release(int device, const int *devices, int count, size_t *free);
+extern "C" int ds_slot_alloc(int, void **, size_t);
 struct PeerEvents;
 extern "C" int ds_moe_peer_mark_compact(PeerEvents *);
 extern "C" int ds_moe_peer_reduce(PeerEvents *, const float *, float *, int, const int *, const int *, int);
@@ -34,6 +36,11 @@ extern "C" int ds_moe_peer_stage_bytes(PeerEvents *, const void *, size_t, size_
 namespace mock {
 int device = 0, allocation = 0, fail = -1, transfers = 0, launches = 0, drains = 0;
 bool fail_push = false, fail_free = false, fail_join = false, fail_drain = false;
+bool track_copies = false;
+int copy_attempt = 0, fail_copy = -1, fail_record = -1;
+cudaStream_t transfer_stream = nullptr;
+std::vector<unsigned char *> writes;
+void *pool_idle = nullptr;
 int join_waits = 0, mailbox_ops = 0, event_drains = 0;
 std::unordered_map<void *, int> owners;
 std::unordered_map<void *, int> ready;
@@ -51,6 +58,15 @@ cudaError_t release(void *ptr) {
 }
 
 extern "C" {
+cudaError_t __wrap_cudaGetDeviceCount(int *count) { *count = 2; return cudaSuccess; }
+cudaError_t __wrap_cudaDeviceGetDefaultMemPool(cudaMemPool_t *out, int) { *out = nullptr; return cudaSuccess; }
+cudaError_t __wrap_cudaMallocFromPoolAsync(void **out, size_t bytes, cudaMemPool_t, cudaStream_t) {
+    if (mock::pool_idle) { *out = mock::pool_idle; mock::pool_idle = nullptr; return cudaSuccess; }
+    return mock::alloc(out, bytes);
+}
+cudaError_t __wrap_cudaFreeAsync(void *ptr, cudaStream_t) {
+    assert(!mock::pool_idle); mock::pool_idle = ptr; return cudaSuccess;
+}
 cudaError_t __wrap_cudaGetDevice(int *out) { *out = mock::device; return cudaSuccess; }
 cudaError_t __wrap_cudaSetDevice(int dev) { mock::device = dev; return cudaSuccess; }
 cudaError_t __wrap_cudaDeviceCanAccessPeer(int *out, int, int) { *out = 1; return cudaSuccess; }
@@ -71,6 +87,7 @@ cudaError_t __wrap_cudaStreamDestroy(cudaStream_t s) { return mock::release(s); 
 cudaError_t __wrap_cudaEventQuery(cudaEvent_t) { return cudaSuccess; }
 cudaError_t __wrap_cudaEventSynchronize(cudaEvent_t) { ++mock::event_drains; return cudaSuccess; }
 cudaError_t __wrap_cudaEventRecord(cudaEvent_t e, cudaStream_t s) {
+    if (mock::track_copies && s == mock::transfer_stream && mock::copy_attempt == mock::fail_record) return cudaErrorInvalidValue;
     if (mock::fail_join && e == publishers[0].join) return cudaErrorInvalidValue;
     assert(mock::owners.at(e) == mock::device); mock::ready[e] = mock::clock(s); return cudaSuccess;
 }
@@ -79,11 +96,23 @@ cudaError_t __wrap_cudaStreamWaitEvent(cudaStream_t s, cudaEvent_t e, unsigned) 
     mock::clock(s) = std::max(mock::clock(s), mock::ready[e]); return cudaSuccess;
 }
 cudaError_t __wrap_cudaDeviceSynchronize() { ++mock::drains; return cudaSuccess; }
-cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t) {
-    ++mock::drains; return mock::fail_drain ? cudaErrorUnknown : cudaSuccess;
+cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t stream) {
+    ++mock::drains;
+    if (mock::fail_drain) return cudaErrorUnknown;
+    if (mock::track_copies && stream == mock::transfer_stream) {
+        for (auto dst : mock::writes) *dst = 0x88;
+        mock::writes.clear();
+    }
+    return cudaSuccess;
 }
-cudaError_t __wrap_cudaMemcpyPeerAsync(void *, int, const void *, int, size_t, cudaStream_t) {
-    ++mock::transfers; return mock::fail_push ? cudaErrorInvalidValue : cudaSuccess;
+cudaError_t __wrap_cudaMemcpyPeerAsync(void *dst, int, const void *, int, size_t, cudaStream_t stream) {
+    ++mock::transfers;
+    if (mock::track_copies) {
+        mock::transfer_stream = stream;
+        if (++mock::copy_attempt == mock::fail_copy) return cudaErrorInvalidValue;
+        mock::writes.push_back(static_cast<unsigned char *>(dst));
+    }
+    return mock::fail_push ? cudaErrorInvalidValue : cudaSuccess;
 }
 cudaError_t __wrap_cudaMemcpy2DAsync(void *, size_t, const void *, size_t, size_t, size_t, cudaMemcpyKind, cudaStream_t) {
     return cudaSuccess;
@@ -108,7 +137,53 @@ cudaError_t __wrap___cudaLaunchKernel(cudaKernel_t, dim3, dim3, void **, size_t,
 }
 }
 
-int main() {
+static void pooled_collect_errors() {
+    using namespace mock;
+    clocks[0] = clocks[1] = 17;
+    const int tokens = 1024;
+    const size_t size = size_t(tokens) * 5120 * sizeof(float);
+    unsigned char codes[tokens * 6] = {};
+    int ignored = 0;
+    float x = 0;
+    size_t bytes = 0;
+    PeerEvents *link = nullptr;
+    assert(ds_async_transients() && ds_moe_peer_begin(&link, 0, 1) == 0);
+    assert(ds_moe_peer_prepare(link, 3, nullptr, tokens + 2, 0, &bytes) == 0);
+    assert(ds_moe_peer_prepare(link, 4, nullptr, sizeof(codes) / 4, 0, &bytes) == 0);
+    void *ptr = nullptr;
+    assert(ds_pool_alloc(0, &ptr, size) == cudaSuccess);
+    auto compact = static_cast<float *>(ptr);
+    for (int fault : {0, 1, 2}) {
+        assert(ds_moe_peer_mark_compact(link) == 0);
+        assert(ds_moe_peer_reduce(link, compact, compact, tokens, &ignored, &ignored, 1) == 0);
+        assert(ds_moe_peer_end(link) == 0);
+        ds_moe_defer_finish_once(0);
+        track_copies = true; copy_attempt = 0;
+        // Second event creation; second DMA after one submitted copy; last
+        // event recording after both copies submitted.
+        if (fault == 0) fail = allocation + 2;
+        fail_copy = fault == 1 ? 2 : -1;
+        fail_record = fault == 2 ? 2 : -1;
+        int rc = ds_moe_peer_collect_finish(link, compact, tokens, compact, codes, &x, &x, 6);
+        assert(rc == (fault == 0 ? cudaErrorMemoryAllocation : cudaErrorInvalidValue));
+        assert(copy_attempt == (fault == 0 ? 0 : 2));
+        fail = fail_record = fail_copy = -1;
+        assert(writes.empty());
+        ds_moe_deferred_cancel(0);
+        ds_pool_free(0, compact);
+        assert(ds_pool_alloc(0, &ptr, size) == cudaSuccess && ptr == compact);
+        auto first = reinterpret_cast<unsigned char *>(ptr);
+        *first = 0x33;
+        if (transfer_stream) assert(__wrap_cudaStreamSynchronize(transfer_stream) == cudaSuccess);
+        assert(*first == 0x33);
+        track_copies = false;
+    }
+    ds_moe_peer_free(link);
+    assert(release(ptr) == cudaSuccess);
+}
+
+int main(int argc, char **) {
+    if (argc > 1) { pooled_collect_errors(); return 0; }
     using namespace mock;
     size_t bytes = 0;
     // Fail at each resource creation until the full transaction succeeds.
@@ -152,6 +227,21 @@ int main() {
     assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == EXIT_FAILURE);
     fail_join = false;
 
+    // A real promotion-slot allocation fails after publishing. Discard must
+    // finish and acknowledge exactly this mailbox item before its slot and x
+    // are reused; no combine kernel should run on the abandoned result.
+    int published_ops = mailbox_ops;
+    assert(ds_cpuexp_publish_dev(0, &x, 1, 384, 6, &x, &x, 0, 1, &x, 0, 1) == 0);
+    fail = allocation + 1;
+    void *rejected = nullptr;
+    assert(ds_slot_alloc(0, &rejected, 256) == cudaErrorMemoryAllocation);
+    assert(pending_job.slot == 0);
+    int active_launches = launches, active_drains = drains;
+    ds_cpuexp_discard(0, 0);
+    assert(launches == active_launches && drains == active_drains + 2);
+    assert(mailbox_ops == published_ops + 2 && pending_job.slot < 0);
+    assert(ds_cpuexp_publish_dev(0, &x, 1, 384, 6, &x, &x, 0, 1, &x, 0, 1) == 0);
+    assert(ds_cpuexp_combine_dev(0, 6, 6, &x, 0) == 0 && mailbox_ops == published_ops + 4);
     ShardBuilder *src = nullptr, *dst = nullptr;
     for (fail = 1; ; ++fail) {
         allocation = 0;

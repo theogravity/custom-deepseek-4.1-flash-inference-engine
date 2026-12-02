@@ -92,6 +92,7 @@ unsafe extern "C" {
     fn ds_cold_alloc(bytes: usize, ptr: *mut *mut c_void) -> i32;
     fn ds_cpuexp_init(path: *const c_char, cpus: *const i32, ncpus: i32, max_t: i32, prec: i32) -> i32;
     fn ds_cpuexp_register(slot: i32, n_exp: i32, table: *const *const c_void) -> i32;
+    fn ds_cpuexp_discard(device: i32, slot: i32);
     fn ds_cpuexp_submit(
         slot: i32,
         t: i32,
@@ -840,6 +841,16 @@ impl Drop for PeerWork {
         if !self.0.is_null() {
             unsafe { ds_moe_peer_end(self.0) };
         }
+    }
+}
+
+struct PublishedCpuJob { device: i32, slot: i32 }
+impl PublishedCpuJob {
+    fn complete(mut self) { self.slot = -1; }
+}
+impl Drop for PublishedCpuJob {
+    fn drop(&mut self) {
+        if self.slot >= 0 { unsafe { ds_cpuexp_discard(self.device, self.slot) }; }
     }
 }
 
@@ -3390,6 +3401,7 @@ fn forward_resident<const E: usize, const K: usize>(
             }
         }
     }
+    let mut published = None;
     if let (Some(slot), false) = (cpu_slot, cpu_routes.is_empty()) {
         let mut ordered = cpu_routes.clone();
         ordered.sort_by_key(|r| (r.expert, r.token));
@@ -3418,6 +3430,7 @@ fn forward_resident<const E: usize, const K: usize>(
                 primary_id,
             )
         })?;
+        published = Some(PublishedCpuJob { device: primary_id, slot: slot as i32 });
         cpu_experts_report();
     }
     // Promotions run after this layer's kernels are queued and may only evict
@@ -3619,6 +3632,7 @@ fn forward_resident<const E: usize, const K: usize>(
                 weighted.as_mut_ptr(),
             )
         })?;
+        published.take().unwrap().complete();
         dispatch_sync(rt, "resident: cpu experts")?;
         if promote_limit() > 0 {
             let swapped = matches!(layer, Layer::Backbone(l) if rt.swapped_roles(l));
@@ -3789,6 +3803,9 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
     let (jobs, rows, counts, dest) = primary;
     let (max_jobs, max_rows, splits, fused) = shape;
     let sync_free = sync_free_layer(layer, batch);
+    let mut compact = if sync_free && peer_desc.is_some() {
+        Some(rt.buffer(max_rows * HIDDEN)?)
+    } else { None };
     if sync_free {
         let cache = rt.moe_cache.device(primary_id)?;
         let peer = if parallel { peer_id } else { -1 };
@@ -3824,7 +3841,7 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
         Layer::Backbone(index) if sync_free => Some(index as i32),
         _ => None,
     };
-    if let Some(slot) = cpu_slot {
+    let published = if let Some(slot) = cpu_slot {
         let base = frequency_index(Key(layer, 0, SlotFormat::Full));
         let table_p = unsafe { (rt.moe_cache.device(primary_id)?.slot_table as *const u64).add(base) };
         let table_q = if parallel {
@@ -3848,7 +3865,8 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
                 peer_id,
             )
         })?;
-    }
+        Some(PublishedCpuJob { device: primary_id, slot })
+    } else { None };
     // 2. Expert kernels on both devices at the upper bounds.
     {
         let cache = rt.moe_cache.device(primary_id)?;
@@ -3899,11 +3917,11 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
     if cpu_slot.is_some() && promote_limit() > 0 {
         sync_free_promote(rt, primary_id, if parallel { Some(peer_id) } else { None })?;
     }
-    if let Some(slot) = cpu_slot {
+    if let Some(job) = published {
         if let (Some(work), Some((_, buffers, _, _, pc, pd))) = (&peer_work, &peer_desc) {
             let link = work.0;
             cuda(unsafe { ds_moe_peer_end(link) })?;
-            let mut compact = rt.buffer(max_rows * HIDDEN)?;
+            let mut compact = compact.take().unwrap();
             cuda(unsafe {
                 ds_moe_peer_collect_dev_n(
                     link,
@@ -3919,8 +3937,9 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
         }
         drop(peer_work);
         cuda(unsafe {
-            ds_cpuexp_combine_dev(slot, max_rows as i32, K as i32, weighted.as_mut_ptr(), primary_id)
+            ds_cpuexp_combine_dev(job.slot, max_rows as i32, K as i32, weighted.as_mut_ptr(), primary_id)
         })?;
+        job.complete();
         cpu_experts_report();
         cuda(unsafe {
             ds_moe_finish(
