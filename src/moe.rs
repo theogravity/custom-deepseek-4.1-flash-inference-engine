@@ -633,8 +633,9 @@ impl MoeCache {
     }
     pub(crate) fn recover_trimmed_scratch(&mut self, device: i32, bytes: usize) -> Result<()> {
         // Runtime has already retired its scratch through the checked path.
-        // Keep the separately owned peer index cache out of this recovery.
-        self.device(device)?.release_pressure("pooled-scratch", bytes, 0, u64::MAX)
+        // The peer index is still cached. Evict its storage only after the
+        // synchronized physical measurement shows the allocation is short.
+        self.device(device)?.release_pressure("pooled-scratch", bytes, None, u64::MAX)
     }
     /// Make room before an uncached dense projection uploads its resident
     /// weight and conversion buffers. Freeing a slot waits for pending uses.
@@ -663,7 +664,7 @@ impl MoeCache {
             // Slot frees can remain in the CUDA pool. Only measured physical
             // bytes can satisfy a caller that subsequently uses cudaMalloc.
             return self.device(device)?.release_pressure(
-                "plain-reservation", bytes.saturating_add(64 << 20), missing, u64::MAX,
+                "plain-reservation", bytes.saturating_add(64 << 20), Some(missing), u64::MAX,
             );
         }
         let mut released = 0;
@@ -1154,14 +1155,14 @@ impl DeviceCache {
         bytes: usize,
         group_start: u64,
     ) -> Result<()> {
-        self.release_pressure(resource, bytes, bytes, group_start)
+        self.release_pressure(resource, bytes, Some(bytes), group_start)
     }
 
     fn release_pressure(
         &mut self,
         resource: &'static str,
         bytes: usize,
-        reclaim_bytes: usize,
+        reclaim_bytes: Option<usize>,
         group_start: u64,
     ) -> Result<()> {
         let before = self.slots.len();
@@ -1169,9 +1170,10 @@ impl DeviceCache {
         cuda(unsafe { cudaGetDevice(&mut original) })?;
         let result = (|| {
             cuda(unsafe { cudaSetDevice(self.device) })?;
-            if reclaim_bytes != 0 {
-                if let Some(pool) = self.idle_pool.as_ref().and_then(|p| p.upgrade()) {
-                    pool.lock().unwrap_or_else(|p| p.into_inner()).reclaim(reclaim_bytes);
+            let mut idle_pool = self.idle_pool.as_ref().and_then(|p| p.upgrade());
+            if let Some(reclaim) = reclaim_bytes {
+                if let Some(pool) = idle_pool.take() {
+                    pool.lock().unwrap_or_else(|p| p.into_inner()).reclaim(reclaim);
                 }
             }
             // The pool may hold fragmented chunks. Re-measure physical bytes
@@ -1190,7 +1192,20 @@ impl DeviceCache {
                 if rc < 0 {
                     return cuda(-rc);
                 }
-                if free >= bytes || remaining == 0 {
+                if free >= bytes {
+                    break;
+                }
+                if let Some(pool) = idle_pool.take() {
+                    let mut idle = pool.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(index) = &mut idle.peer_index {
+                        let released = index.trim_idle()?;
+                        if released != 0 {
+                            eprintln!("scratch recovery device={} peer_index_released_bytes={released}", self.device);
+                            continue; // Measure again before evicting expert slots.
+                        }
+                    }
+                }
+                if remaining == 0 {
                     break;
                 }
                 let mut released = 0;

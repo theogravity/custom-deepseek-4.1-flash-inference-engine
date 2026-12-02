@@ -186,6 +186,12 @@ extern "C" int ds4_index_peer_tile(PeerIndexCache *p,const float *query,const fl
     return 0;
 }
 
+#include "peer_index_pressure.h"
+extern "C" int ds4_index_peer_trim_idle(PeerIndexCache *p) {
+    return trim_idle_index(*p, int(cudaErrorNotReady), cudaGetDevice, cudaSetDevice,
+                           [](void *ptr) { return int(cudaFree(ptr)); });
+}
+
 extern "C" void ds4_index_peer_free(PeerIndexCache *p) {
     if (!p) return;
     int prior=p->owner;

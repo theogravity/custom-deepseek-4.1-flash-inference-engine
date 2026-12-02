@@ -40,6 +40,7 @@ unsafe extern "C" {
         mode: i32,
     ) -> i32;
     fn ds4_index_peer_finish(cache: *mut c_void) -> i32;
+    fn ds4_index_peer_trim_idle(cache: *mut c_void) -> i32;
     fn ds4_index_peer_free(cache: *mut c_void);
     #[cfg(test)]
     fn ds4_index_peer_stats(cache: *mut c_void, bytes: *mut u64, tiles: *mut u64);
@@ -52,6 +53,13 @@ unsafe impl Send for Cache {}
 impl Cache {
     pub(crate) fn bytes(&self) -> usize {
         unsafe { ds4_index_peer_bytes(self.0.as_ptr()) }
+    }
+    pub(crate) fn trim_idle(&mut self) -> Result<usize> {
+        let bytes = self.bytes();
+        if bytes != 0 {
+            cuda_ok(unsafe { ds4_index_peer_trim_idle(self.0.as_ptr()) }, "releasing idle peer-index storage")?;
+        }
+        Ok(bytes)
     }
     #[cfg(test)]
     pub(super) fn stats(&self) -> (u64, u64) {
