@@ -593,6 +593,106 @@
         "expert-slot": 1
       },
       "last_recovery_log": "MoE allocation OOM resource=expert-slot device=0 requested_bytes=13315584 evicted_slots=0 recovery=retry"
+    },
+    {
+      "arm": "control-b",
+      "image": "ds4-flash-rs:tp2-round39-20261201",
+      "image_id": "sha256:88bc3313ba25341a016fdd589ec25f3a00263a2b599b0e32a0df53e530e71e47",
+      "allocator": 0,
+      "optimistic": 0,
+      "headroom": 2048,
+      "seed": 4242,
+      "waves": 6,
+      "phases": [
+        "essay",
+        "mixed100",
+        "mixed400",
+        "edits",
+        "edits4",
+        "parity"
+      ],
+      "devices": "1, 00000000:E1:00.0, 600.00 W\n2, 00000000:F1:00.0, 600.00 W",
+      "essays": [
+        {
+          "sha256": "7ea92e803f40aec08ba875d6ef6e348b26a9aed98f1ba83d6f30e49f7117a97b",
+          "usage": {
+            "prompt_tokens": 48,
+            "completion_tokens": 405,
+            "total_tokens": 453
+          }
+        },
+        {
+          "sha256": "61a23986a2a74c488879d4339505e1e2129ab679730d995f3a06b093b05fe7be",
+          "usage": {
+            "prompt_tokens": 47,
+            "completion_tokens": 422,
+            "total_tokens": 469
+          }
+        }
+      ],
+      "kernel_faults": [
+        "Dec 02 11:15:32 theo-linux-ai kernel: NVRM: Xid (PCI:0000:f1:00): 31, pid=1913173, name=ds4-flash-rs, intr 00000000. MMU Fault: ENGINE GRAPHICS GPC2 GPCCLIENT_T1_1 faulted @ 0x794d_2baf5000. Fault is of type FAULT_PDE ACCESS_TYPE_VIRT_READ"
+      ],
+      "status": "failed control",
+      "mixed100": {
+        "phase": "cold prime",
+        "prefills_reported": 0,
+        "client_errors": [
+          "CUDA MoE error 700: an illegal memory access was encountered",
+          "cudaMemcpy(dst, src, n * sizeof(float), to_host == 2 ? cudaMemcpyDeviceToDevice : to_host == 1 ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice): an illegal memory access was encountered",
+          "cudaMemcpy(dst, src, n * sizeof(float), to_host == 2 ? cudaMemcpyDeviceToDevice : to_host == 1 ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice): an illegal memory access was encountered",
+          "cudaMemcpy(dst, src, n * sizeof(float), to_host == 2 ? cudaMemcpyDeviceToDevice : to_host == 1 ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice): an illegal memory access was encountered",
+          "cudaMemcpy(dst, src, n * sizeof(float), to_host == 2 ? cudaMemcpyDeviceToDevice : to_host == 1 ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice): an illegal memory access was encountered",
+          "cudaMemcpy(dst, src, n * sizeof(float), to_host == 2 ? cudaMemcpyDeviceToDevice : to_host == 1 ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice): an illegal memory access was encountered"
+        ]
+      }
+    },
+    {
+      "arm": "async-reclaim-2g",
+      "image": "ds4-flash-rs:r43-254d6ff",
+      "image_id": "sha256:6a615276b80062a9ea0380b153c8bbec434108234aa360b6b91856fdaed3a4b6",
+      "allocator": 1,
+      "optimistic": 1,
+      "headroom": 2048,
+      "seed": 4242,
+      "waves": 6,
+      "phases": [
+        "essay",
+        "mixed100",
+        "mixed400",
+        "edits",
+        "edits4",
+        "parity"
+      ],
+      "devices": "1, 00000000:E1:00.0, 600.00 W\n2, 00000000:F1:00.0, 600.00 W",
+      "essays": [
+        {
+          "sha256": "7ea92e803f40aec08ba875d6ef6e348b26a9aed98f1ba83d6f30e49f7117a97b",
+          "usage": {
+            "prompt_tokens": 48,
+            "completion_tokens": 405,
+            "total_tokens": 453
+          }
+        },
+        {
+          "sha256": "61a23986a2a74c488879d4339505e1e2129ab679730d995f3a06b093b05fe7be",
+          "usage": {
+            "prompt_tokens": 47,
+            "completion_tokens": 422,
+            "total_tokens": 469
+          }
+        }
+      ],
+      "kernel_faults": [],
+      "status": "rejected",
+      "mixed100": {
+        "prefills_completed": 5,
+        "requests_failed": 1,
+        "error": [
+          "async allocation of 251658240 bytes on device 0: out of memory (physical_free=259194880 pool_reserved=90093649920 pool_used=84311216976)"
+        ],
+        "phase": "cold prime"
+      }
     }
   ],
   "regression_tests": {
