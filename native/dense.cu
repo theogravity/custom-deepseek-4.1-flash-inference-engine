@@ -398,9 +398,24 @@ extern "C" int ds_alloc_f32(int device, float **out, size_t n) {
     CUDA(cudaError_t(ds_slot_pool_configure(device)));
     auto rc = ds_pool_alloc(device, reinterpret_cast<void **>(out), n * sizeof(float));
     if (rc == cudaErrorMemoryAllocation) {
-      snprintf(error_message, sizeof(error_message), "async allocation of %zu bytes on device %d: %s",
-               n * sizeof(float), device, cudaGetErrorString(rc));
+      // A poisoned reader-retirement or allocation-publication stream is
+      // terminal for this allocator, even if its CUDA status was also OOM.
+      CUDA(lifetime().failure.load());
       if (cudaPeekAtLastError() == rc) cudaGetLastError();
+      size_t physical = 0, total = 0;
+      cudaMemPool_t pool;
+      unsigned long long reserved = 0, used = 0;
+      if (cudaMemGetInfo(&physical, &total) == cudaSuccess &&
+          cudaDeviceGetDefaultMemPool(&pool, device) == cudaSuccess &&
+          cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, &reserved) == cudaSuccess &&
+          cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used) == cudaSuccess) {
+        snprintf(error_message, sizeof(error_message),
+                 "async allocation of %zu bytes on device %d: out of memory (physical_free=%zu pool_reserved=%llu pool_used=%llu)",
+                 n * sizeof(float), device, physical, reserved, used);
+      } else {
+        snprintf(error_message, sizeof(error_message), "async allocation of %zu bytes on device %d: out of memory",
+                 n * sizeof(float), device);
+      }
       return int(rc);
     }
     CUDA(rc);

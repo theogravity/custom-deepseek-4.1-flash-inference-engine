@@ -150,6 +150,8 @@ extern "C" {
     fn ds_dense_reuse_input_clear(ctx: *mut c_void);
     fn ds_dense_x_bf16_once(ctx: *mut c_void);
     fn ds_free_scratch_batch(device: i32, ptrs: *mut *mut c_void, count: usize);
+    fn ds_scratch_retire_status() -> i32;
+    fn ds_wait_scratch_readers(device: i32) -> i32;
     fn ds_scratch_snapshot(device: i32, event: *mut *mut c_void) -> c_int;
     fn ds_scratch_query(event: *mut c_void, ready: *mut bool) -> c_int;
     fn ds_scratch_destroy(event: *mut c_void);
@@ -445,6 +447,29 @@ impl Pool {
             }
         }
         reclaimed
+    }
+    // A real OOM justifies waiting for a retired allocation and accepting a
+    // larger size class. Keep the mutex across the reader fence and removal.
+    fn reuse_after_oom(&mut self, len: usize, wait: impl FnOnce() -> Result<()>) -> Result<Option<Allocation>> {
+        let candidate = self.idle.iter().enumerate()
+            .filter(|(_, a)| a.capacity >= len)
+            .min_by_key(|(_, a)| (a.generation > self.epoch.completed(), a.capacity))
+            .map(|(index, _)| index);
+        let Some(index) = candidate else { return Ok(None) };
+        if self.idle[index].generation > self.epoch.completed() {
+            wait()?;
+        }
+        let allocation = self.idle.swap_remove(index);
+        self.elements -= allocation.capacity;
+        Ok(Some(allocation))
+    }
+
+    fn trim_after_oom(&mut self) -> usize {
+        let mut freed = self.trim();
+        if let Some(cache) = self.peer_index.take() {
+            freed += cache.bytes();
+        }
+        freed
     }
     fn checkout(
         &mut self,
@@ -1013,34 +1038,46 @@ impl Runtime {
             };
             alloc_trace(capacity);
             let mut raw = ptr::null_mut();
-            // `DS4_RESERVE_ON_FAIL=1`: with stream-ordered transients, try
-            // the pool first and only make room (cudaMemGetInfo + evictions)
-            // when it cannot serve the bytes.
-            let optimistic = if reserve_on_fail() {
-                let status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
-                if status != 2 {
-                    checked(status)?;
-                }
-                status == 0
-            } else {
-                false
-            };
+            let bytes = capacity * size_of::<f32>();
+            let optimistic = reserve_on_fail();
             if !optimistic {
-                self.moe_cache.reserve_transient(self.device, capacity * 4)?;
-                let status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
+                self.moe_cache.reserve_transient(self.device, bytes)?;
+            }
+            let mut status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
+            let mut recovered = None;
+            if status == 2 && async_transients() {
+                let mut pool = pool.lock().unwrap_or_else(|e| e.into_inner());
+                let idle = pool.elements * size_of::<f32>();
+                let initial = unsafe { CStr::from_ptr(ds_dense_error()) }.to_string_lossy().into_owned();
+                recovered = pool.reuse_after_oom(len, || {
+                    checked(unsafe { ds_wait_scratch_readers(self.device) })
+                })?;
+                if let Some(a) = &recovered {
+                    eprintln!("scratch recovery: {initial}; idle_bytes={idle} reused_bytes={}", a.capacity * size_of::<f32>());
+                } else {
+                    let released = pool.trim_after_oom();
+                    drop(pool);
+                    checked(unsafe { ds_scratch_retire_status() })?;
+                    eprintln!("scratch recovery: {initial}; idle_bytes={idle} released_bytes={released}");
+                    self.moe_cache.recover_plain(self.device, bytes, "pooled-scratch")?;
+                    status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
+                }
+            } else if status == 2 {
+                if optimistic {
+                    self.moe_cache.reserve_transient(self.device, bytes)?;
+                    status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
+                }
                 if status == 2 {
                     let devices: Vec<i32> = self.pools.keys().copied().collect();
-                    self.moe_cache.force_release(self.device, capacity * 4, &devices)?;
-                    checked(unsafe { ds_alloc_f32(self.device, &mut raw, capacity) })?;
-                } else {
-                    checked(status)?;
+                    self.moe_cache.force_release(self.device, bytes, &devices)?;
+                    status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
                 }
             }
-            Allocation {
-                generation: 0,
-                device: self.device,
-                ptr: raw,
-                capacity,
+            if let Some(allocation) = recovered {
+                allocation
+            } else {
+                checked(status)?;
+                Allocation { generation: 0, device: self.device, ptr: raw, capacity }
             }
         };
         // `DS4_BUFFER_FILL=zero|nan` (diagnostic): overwrite every handed-out
@@ -2072,6 +2109,64 @@ mod tests {
                 .zip(&values)
                 .all(|(a, b)| a.to_bits() == b.to_bits()));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn scratch_oom_reuses_retired_and_oversize_only_after_successful_fence() -> Result<()> {
+        let mut pool = Pool { limit: usize::MAX, ..Default::default() };
+        let generation = pool.epoch.retire();
+        pool.idle.push(Allocation { generation, device: 0, ptr: ptr::null_mut(), capacity: 100_000 });
+        pool.elements = 100_000;
+        assert!(pool.checkout(40_000, |_| panic!("oversize fits normal checkout"))?.is_none());
+        assert!(pool.reuse_after_oom(40_000, || anyhow::bail!("reader failed")).is_err());
+        assert_eq!(pool.elements, 100_000);
+        let mut waits = 0;
+        let reused = pool.reuse_after_oom(40_000, || { waits += 1; Ok(()) })?.unwrap();
+        assert_eq!((waits, reused.capacity, pool.elements), (1, 100_000, 0));
+        pool.idle.push(reused);
+        pool.elements = 100_000;
+        assert!(pool.reuse_after_oom(100_001, || panic!("unusable size"))?.is_none());
+        assert_eq!(pool.trim_after_oom(), 400_000);
+        assert!(pool.idle.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires DS4_ASYNC_TRANSIENTS=1 and two CUDA devices"]
+    fn cuda_scratch_oom_waits_for_peer_before_reusing_retired_buffer() -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        unsafe extern "C" {
+            fn cudaLaunchHostFunc(stream: *mut c_void, callback: extern "C" fn(*mut c_void), data: *mut c_void) -> i32;
+        }
+        extern "C" fn finish(data: *mut c_void) {
+            let finished = unsafe { Arc::from_raw(data.cast::<AtomicBool>()) };
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            finished.store(true, Ordering::SeqCst);
+        }
+        ensure!(async_transients(), "requires async scratch");
+        let owner: i32 = std::env::var("DS4_TEST_DEVICE")?.parse()?;
+        let peer: i32 = std::env::var("DS4_TEST_PEER")?.parse()?;
+        ensure!(owner != peer, "test requires different devices");
+        let capacity = 4 << 20;
+        let mut raw = ptr::null_mut();
+        checked(unsafe { ds_alloc_f32(owner, &mut raw, capacity) })?;
+        let mut pool = Pool { limit: capacity, ..Default::default() };
+        let generation = pool.epoch.retire();
+        pool.idle.push(Allocation { generation, device: owner, ptr: raw, capacity });
+        pool.elements = capacity;
+        checked(unsafe { ds_set_device(peer) })?;
+        let finished = Arc::new(AtomicBool::new(false));
+        let ticket = Arc::into_raw(finished.clone());
+        let rc = unsafe { cudaLaunchHostFunc(ptr::null_mut(), finish, ticket.cast_mut().cast()) };
+        if rc != 0 {
+            drop(unsafe { Arc::from_raw(ticket) });
+            anyhow::bail!("could not enqueue delayed peer reader ({rc})");
+        }
+        let reused = pool.reuse_after_oom(capacity, || checked(unsafe { ds_wait_scratch_readers(owner) }))?.unwrap();
+        assert!(finished.load(Ordering::SeqCst));
+        assert_eq!(reused.ptr, raw);
+        assert_eq!(pool.elements, 0);
         Ok(())
     }
 
