@@ -660,8 +660,8 @@ static int configure_slot_pool(int device) {
 extern "C" int ds_slot_pool_release(int device, const int *devices, int n, size_t *free_bytes) {
     if (!slot_async() && !ds_async_transients()) return 0;
     int old;
-    CHECK(cudaGetDevice(&old));
-    cudaError_t e = cudaSuccess;
+    cudaError_t e = cudaGetDevice(&old);
+    if (e != cudaSuccess) return -int(e);
     for (int i = 0; i < n && e == cudaSuccess; ++i) {
         e = cudaSetDevice(devices[i]);
         if (e == cudaSuccess) e = cudaDeviceSynchronize();
@@ -862,8 +862,11 @@ extern "C" int ds_slot_table_alloc(int device, int entries, void **table) {
     int old;
     CHECK(cudaGetDevice(&old));
     CHECK(cudaSetDevice(device));
-    auto rc = cudaMalloc(table, size_t(entries) * sizeof(unsigned long long));
-    if (rc == cudaSuccess) rc = cudaMemset(*table, 0, size_t(entries) * sizeof(unsigned long long));
+    void *tmp = nullptr;
+    auto rc = cudaMalloc(&tmp, size_t(entries) * sizeof(unsigned long long));
+    if (rc == cudaSuccess) rc = cudaMemset(tmp, 0, size_t(entries) * sizeof(unsigned long long));
+    if (rc == cudaSuccess) *table = tmp;
+    else if (tmp) cudaFree(tmp);
     cudaSetDevice(old);
     return int(rc);
 }
@@ -2181,15 +2184,16 @@ __global__ void pd_pad(const int *counts, int max_rows, int max_jobs, int sink, 
     if (i >= nj && i < max_jobs) jobs[i] = Job{ptr, 0, 0};
 }
 
-int pd_ensure(PromptDesc &d, int device, int batch) {
-    const int nb = (batch + PD_TB - 1) / PD_TB;
-    if (d.device == device && d.batch_cap >= batch && d.nb_cap >= nb) return 0;
-    if (d.rows) {
-        CHECK(cudaDeviceSynchronize());
-        cudaFree(d.rows); cudaFree(d.jobs); cudaFree(d.cold); cudaFree(d.counts); cudaFree(d.expert_cnt);
-        cudaFree(d.blk); cudaFree(d.tok_remote);
-    }
-    d.device = device; d.batch_cap = batch; d.nb_cap = nb;
+void pd_release(PromptDesc &d) {
+    cudaFree(d.rows); cudaFree(d.jobs); cudaFree(d.cold); cudaFree(d.counts);
+    cudaFree(d.expert_cnt); cudaFree(d.blk); cudaFree(d.tok_remote);
+    if (d.host_counts) cudaFreeHost(d.host_counts);
+    if (d.host_cold) cudaFreeHost(d.host_cold);
+    if (d.counts_ready) cudaEventDestroy(d.counts_ready);
+    d = {};
+}
+
+int pd_allocate(PromptDesc &d, int batch, int nb) {
     const size_t pairs = size_t(batch) * PD_K;
     CHECK(cudaMalloc(&d.rows, pairs * sizeof(RoutedRow)));
     CHECK(cudaMalloc(&d.jobs, (pairs / 128 + 384 + 8) * sizeof(Job)));
@@ -2203,12 +2207,35 @@ int pd_ensure(PromptDesc &d, int device, int batch) {
     d.offsets = d.tok_remote + batch; d.zero_off = d.offsets + batch + 1; d.slot = d.zero_off + batch + 1;
     d.ids = d.slot + batch; d.zero = d.ids + pairs;
     if (!d.host_counts) CHECK(cudaMallocHost(&d.host_counts, 16 * sizeof(int)));
-    if (d.host_cold) { cudaFreeHost(d.host_cold); d.host_cold = nullptr; }
     CHECK(cudaMallocHost(&d.host_cold, pairs * sizeof(ColdRow)));
     if (!d.counts_ready) CHECK(cudaEventCreateWithFlags(&d.counts_ready, cudaEventDisableTiming));
     return 0;
 }
+
+int pd_ensure(PromptDesc &d, int device, int batch, size_t *needed = nullptr) {
+    const int nb = (batch + PD_TB - 1) / PD_TB;
+    if (d.device == device && d.batch_cap >= batch && d.nb_cap >= nb) return 0;
+    const size_t pairs = size_t(batch) * PD_K;
+    if (needed) *needed = pairs * (sizeof(RoutedRow) + sizeof(ColdRow))
+        + (pairs / 128 + 392) * sizeof(Job)
+        + (16 + 5 * 384 + size_t(384) * nb + size_t(batch) * 4 + 2 + 2 * pairs) * sizeof(int);
+    if (d.rows) {
+        CHECK(cudaDeviceSynchronize());
+        pd_release(d);
+    }
+    int rc = pd_allocate(d, batch, nb);
+    if (rc) { pd_release(d); return rc; }
+    d.device = device; d.batch_cap = batch; d.nb_cap = nb;
+    return 0;
+}
 } // namespace
+
+// Allocation-only entry point: a failed prepare can be retried before either
+// device builds descriptors from the slot table. Caller selects the device.
+extern "C" int ds_prompt_desc_prepare(int device, int batch, size_t *needed) {
+    if (device < 0 || device >= 16 || batch <= 0 || !needed) return int(cudaErrorInvalidValue);
+    return pd_ensure(prompt_descs[device], device, batch, needed);
+}
 
 struct PromptDescOut {
     const void *rows, *jobs, *cold, *offsets, *ids, *slot, *zero;

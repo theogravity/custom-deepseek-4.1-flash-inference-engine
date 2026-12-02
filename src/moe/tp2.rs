@@ -296,11 +296,6 @@ pub(super) fn min_rows() -> usize {
     })
 }
 
-// Exclusive mutable access to one rank's cache moves to a scoped launch
-// thread. The thread selects that CUDA device before accessing any allocation.
-// CUDA resources are owned by the device/context, not the creating OS thread.
-unsafe impl Send for DeviceCache {}
-
 #[derive(Default)]
 pub(super) struct Workspace {
     // On this layer's peer: replicated input followed by all routed outputs.
@@ -330,20 +325,6 @@ impl Workspace {
         }
     }
 
-    fn grow_io(&mut self, device: i32, bytes: usize) -> Result<()> {
-        if self.io_bytes < bytes {
-            cuda(unsafe { cudaSetDevice(device) })?;
-            unsafe { ds_moe_free(device, self.io as *mut c_void) };
-            self.io = 0;
-            self.io_bytes = 0;
-            let mut io = ptr::null_mut();
-            cuda(unsafe { cudaMalloc(&mut io, bytes) })?;
-            self.io = io as usize;
-            self.io_bytes = bytes;
-        }
-        Ok(())
-    }
-
     fn direct_dma(&mut self, enabled: bool, owner: i32, peer: i32) -> Result<bool> {
         if !enabled {
             return Ok(false);
@@ -356,19 +337,39 @@ impl Workspace {
         self.peer_available = Some(available != 0);
         Ok(available != 0)
     }
+}
 
-    fn prepare_transfer(&mut self, device: i32) -> Result<()> {
-        cuda(unsafe { cudaSetDevice(device) })?;
-        if self.bounce == 0 {
+impl DeviceCache {
+    fn grow_rank_io(&mut self, bytes: usize) -> Result<()> {
+        let device = self.device;
+        if self.rank_workspace.io_bytes < bytes {
+            cuda(unsafe { cudaSetDevice(device) })?;
+            unsafe { ds_moe_free(device, self.rank_workspace.io as *mut c_void) };
+            self.rank_workspace.io = 0;
+            self.rank_workspace.io_bytes = 0;
+            let mut io = ptr::null_mut();
+            self.allocation(bytes, self.clock, || unsafe { cudaMalloc(&mut io, bytes) })?;
+            self.rank_workspace.io = io as usize;
+            self.rank_workspace.io_bytes = bytes;
+        }
+        Ok(())
+    }
+
+    fn prepare_rank_transfer(&mut self) -> Result<()> {
+        cuda(unsafe { cudaSetDevice(self.device) })?;
+        if self.rank_workspace.bounce == 0 {
             let mut bounce = ptr::null_mut();
             // cudaHostAllocPortable: both contexts DMA to/from this host page.
             cuda(unsafe { cudaHostAlloc(&mut bounce, COPY_FLOATS * size_of::<f32>(), 1) })?;
-            self.bounce = bounce as usize;
+            self.rank_workspace.bounce = bounce as usize;
         }
-        if self.receive == 0 {
+        if self.rank_workspace.receive == 0 {
             let mut receive = ptr::null_mut();
-            cuda(unsafe { cudaMalloc(&mut receive, COPY_FLOATS * size_of::<f32>()) })?;
-            self.receive = receive as usize;
+            let bytes = COPY_FLOATS * size_of::<f32>();
+            self.allocation(bytes, self.clock, || unsafe {
+                cudaMalloc(&mut receive, bytes)
+            })?;
+            self.rank_workspace.receive = receive as usize;
         }
         Ok(())
     }
@@ -432,6 +433,14 @@ fn run_rank(
     let mut descriptors = Vec::with_capacity(group_rows().min(routes.len()));
     while !routes.is_empty() {
         let (group, rest) = routes.split_at(group_len(routes, capacity));
+        let job_count: usize = group
+            .chunk_by(|a, b| a.expert == b.expert)
+            .map(|expert| expert.len().div_ceil(128))
+            .sum();
+        cache.ensure_scratch(
+            unsafe { ds_recipe_scratch_bytes(job_count as i32, group.len() as i32, true) },
+            cache.clock,
+        )?;
         jobs.clear();
         descriptors.clear();
         let group_start = cache.clock;
@@ -858,10 +867,7 @@ pub(super) fn dispatch(
         if old_bytes < io_bytes {
             rt.moe_cache.reserve(peer, io_bytes - old_bytes)?;
         }
-        rt.moe_cache
-            .device(peer)?
-            .rank_workspace
-            .grow_io(peer, io_bytes)?;
+        rt.moe_cache.device(peer)?.grow_rank_io(io_bytes)?;
         let cache = rt.moe_cache.device(owner)?;
         let direct = cache
             .rank_workspace
@@ -870,10 +876,10 @@ pub(super) fn dispatch(
             rt.moe_cache
                 .reserve(owner, COPY_FLOATS * size_of::<f32>())?;
         }
-        let owner_workspace = &mut rt.moe_cache.device(owner)?.rank_workspace;
         if !direct {
-            owner_workspace.prepare_transfer(owner)?;
+            rt.moe_cache.device(owner)?.prepare_rank_transfer()?;
         }
+        let owner_workspace = &rt.moe_cache.device(owner)?.rank_workspace;
         let bounce = owner_workspace.bounce as *mut f32;
         let receive = owner_workspace.receive as *mut f32;
         let [Some(local_cache), Some(peer_cache)] =
@@ -1229,21 +1235,23 @@ mod tests {
         }
         let device = std::env::var("DS4_TEST_DEVICE")?.parse()?;
         let mut cache = DeviceCache::new(device)?;
-        let workspace = &mut cache.rank_workspace;
-        workspace.grow_io(device, 8)?;
+        cache.grow_rank_io(8)?;
         let (mut free, mut total) = (0, 0);
         cuda(unsafe { cudaMemGetInfo(&mut free, &mut total) })?;
         // Exceeds the physical device's entire memory; this cannot consume
         // memory belonging to another GPU client.
-        let error = workspace.grow_io(device, total + 1).unwrap_err();
+        let error = cache.grow_rank_io(total + 1).unwrap_err();
         ensure!(
             error.to_string().contains("CUDA MoE error 2:"),
             "expected CUDA OOM, received {error}"
         );
-        assert_eq!((workspace.io, workspace.io_bytes), (0, 0));
+        assert_eq!(
+            (cache.rank_workspace.io, cache.rank_workspace.io_bytes),
+            (0, 0)
+        );
         assert_eq!(unsafe { cudaPeekAtLastError() }, 0);
-        workspace.grow_io(device, 8)?;
-        let values = workspace.io as *mut f32;
+        cache.grow_rank_io(8)?;
+        let values = cache.rank_workspace.io as *mut f32;
         cuda(unsafe { cudaMemset(values.cast(), 0, 8) })?;
         cuda(unsafe { ds_moe_shared_swiglu(values, values.add(1), 1) })?;
         cuda(unsafe { cudaStreamSynchronize(ptr::null_mut()) })

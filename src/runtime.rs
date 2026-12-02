@@ -707,6 +707,7 @@ impl Runtime {
             })
             .collect();
         let mut moe_cache = MoeCache::default();
+        moe_cache.execution_devices = devices.to_vec();
         if limit > (64 << 20) || tp_index {
             for (&dev, pool) in &pools {
                 moe_cache.reclaimable.insert(dev, Arc::downgrade(pool));

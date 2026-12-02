@@ -175,6 +175,10 @@ template<int I> static size_t recipe_bytes(int nj, int rows) {
     return layout.bytes;
 }
 
+extern "C" size_t ds_recipe_scratch_bytes(int jobs, int rows, bool rank) {
+    return rank ? recipe_bytes<intermediate / 2>(jobs, rows) : recipe_bytes<intermediate>(jobs, rows);
+}
+
 template<int I> static int recipe_group(void **scratch, size_t *capacity, const Job *jobs, int nj,
                  const RoutedRow *routes, int rows, const void *x, int x_half, float *weighted,
                  cudaStream_t st = nullptr, int max_ctas = 0, bool device_desc = false) {
@@ -297,7 +301,15 @@ extern "C" int ds_cold_stream_create(int device, ColdStream **out) {
     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&c->done, cudaEventDisableTiming);
     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&c->copied, cudaEventDisableTiming);
     cudaSetDevice(old);
-    if (rc != cudaSuccess) { delete c; return int(rc); }
+    if (rc != cudaSuccess) {
+        cudaSetDevice(device);
+        if (c->copied) cudaEventDestroy(c->copied);
+        if (c->done) cudaEventDestroy(c->done);
+        if (c->ready) cudaEventDestroy(c->ready);
+        if (c->copy) ds_destroy_stream(c->copy);
+        if (c->stream) ds_destroy_stream(c->stream);
+        delete c; cudaSetDevice(old); return int(rc);
+    }
     *out = c;
     return 0;
 }
@@ -328,7 +340,15 @@ extern "C" int ds_cold_ring_init(ColdStream *c, int slots) {
     c->ring_slots = slots;
     c->slot_free.assign(slots, nullptr);
     c->slot_used.assign(slots, 0);
-    for (int i = 0; i < slots; ++i) CHECK(cudaEventCreateWithFlags(&c->slot_free[i], cudaEventDisableTiming));
+    for (int i = 0; i < slots; ++i) {
+        auto rc = cudaEventCreateWithFlags(&c->slot_free[i], cudaEventDisableTiming);
+        if (rc != cudaSuccess) {
+            for (int j = 0; j < i; ++j) cudaEventDestroy(c->slot_free[j]);
+            c->slot_free.clear();
+            cudaFree(c->ring); c->ring = nullptr; c->ring_slots = 0;
+            return int(rc);
+        }
+    }
     return 0;
 }
 
@@ -349,6 +369,16 @@ extern "C" int ds_cold_stage(ColdStream *c, const void *const *pinned, int n, vo
         c->slot_used[slot] = 1;
     }
     CHECK(cudaEventRecord(c->copied, c->copy));
+    return 0;
+}
+
+extern "C" int ds_cold_scratch_prepare(ColdStream *c, size_t bytes) {
+    if (c->capacity >= bytes) return 0;
+    CHECK(cudaStreamSynchronize(c->stream));
+    if (c->scratch) CHECK(cudaFree(c->scratch));
+    c->scratch = nullptr; c->capacity = 0;
+    CHECK(cudaMalloc(&c->scratch, bytes));
+    c->capacity = bytes;
     return 0;
 }
 

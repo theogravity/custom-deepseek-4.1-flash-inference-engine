@@ -83,6 +83,7 @@ unsafe extern "C" {
     fn ds_moe_error(error: i32) -> *const c_char;
     fn ds_moe_cache_bytes(device: i32, bytes: *mut usize) -> i32;
     fn ds_moe_free_bytes(device: i32, bytes: *mut usize) -> i32;
+    fn cudaGetDevice(device: *mut i32) -> i32;
     fn cudaPeekAtLastError() -> i32;
     fn cudaGetLastError() -> i32;
     fn cudaMalloc(slot: *mut *mut c_void, bytes: usize) -> i32;
@@ -195,6 +196,8 @@ unsafe extern "C" {
         max_ctas: i32,
         staged: i32,
     ) -> i32;
+    #[cfg(feature = "recipe-prefill")]
+    fn ds_cold_scratch_prepare(stream: *mut c_void, bytes: usize) -> i32;
     fn ds_cold_ring_init(stream: *mut c_void, slots: i32) -> i32;
     fn ds_cold_stage(
         stream: *mut c_void,
@@ -295,8 +298,12 @@ unsafe extern "C" {
     fn cudaSetDevice(device: i32) -> i32;
     fn cudaDeviceSynchronize() -> i32;
     fn ds_alloc_f32(device: i32, out: *mut *mut f32, len: usize) -> i32;
+    fn ds_free_collect(device: i32, force: i32);
     fn ds_free(device: i32, ptr: *mut c_void);
     fn ds_moe_peer_begin(link: *mut *mut c_void, primary: i32, peer: i32) -> i32;
+    fn ds_prompt_desc_prepare(device: i32, batch: i32, bytes: *mut usize) -> i32;
+    #[cfg(feature = "recipe-prefill")]
+    fn ds_recipe_scratch_bytes(jobs: i32, rows: i32, rank: bool) -> usize;
     fn ds_prompt_desc_build(
         device: i32,
         packed: *const f32,
@@ -456,6 +463,20 @@ fn cuda(code: i32) -> Result<()> {
     Ok(())
 }
 
+fn retry_allocation(
+    mut allocate: impl FnMut() -> i32,
+    recover: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let code = allocate();
+    if code != CUDA_ERROR_MEMORY_ALLOCATION {
+        return cuda(code);
+    }
+    // Consume this OOM before synchronizing or launching anything else.
+    let _ = cuda(code);
+    recover()?;
+    cuda(allocate())
+}
+
 type IdlePool = std::sync::Weak<std::sync::Mutex<Pool>>;
 pub(crate) fn reclaim_rank_headroom(
     device: i32,
@@ -483,6 +504,7 @@ pub(crate) fn reclaim_rank_headroom(
 
 #[derive(Default)]
 pub struct MoeCache {
+    pub(crate) execution_devices: Vec<i32>,
     pub(crate) reclaimable: HashMap<i32, IdlePool>,
     devices: HashMap<i32, DeviceCache>,
     metrics: Metrics,
@@ -575,6 +597,9 @@ impl MoeCache {
             std::collections::hash_map::Entry::Occupied(v) => v.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => {
                 let mut cache = DeviceCache::new(device)?;
+                if !self.execution_devices.is_empty() {
+                    cache.execution_devices.clone_from(&self.execution_devices);
+                }
                 cache.idle_pool = self.reclaimable.get(&device).cloned();
                 v.insert(cache)
             }
@@ -807,7 +832,13 @@ impl Drop for PeerWork {
     }
 }
 
+// Exclusive mutable access to one device's cache moves to a scoped launch
+// thread. The thread selects that CUDA device before accessing any allocation.
+// CUDA resources are owned by the device/context, not the creating OS thread.
+unsafe impl Send for DeviceCache {}
+
 struct DeviceCache {
+    execution_devices: Vec<i32>,
     idle_pool: Option<IdlePool>,
     device: i32,
     limit_bytes: usize,
@@ -932,6 +963,7 @@ impl DeviceCache {
         };
         let recipe_prefill = recipe_prefill_enabled()?;
         Ok(Self {
+            execution_devices: vec![device],
             idle_pool: None,
             recipe_prefill,
             cuda_graph: switch("DS4_MOE_CUDA_GRAPH", false)?,
@@ -1020,7 +1052,137 @@ impl DeviceCache {
         })
     }
 
+    // Only allocation attempts enter this path. Never retry a dispatch: its
+    // uploads or kernels may already have modified device state.
+    fn recover_allocation(&mut self, bytes: usize, group_start: u64) -> Result<()> {
+        let mut original = 0;
+        cuda(unsafe { cudaGetDevice(&mut original) })?;
+        let result = (|| {
+            for &dev in &self.execution_devices {
+                cuda(unsafe { cudaSetDevice(dev) })?;
+                cuda(unsafe { cudaDeviceSynchronize() })?;
+            }
+            cuda(unsafe { cudaSetDevice(self.device) })?;
+            if let Some(pool) = self.idle_pool.as_ref().and_then(|p| p.upgrade()) {
+                pool.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .reclaim(bytes);
+            }
+            // The pool may hold fragmented chunks. Re-measure physical bytes
+            // after each batch. The initial slot count bounds the whole pass.
+            let mut remaining = self.slots.len();
+            loop {
+                unsafe { ds_free_collect(self.device, 1) };
+                let mut free = 0;
+                let rc = unsafe {
+                    ds_slot_pool_release(
+                        self.device,
+                        self.execution_devices.as_ptr(),
+                        self.execution_devices.len() as i32,
+                        &mut free,
+                    )
+                };
+                if rc < 0 {
+                    return cuda(-rc);
+                }
+                if rc == 0 {
+                    cuda(unsafe { ds_moe_free_bytes(self.device, &mut free) })?;
+                }
+                if free >= bytes || remaining == 0 {
+                    break;
+                }
+                let mut released = 0;
+                for _ in 0..8.min(remaining) {
+                    let Some(victim) = self.eviction_candidate(group_start) else {
+                        remaining = 0;
+                        break;
+                    };
+                    let (slot, count) = self.remove_victim(victim)?;
+                    unsafe { ds_slot_free(self.device, slot as *mut c_void) };
+                    remaining -= 1;
+                    released += count;
+                    if released >= bytes - free {
+                        break;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        let restore = cuda(unsafe { cudaSetDevice(original) });
+        result.and(restore)
+    }
+
+    fn allocation(
+        &mut self,
+        bytes: usize,
+        group_start: u64,
+        allocate: impl FnMut() -> i32,
+    ) -> Result<()> {
+        retry_allocation(allocate, || self.recover_allocation(bytes, group_start))
+    }
+
+    fn ensure_scratch(&mut self, bytes: usize, group_start: u64) -> Result<()> {
+        if self.scratch_bytes >= bytes {
+            return Ok(());
+        }
+        // Callers select this cache's device before growth.
+        if self.scratch != 0 {
+            unsafe {
+                ds_moe_graph_release(self.scratch as *mut c_void);
+                ds_free(self.device, self.scratch as *mut c_void);
+            }
+            self.scratch = 0;
+            self.scratch_bytes = 0;
+        }
+        let mut raw = ptr::null_mut();
+        self.allocation(bytes, group_start, || unsafe {
+            cudaMalloc(&mut raw, bytes)
+        })?;
+        self.scratch = raw as usize;
+        self.scratch_bytes = bytes;
+        Ok(())
+    }
+
+    fn ensure_cold_stream(&mut self, group_start: u64) -> Result<()> {
+        if !self.cold_stream.is_null() {
+            return Ok(());
+        }
+        let count = cold_ring();
+        let mut stream = ptr::null_mut();
+        cuda(unsafe { ds_cold_stream_create(self.device, &mut stream) })?;
+        let status = self.allocation(count as usize * SLOT_BYTES, group_start, || unsafe {
+            ds_cold_ring_init(stream, count)
+        });
+        if let Err(error) = status {
+            unsafe { ds_cold_stream_destroy(stream) };
+            return Err(error);
+        }
+        self.cold_stream = stream;
+        Ok(())
+    }
+
+    #[cfg(feature = "recipe-prefill")]
+    fn prepare_cold_scratch(&mut self, jobs: usize, rows: usize, group_start: u64) -> Result<()> {
+        let bytes = unsafe { ds_recipe_scratch_bytes(jobs as i32, rows as i32, false) };
+        let stream = self.cold_stream;
+        self.allocation(bytes, group_start, || unsafe {
+            ds_cold_scratch_prepare(stream, bytes)
+        })
+    }
+
+    fn ensure_resident_scratch(&mut self, rows: usize) -> Result<()> {
+        let bytes = rows * ((8 * HIDDEN + 2 * INTER) * size_of::<f32>() + HIDDEN * 2);
+        self.ensure_scratch(bytes, self.clock)
+    }
+
     fn evict_slot(&mut self, group_start: u64) -> Result<(usize, usize)> {
+        let victim = self
+            .eviction_candidate(group_start)
+            .context("no evictable expert slot")?;
+        self.remove_victim(victim)
+    }
+
+    fn eviction_candidate(&self, group_start: u64) -> Option<(u64, u64, Key)> {
         // Most entries predate this CUDA group. Skip its pinned slots even
         // when their frequency is lower than every evictable slot.
         #[cfg(feature = "recipe-prefill")]
@@ -1063,18 +1225,19 @@ impl DeviceCache {
             });
         #[cfg(not(feature = "recipe-prefill"))]
         let shard = None;
-        let victim = shard
-            .or_else(|| self.eviction_order.iter().find(evictable).copied())
-            .context("no evictable expert slot")?;
-        self.eviction_order.remove(&victim);
+        shard.or_else(|| self.eviction_order.iter().find(evictable).copied())
+    }
+
+    fn remove_victim(&mut self, victim: (u64, u64, Key)) -> Result<(usize, usize)> {
         let key = victim.2;
+        self.mirror_slot(key, 0)?;
+        self.eviction_order.remove(&victim);
         let bytes = key.2.bytes();
         self.resident_bytes -= bytes;
         if key.2 != SlotFormat::Full {
             self.rank_bytes = self.rank_bytes.saturating_sub(bytes);
         }
         let slot = self.slots.remove(&key).context("missing LRU slot")?.0;
-        self.mirror_slot(key, 0)?;
         Ok((slot, bytes))
     }
 
@@ -1180,7 +1343,10 @@ impl DeviceCache {
                 self.desc_bytes = 0;
             }
             let mut raw: *mut f32 = ptr::null_mut();
-            cuda(unsafe { ds_alloc_f32(self.device, &mut raw, bytes.div_ceil(4)) })?;
+            let device = self.device;
+            self.allocation(bytes, self.clock, || unsafe {
+                ds_alloc_f32(device, &mut raw, bytes.div_ceil(4))
+            })?;
             self.desc = raw as *mut c_void;
             self.desc_bytes = bytes;
         }
@@ -1227,7 +1393,10 @@ impl DeviceCache {
             slot as *mut c_void
         } else {
             let mut slot = ptr::null_mut();
-            cuda(unsafe { ds_slot_alloc(self.device, &mut slot, SLOT_BYTES) })?;
+            let device = self.device;
+            self.allocation(SLOT_BYTES, group_start, || unsafe {
+                ds_slot_alloc(device, &mut slot, SLOT_BYTES)
+            })?;
             slot
         };
         let mut done = ptr::null_mut();
@@ -1295,7 +1464,15 @@ impl DeviceCache {
         }
         if self.slot_table.is_null() {
             let mut table = ptr::null_mut();
-            cuda(unsafe { ds_slot_table_alloc(self.device, EXPERT_KEYS as i32, &mut table) })?;
+            if slot == 0 {
+                return Ok(());
+            }
+            let device = self.device;
+            // First publication may already have group-owned slots. Only
+            // reclaim idle allocations here, without evicting any slot.
+            self.allocation(EXPERT_KEYS * size_of::<u64>(), 0, || unsafe {
+                ds_slot_table_alloc(device, EXPERT_KEYS as i32, &mut table)
+            })?;
             self.slot_table = table;
         }
         cuda(unsafe {
@@ -1430,7 +1607,10 @@ impl DeviceCache {
             slot as *mut c_void
         } else {
             let mut slot = ptr::null_mut();
-            cuda(unsafe { ds_slot_alloc(self.device, &mut slot, slot_bytes) })?;
+            let device = self.device;
+            self.allocation(slot_bytes, group_start, || unsafe {
+                ds_slot_alloc(device, &mut slot, slot_bytes)
+            })?;
             slot
         };
         crate::runtime::phase::add(crate::runtime::phase::UPLOAD_MALLOC, t);
@@ -2151,37 +2331,24 @@ fn forward_prompt_device<const E: usize, const K: usize>(
         weighted.len() >= (max_rows + 1) * HIDDEN,
         "device prompt path needs the sink row in `weighted`"
     );
-    let (mut pdesc, mut rdesc) = (PromptDescOut::default(), PromptDescOut::default());
-    cuda(unsafe {
-        ds_prompt_desc_build(
-            primary_id,
-            packed.as_ptr(),
-            batch as i32,
-            primary_table,
-            0,
-            div,
-            0,
-            max_rows as i32,
-            max_jobs as i32,
-            sink,
-            &mut pdesc,
-        )
-    })?;
-    cuda(unsafe {
-        ds_prompt_desc_build(
-            peer_id,
-            peer_packed,
-            batch as i32,
-            peer_table,
-            1,
-            div,
-            1,
-            max_rows as i32,
-            max_jobs as i32,
-            sink,
-            &mut rdesc,
-        )
-    })?;
+    for dev in [primary_id, peer_id] {
+        cuda(unsafe { cudaSetDevice(dev) })?;
+        let cache = rt.moe_cache.device(dev)?;
+        #[cfg(feature = "recipe-prefill")]
+        cache.ensure_scratch(
+            unsafe { ds_recipe_scratch_bytes(max_jobs as i32, max_rows as i32, false) },
+            cache.clock,
+        )?;
+        let mut bytes = 0;
+        let code = unsafe { ds_prompt_desc_prepare(dev, batch as i32, &mut bytes) };
+        if code == CUDA_ERROR_MEMORY_ALLOCATION {
+            let _ = cuda(code);
+            cache.recover_allocation(bytes, cache.clock)?;
+            cuda(unsafe { ds_prompt_desc_prepare(dev, batch as i32, &mut bytes) })?;
+        } else {
+            cuda(code)?;
+        }
+    }
     cuda(unsafe { cudaSetDevice(primary_id) })?;
     // 2. Stage the activation to the peer (upper-bound size: rows + sink + the
     //    per-token sums) and mark the compact buffer for the transfer-stream
@@ -2227,6 +2394,40 @@ fn forward_prompt_device<const E: usize, const K: usize>(
     }
     let mut compact = rt.buffer(batch * HIDDEN)?;
     cuda(unsafe { ds_moe_peer_mark_compact(link) })?;
+    // All potentially evicting allocation work is complete. Take the slot
+    // snapshots immediately before the kernels that consume their pointers.
+    let (mut pdesc, mut rdesc) = (PromptDescOut::default(), PromptDescOut::default());
+    cuda(unsafe {
+        ds_prompt_desc_build(
+            primary_id,
+            packed.as_ptr(),
+            batch as i32,
+            primary_table,
+            0,
+            div,
+            0,
+            max_rows as i32,
+            max_jobs as i32,
+            sink,
+            &mut pdesc,
+        )
+    })?;
+    cuda(unsafe {
+        ds_prompt_desc_build(
+            peer_id,
+            peer_packed,
+            batch as i32,
+            peer_table,
+            1,
+            div,
+            1,
+            max_rows as i32,
+            max_jobs as i32,
+            sink,
+            &mut rdesc,
+        )
+    })?;
+    cuda(unsafe { cudaSetDevice(primary_id) })?;
     // 5. Hot groups from the device descriptors.
     let (px, pxh): (*const c_void, i32) = match x_half {
         Some(xh) => (xh.as_ptr().cast(), 1),
@@ -2421,12 +2622,7 @@ fn launch_cold_rows(
         begin += count;
     }
     if !ring.is_empty() {
-        if device.cold_stream.is_null() {
-            let mut stream = ptr::null_mut();
-            cuda(unsafe { ds_cold_stream_create(device.device, &mut stream) })?;
-            cuda(unsafe { ds_cold_ring_init(stream, cold_ring()) })?;
-            device.cold_stream = stream;
-        }
+        device.ensure_cold_stream(group_start)?;
         for batch in ring.chunks(cold_ring() as usize) {
             let pinned: Vec<*const c_void> =
                 batch.iter().map(|(p, _, _)| *p as *const c_void).collect();
@@ -2451,6 +2647,8 @@ fn launch_cold_rows(
                 }));
                 brows.extend(erows.iter().map(|r| RoutedRow { expert: slot, ..*r }));
             }
+            #[cfg(feature = "recipe-prefill")]
+            device.prepare_cold_scratch(bjobs.len(), brows.len(), group_start)?;
             cuda(unsafe {
                 ds_recipe_group_cold(
                     device.cold_stream,
@@ -2468,6 +2666,11 @@ fn launch_cold_rows(
         }
     }
     if !jobs.is_empty() {
+        #[cfg(feature = "recipe-prefill")]
+        device.ensure_scratch(
+            unsafe { ds_recipe_scratch_bytes(jobs.len() as i32, rows.len() as i32, false) },
+            group_start,
+        )?;
         // Experts outside the plan and not resident: uploaded above, run as
         // one S8B group with host descriptors on the null stream.
         let mut scratch = device.scratch as *mut c_void;
@@ -2882,6 +3085,9 @@ fn forward_resident<const E: usize, const K: usize>(
     // Descriptors live in persistent per-device storage:
     // [packed routes][jobs][rows][counts].
     let layout = DescLayout::new(batch, K);
+    rt.moe_cache
+        .device(primary_id)?
+        .ensure_resident_scratch(max_rows)?;
     let primary_desc = rt
         .moe_cache
         .device(primary_id)?
@@ -2941,6 +3147,9 @@ fn forward_resident<const E: usize, const K: usize>(
             )
         })?;
         cuda(unsafe { cudaSetDevice(peer_id) })?;
+        rt.moe_cache
+            .device(peer_id)?
+            .ensure_resident_scratch(max_rows)?;
         let desc = rt
             .moe_cache
             .device(peer_id)?
@@ -3562,9 +3771,6 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
                 peer_id,
             )
         })?;
-        if promote_limit() > 0 {
-            sync_free_promote(rt, primary_id, if parallel { Some(peer_id) } else { None })?;
-        }
     }
     // 2. Expert kernels on both devices at the upper bounds.
     {
@@ -3610,6 +3816,11 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
         cache.scratch = scratch as usize;
         cuda(unsafe { cudaSetDevice(primary_id) })?;
         cuda(status)?;
+    }
+    // Promotion may evict slots. Both devices must have submitted the
+    // kernels that consume this layer's descriptor snapshot first.
+    if cpu_slot.is_some() && promote_limit() > 0 {
+        sync_free_promote(rt, primary_id, if parallel { Some(peer_id) } else { None })?;
     }
     if let Some(slot) = cpu_slot {
         if let (Some(work), Some((_, buffers, _, _, pc, pd))) = (&peer_work, &peer_desc) {
@@ -3731,6 +3942,12 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
                     Some((_, b, ..)) if staged => (b.x.cast_const(), b.output),
                     _ => (x.as_ptr(), weighted.as_mut_ptr()),
                 };
+                let bytes = frows.len()
+                    * ((splits as usize * HIDDEN + 2 * INTER) * size_of::<f32>()
+                        + HIDDEN * 2
+                        + size_of::<RoutedRow>())
+                    + fjobs.len() * size_of::<Job>();
+                cache.ensure_scratch(bytes, group_start)?;
                 let mut scratch = cache.scratch as *mut c_void;
                 let status = unsafe {
                     ds_moe_run_dev(
@@ -4169,12 +4386,7 @@ impl Dispatch<'_> {
         }
         let _cold_range = crate::runtime::phase::range(c"ep_cold");
         if !cold.is_empty() {
-            if device.cold_stream.is_null() {
-                let mut stream = ptr::null_mut();
-                cuda(unsafe { ds_cold_stream_create(device.device, &mut stream) })?;
-                cuda(unsafe { ds_cold_ring_init(stream, cold_ring()) })?;
-                device.cold_stream = stream;
-            }
+            device.ensure_cold_stream(group_start)?;
             let (x_ptr, x_half) = self.input(staged, recipe);
             let out_ptr = staged.map_or(self.weighted, |p| p.output);
             // Batches of at most a ring's worth of experts: DMA them into the
@@ -4204,6 +4416,8 @@ impl Dispatch<'_> {
                     }));
                     brows.extend(erows.iter().map(|r| RoutedRow { expert: slot, ..*r }));
                 }
+                #[cfg(feature = "recipe-prefill")]
+                device.prepare_cold_scratch(bjobs.len(), brows.len(), group_start)?;
                 cuda(unsafe {
                     ds_recipe_group_cold(
                         device.cold_stream,
@@ -4225,6 +4439,16 @@ impl Dispatch<'_> {
             }
         }
         drop(_cold_range);
+        let mut bytes = rows.len()
+            * ((splits as usize * HIDDEN + 2 * INTER) * size_of::<f32>()
+                + HIDDEN * 2
+                + size_of::<RoutedRow>())
+            + jobs.len() * size_of::<Job>();
+        #[cfg(feature = "recipe-prefill")]
+        if recipe {
+            bytes = unsafe { ds_recipe_scratch_bytes(jobs.len() as i32, rows.len() as i32, false) };
+        }
+        device.ensure_scratch(bytes, group_start)?;
         let _hot_range = crate::runtime::phase::range(c"ep_hot");
         if std::env::var("DS4_ACT_TRACE").as_deref() == Ok("1") {
             eprintln!(
@@ -4710,6 +4934,9 @@ pub fn forward_two_homes(
         rt.layer(layer)?;
         let logits = rt.linear_dev(&format!("{base}.gate.weight"), xs[s], rows[s], 1)?;
         let bias = rt.vector_ptr(&format!("{base}.gate.bias"), E)?;
+        rt.moe_cache
+            .device(devs[s])?
+            .ensure_resident_scratch(max_rows)?;
         let d = rt
             .moe_cache
             .device(devs[s])?
@@ -5655,6 +5882,48 @@ mod tests {
         }
         assert!(expert_budget_bytes("nan", "test").is_err());
         assert!(expert_budget_bytes("-1", "test").is_err());
+    }
+
+    #[cfg(feature = "recipe-prefill")]
+    #[test]
+    fn pressure_candidates_preserve_snapshot_pins_and_current_group() {
+        let mut cache = DeviceCache::new(0).unwrap();
+        let snapshot = Backbone(2).full(1);
+        let pinned = Backbone(4).full(1);
+        let current = Backbone(4).full(2);
+        let idle = Backbone(6).full(1);
+        cache.protect_full_layer = Some(2);
+        cache.pinned.insert(pinned);
+        for (age, key) in [(1, snapshot), (2, pinned), (3, idle), (5, current)] {
+            cache.eviction_order.insert((0, age, key));
+        }
+        assert!(cache.eviction_candidate(3).map(|v| v.2) == Some(idle));
+        cache.eviction_order.remove(&(0, 3, idle));
+        assert!(cache.eviction_candidate(3).is_none());
+    }
+
+    #[test]
+    fn allocation_retry_only_handles_oom_once() {
+        for (codes, calls, recoveries) in [
+            ([0, 0], 1, 0),
+            ([1, 0], 1, 0),
+            ([2, 0], 2, 1),
+            ([2, 2], 2, 1),
+        ] {
+            let (mut attempts, mut recovered) = (0, 0);
+            let result = retry_allocation(
+                || {
+                    attempts += 1;
+                    codes[attempts - 1]
+                },
+                || {
+                    recovered += 1;
+                    Ok(())
+                },
+            );
+            assert_eq!((attempts, recovered), (calls, recoveries));
+            assert_eq!(result.is_ok(), codes[calls - 1] == 0);
+        }
     }
 
     #[test]
