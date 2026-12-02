@@ -232,26 +232,43 @@ extern "C" int ds_cpuexp_stats(uint64_t *out, int n) {
 // path: the copy runs on a side stream after everything already queued on the
 // device's legacy stream (the slot may be a just-evicted one that queued
 // kernels still read), and `*done` completes when the slot holds the expert.
-extern "C" int ds_promote_copy(void *dst, const void *src, size_t bytes, void **stream, void **done) {
+static int promote_copy(void *dst, const void *src, size_t bytes, void **stream, void **done,
+                        cudaEvent_t before) {
     if (!*stream) {
-        cudaStream_t s;
-        if (ds_create_stream(&s, cudaStreamNonBlocking) != cudaSuccess) return int(cudaGetLastError());
+        cudaStream_t s = nullptr;
+        auto rc = ds_create_stream(&s, cudaStreamNonBlocking);
+        if (rc != cudaSuccess) return int(rc);
         *stream = s;
     }
-    cudaStream_t s = static_cast<cudaStream_t>(*stream);
-    cudaEvent_t before, after;
-    if (cudaEventCreateWithFlags(&before, cudaEventDisableTiming) != cudaSuccess) return int(cudaGetLastError());
-    if (cudaEventCreateWithFlags(&after, cudaEventDisableTiming) != cudaSuccess) return int(cudaGetLastError());
-    cudaEventRecord(before, ds_stream());
-    cudaStreamWaitEvent(s, before, 0);
-    cudaEventDestroy(before);
-    cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, s);
-    cudaEventRecord(after, s);
+    auto s = static_cast<cudaStream_t>(*stream);
+    cudaEvent_t start = nullptr, after = nullptr;
+    auto rc = cudaEventCreateWithFlags(&after, cudaEventDisableTiming);
+    if (rc == cudaSuccess && !before) {
+        rc = cudaEventCreateWithFlags(&start, cudaEventDisableTiming);
+        if (rc == cudaSuccess) rc = cudaEventRecord(start, ds_stream());
+        before = start;
+    }
+    if (rc == cudaSuccess) rc = cudaStreamWaitEvent(s, before, 0);
+    if (rc == cudaSuccess) rc = cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, s);
+    if (rc == cudaSuccess) rc = cudaEventRecord(after, s);
+    if (start) cudaEventDestroy(start);
+    if (rc != cudaSuccess) {
+        cudaStreamSynchronize(s);
+        if (after) cudaEventDestroy(after);
+        return int(rc);
+    }
     *done = after;
-    return int(cudaGetLastError());
+    return 0;
+}
+extern "C" int ds_promote_copy(void *dst, const void *src, size_t bytes, void **stream, void **done) {
+    return promote_copy(dst, src, bytes, stream, done, nullptr);
+}
+extern "C" int ds_promote_copy_after(void *dst, const void *src, size_t bytes, void **stream,
+                                     void **done, void *before) {
+    return promote_copy(dst, src, bytes, stream, done, static_cast<cudaEvent_t>(before));
 }
 
-// 1 = finished (the event is destroyed), 0 = still running, < 0 = error.
+// 1 = finished (caller retains the event), 0 = still running, < 0 = error.
 extern "C" int ds_promote_done(void *done) {
     const cudaError_t e = cudaEventQuery(static_cast<cudaEvent_t>(done));
     if (e == cudaErrorNotReady) {
@@ -259,7 +276,6 @@ extern "C" int ds_promote_done(void *done) {
         return 0;
     }
     if (e != cudaSuccess) return -int(e);
-    cudaEventDestroy(static_cast<cudaEvent_t>(done));
     return 1;
 }
 
@@ -373,14 +389,67 @@ __global__ void combine_dev(const int *scratch, const uint8_t *mbox, size_t res0
     *reinterpret_cast<float4 *>(out + i) = __ldcv(reinterpret_cast<const float4 *>(res + i));
 }
 
-int *g_scratch[8] = {};
-// Publish side stream per device: the job build and the input copy run next
-// to the resident expert kernels instead of in front of them.
-cudaStream_t g_side[8] = {};
-cudaEvent_t g_fork[8] = {}, g_join[8] = {};
-unsigned long long *g_ring[8] = {}, *g_ring_ctr[8] = {};
+struct DevicePublisher {
+    unsigned *arrive = nullptr;
+    int *scratch = nullptr;
+    unsigned long long *ring = nullptr, *counter = nullptr;
+    cudaStream_t side = nullptr;
+    cudaEvent_t fork = nullptr, read = nullptr, join = nullptr;
+    cudaEvent_t peer_ready = nullptr;
+};
+DevicePublisher publishers[8];
 unsigned long long g_ring_read[8] = {};
 }  // namespace
+
+// All resources are private until construction succeeds. No mailbox, miss
+// counter or route table is touched by a failed allocation attempt.
+extern "C" int ds_cpuexp_prepare_dev(int device, int peer, size_t *bytes) {
+    if (device < 0 || device >= 8 || !bytes) return int(cudaErrorInvalidValue);
+    auto &pub = publishers[device];
+    *bytes = sizeof(unsigned) + (1 + MAX_ROWS) * sizeof(int) + sizeof(unsigned long long);
+    if (pub.side && (peer < 0 || pub.peer_ready)) return 0;
+    int old;
+    auto rc = cudaGetDevice(&old);
+    if (rc != cudaSuccess) return int(rc);
+    DevicePublisher next;
+    if (peer >= 0 && !pub.peer_ready) {
+        rc = cudaSetDevice(peer);
+        if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&next.peer_ready, cudaEventDisableTiming);
+    }
+    if (rc == cudaSuccess) rc = cudaSetDevice(device);
+    if (rc == cudaSuccess && !pub.side) {
+        rc = cudaMalloc(&next.arrive, sizeof(unsigned));
+        if (rc == cudaSuccess) rc = cudaMemset(next.arrive, 0, sizeof(unsigned));
+        if (rc == cudaSuccess) rc = cudaMalloc(&next.scratch, sizeof(int) * (1 + MAX_ROWS));
+        if (rc == cudaSuccess) rc = cudaHostAlloc(reinterpret_cast<void **>(&next.ring),
+            RING * sizeof(unsigned long long), cudaHostAllocMapped | cudaHostAllocPortable);
+        if (rc == cudaSuccess) memset(next.ring, 0, RING * sizeof(unsigned long long));
+        if (rc == cudaSuccess) rc = cudaMalloc(&next.counter, sizeof(unsigned long long));
+        if (rc == cudaSuccess) rc = cudaMemset(next.counter, 0, sizeof(unsigned long long));
+        if (rc == cudaSuccess) rc = ds_create_stream(&next.side, cudaStreamNonBlocking);
+        if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&next.fork, cudaEventDisableTiming);
+        if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&next.read, cudaEventDisableTiming);
+        if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&next.join, cudaEventDisableTiming);
+    }
+    if (rc == cudaSuccess) rc = cudaSetDevice(old);
+    if (rc != cudaSuccess) {
+        cudaSetDevice(device);
+        if (next.join) cudaEventDestroy(next.join);
+        if (next.read) cudaEventDestroy(next.read);
+        if (next.fork) cudaEventDestroy(next.fork);
+        if (next.side) ds_destroy_stream(next.side);
+        if (next.counter) cudaFree(next.counter);
+        if (next.ring) cudaFreeHost(next.ring);
+        if (next.scratch) cudaFree(next.scratch);
+        if (next.arrive) cudaFree(next.arrive);
+        if (next.peer_ready) { cudaSetDevice(peer); cudaEventDestroy(next.peer_ready); }
+        cudaSetDevice(old);
+        return int(rc);
+    }
+    if (pub.side) pub.peer_ready = next.peer_ready;
+    else pub = next;
+    return 0;
+}
 
 // Publish this layer's cold routes from the device routes (`packed`: batch x
 // K (expert bits, weight)). table_q: the peer's slot table for this layer
@@ -392,55 +461,56 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
     if (!g.rt || slot < 0 || slot >= MAX_SLOTS || batch < 1 || batch > g.max_T || experts != 384 || top_k != 6 ||
         device < 0 || device >= 8 || div == 0)
         return int(cudaErrorInvalidValue);
-    if (!g_arrive[device]) {
-        if (cudaMalloc(&g_arrive[device], sizeof(unsigned)) != cudaSuccess) return int(cudaErrorMemoryAllocation);
-        if (cudaMemset(g_arrive[device], 0, sizeof(unsigned)) != cudaSuccess) return int(cudaGetLastError());
+    auto &pub = publishers[device];
+    if (!pub.side || (table_q && !pub.peer_ready)) return int(cudaErrorInvalidValue);
+    auto side = pub.side;
+    auto rc = cudaEventRecord(pub.fork, ds_stream());
+    if (rc == cudaSuccess) rc = cudaStreamWaitEvent(side, pub.fork, 0);
+    if (rc == cudaSuccess && table_q) {
+        rc = cudaSetDevice(peer_device);
+        if (rc == cudaSuccess) rc = cudaEventRecord(pub.peer_ready, ds_stream());
+        auto restore = cudaSetDevice(device);
+        if (rc == cudaSuccess) rc = restore;
+        if (rc == cudaSuccess) rc = cudaStreamWaitEvent(side, pub.peer_ready, 0);
     }
-    if (!g_scratch[device] && cudaMalloc(&g_scratch[device], sizeof(int) * (1 + MAX_ROWS)) != cudaSuccess)
-        return int(cudaErrorMemoryAllocation);
-    if (!g_ring[device]) {
-        void *r = nullptr;
-        if (cudaHostAlloc(&r, RING * sizeof(unsigned long long), cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess)
-            return int(cudaErrorMemoryAllocation);
-        memset(r, 0, RING * sizeof(unsigned long long));
-        g_ring[device] = static_cast<unsigned long long *>(r);
-        if (cudaMalloc(&g_ring_ctr[device], sizeof(unsigned long long)) != cudaSuccess) return int(cudaErrorMemoryAllocation);
-        if (cudaMemset(g_ring_ctr[device], 0, sizeof(unsigned long long)) != cudaSuccess) return int(cudaGetLastError());
-    }
-    if (!g_side[device]) {
-        if (ds_create_stream(&g_side[device], cudaStreamNonBlocking) != cudaSuccess ||
-            cudaEventCreateWithFlags(&g_fork[device], cudaEventDisableTiming) != cudaSuccess ||
-            cudaEventCreateWithFlags(&g_join[device], cudaEventDisableTiming) != cudaSuccess)
-            return int(cudaGetLastError());
-    }
-    cudaStream_t side = g_side[device];
-    if (cudaEventRecord(g_fork[device], ds_stream()) != cudaSuccess ||
-        cudaStreamWaitEvent(side, g_fork[device], 0) != cudaSuccess)
-        return int(cudaGetLastError());
+    if (rc != cudaSuccess) return int(rc);
     dev_jobs<384, 6><<<1, 384, 0, side>>>(packed, batch, static_cast<const unsigned long long *>(table_p),
                                  static_cast<const unsigned long long *>(table_q), parity, div, g.mbox,
-                                 g.off[O_HDR], g.off[O_TOK], g.off[O_W], slot, g_scratch[device], g_ring[device],
-                                 g_ring_ctr[device], device, peer_device);
+                                 g.off[O_HDR], g.off[O_TOK], g.off[O_W], slot, pub.scratch, pub.ring,
+                                 pub.counter, device, peer_device);
+    rc = cudaGetLastError();
+    if (rc == cudaSuccess) rc = cudaEventRecord(pub.read, side);
+    // Future table mutations on either GPU follow dev_jobs. Only its short
+    // table read is joined here; activation DMA and the CPU job overlap FFN.
+    if (rc == cudaSuccess) rc = cudaStreamWaitEvent(ds_stream(), pub.read, 0);
+    if (rc == cudaSuccess && table_q) {
+        rc = cudaSetDevice(peer_device);
+        if (rc == cudaSuccess) rc = cudaStreamWaitEvent(ds_stream(), pub.read, 0);
+        auto restore = cudaSetDevice(device);
+        if (rc == cudaSuccess) rc = restore;
+    }
+    if (rc != cudaSuccess) { cudaStreamSynchronize(side); return int(rc); }
     const int n = batch * H;
     const int blocks = (n + 4095) / 4096 < 16 ? (n + 4095) / 4096 : 16;
     dev_publish_x<<<blocks, 256, 0, side>>>(x, reinterpret_cast<__half *>(g.mbox + g.off[O_X]), n,
                                    reinterpret_cast<uint32_t *>(g.mbox + g.off[O_READY]) + slot,
                                    reinterpret_cast<uint32_t *>(g.mbox + g.off[O_DONE]) + size_t(slot) * DONE_STRIDE,
-                                   g_scratch[device], g_arrive[device]);
-    if (cudaEventRecord(g_join[device], side) != cudaSuccess) return int(cudaGetLastError());
-    return int(cudaGetLastError());
+                                   pub.scratch, pub.arrive);
+    rc = cudaGetLastError();
+    if (rc == cudaSuccess) rc = cudaEventRecord(pub.join, side);
+    return int(rc);
 }
 
 // Wait for the pool (or the publish's own release), reset the flag, write the
 // results into `weighted` (max_rows = batch * top_k upper bound).
 extern "C" int ds_cpuexp_combine_dev(int slot, int max_rows, int top_k, float *weighted, int device) {
-    if (!g.rt || max_rows < 1 || max_rows > MAX_ROWS || !g_scratch[device]) return int(cudaErrorInvalidValue);
+    if (!g.rt || max_rows < 1 || max_rows > MAX_ROWS || !publishers[device].scratch) return int(cudaErrorInvalidValue);
     const CUdeviceptr done = CUdeviceptr(g.mbox + g.off[O_DONE] + size_t(slot) * DONE_STRIDE * 4);
-    if (g_join[device] && cudaStreamWaitEvent(ds_stream(), g_join[device], 0) != cudaSuccess)
+    if (publishers[device].join && cudaStreamWaitEvent(ds_stream(), publishers[device].join, 0) != cudaSuccess)
         return int(cudaGetLastError());
     if (g.wait((CUstream)ds_stream(), done, 1u, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return 9001;
     if (g.write((CUstream)ds_stream(), done, 0u, CU_STREAM_WRITE_VALUE_DEFAULT) != CUDA_SUCCESS) return 9002;
-    combine_dev<<<dim3(H / 4 / 256, max_rows), 256, 0, ds_stream()>>>(g_scratch[device], g.mbox, g.off[O_RES0], g.off[O_RES1],
+    combine_dev<<<dim3(H / 4 / 256, max_rows), 256, 0, ds_stream()>>>(publishers[device].scratch, g.mbox, g.off[O_RES0], g.off[O_RES1],
                                                       g.off[O_HDR], top_k, weighted);
     return int(cudaGetLastError());
 }
@@ -449,12 +519,12 @@ extern "C" int ds_cpuexp_combine_dev(int slot, int max_rows, int top_k, float *w
 // (slot << 16) | (device << 10) | expert. Entries overwritten before they were
 // read are skipped.
 extern "C" int ds_cpuexp_misses(int device, unsigned *out, int max) {
-    if (device < 0 || device >= 8 || !g_ring[device]) return 0;
+    if (device < 0 || device >= 8 || !publishers[device].ring) return 0;
     int n = 0;
     while (n < max) {
         const unsigned long long want = g_ring_read[device] + 1;
         const unsigned long long v =
-            *reinterpret_cast<volatile unsigned long long *>(&g_ring[device][(want - 1) % RING]);
+            *reinterpret_cast<volatile unsigned long long *>(&publishers[device].ring[(want - 1) % RING]);
         const unsigned long long seq = v >> 32;
         if (seq < want) break;            // not written yet
         if (seq > want) {                 // lapped: jump to the oldest live entry
@@ -488,26 +558,18 @@ extern "C" int ds_event_mark(void **ev) {
 }
 extern "C" int ds_event_wait_host(void *ev) { return int(cudaEventSynchronize(static_cast<cudaEvent_t>(ev))); }
 extern "C" void ds_event_free(void *ev) { if (ev) cudaEventDestroy(static_cast<cudaEvent_t>(ev)); }
-// The current device's stream waits for `ev` (no host wait); `ev` is destroyed.
-extern "C" int ds_stream_wait_and_free(void *ev) {
-    cudaError_t e = cudaStreamWaitEvent(ds_stream(), static_cast<cudaEvent_t>(ev), 0);
-    cudaEventDestroy(static_cast<cudaEvent_t>(ev));
-    return int(e);
+// The current device's stream waits for `ev` (no host wait); caller retains the event.
+extern "C" int ds_stream_wait_event(void *ev) {
+    return int(cudaStreamWaitEvent(ds_stream(), static_cast<cudaEvent_t>(ev), 0));
+}
+extern "C" void ds_promote_stream_destroy(int device, void *stream) {
+    int old;
+    if (cudaGetDevice(&old) != cudaSuccess) return;
+    if (cudaSetDevice(device) == cudaSuccess) {
+        cudaStreamSynchronize(static_cast<cudaStream_t>(stream));
+        ds_destroy_stream(static_cast<cudaStream_t>(stream));
+    }
+    cudaSetDevice(old);
 }
 // Like ds_promote_copy, ordered after `before` instead of everything queued now.
-extern "C" int ds_promote_copy_after(void *dst, const void *src, size_t bytes, void **stream, void **done, void *before) {
-    if (!*stream) {
-        cudaStream_t s;
-        if (ds_create_stream(&s, cudaStreamNonBlocking) != cudaSuccess) return int(cudaGetLastError());
-        *stream = s;
-    }
-    cudaStream_t s = static_cast<cudaStream_t>(*stream);
-    cudaEvent_t after;
-    if (cudaEventCreateWithFlags(&after, cudaEventDisableTiming) != cudaSuccess) return int(cudaGetLastError());
-    cudaStreamWaitEvent(s, static_cast<cudaEvent_t>(before), 0);
-    cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, s);
-    cudaEventRecord(after, s);
-    *done = after;
-    return int(cudaGetLastError());
-}
 extern "C" int ds_host_pinned(size_t bytes, void **out) { return int(cudaHostAlloc(out, bytes, cudaHostAllocPortable)); }

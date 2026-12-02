@@ -105,6 +105,7 @@ unsafe extern "C" {
     ) -> i32;
     fn ds_cpuexp_combine(slot: i32, rows: *const i32, n: i32, top_k: i32, weighted: *mut f32) -> i32;
     fn ds_cpuexp_stats(out: *mut u64, n: i32) -> i32;
+    fn ds_cpuexp_prepare_dev(device: i32, peer: i32, bytes: *mut usize) -> i32;
     fn ds_cpuexp_publish_dev(
         slot: i32,
         packed: *const f32,
@@ -137,12 +138,13 @@ unsafe extern "C" {
         stream: *mut *mut c_void,
         done: *mut *mut c_void,
     ) -> i32;
+    fn ds_promote_stream_destroy(device: i32, stream: *mut c_void);
     fn ds_promote_done(done: *mut c_void) -> i32;
     fn ds_lookahead_start(packed: *const f32, n: usize, host: *mut f32, ready: *mut *mut c_void) -> i32;
     fn ds_event_mark(ev: *mut *mut c_void) -> i32;
     fn ds_event_wait_host(ev: *mut c_void) -> i32;
     fn ds_event_free(ev: *mut c_void);
-    fn ds_stream_wait_and_free(ev: *mut c_void) -> i32;
+    fn ds_stream_wait_event(ev: *mut c_void) -> i32;
     fn ds_promote_copy_after(
         dst: *mut c_void,
         src: *const c_void,
@@ -175,6 +177,14 @@ unsafe extern "C" {
     fn ds_cold_stream_create(device: i32, out: *mut *mut c_void) -> i32;
     fn ds_cold_stream_destroy(stream: *mut c_void);
     fn ds_f32_to_half(src: *const f32, dst: *mut c_void, n: usize) -> i32;
+    fn ds_moe_peer_prepare(
+        link: *mut c_void,
+        kind: PeerStorage,
+        half: *const c_void,
+        count: usize,
+        rows: usize,
+        bytes: *mut usize,
+    ) -> i32;
     fn ds_moe_peer_stage_early(link: *mut c_void, input: *const c_void, bytes: usize) -> i32;
     fn ds_moe_peer_stage_bytes(
         link: *mut c_void,
@@ -298,7 +308,6 @@ unsafe extern "C" {
     fn cudaSetDevice(device: i32) -> i32;
     fn cudaDeviceSynchronize() -> i32;
     fn ds_alloc_f32(device: i32, out: *mut *mut f32, len: usize) -> i32;
-    fn ds_free_collect(device: i32, force: i32);
     fn ds_free(device: i32, ptr: *mut c_void);
     fn ds_moe_peer_begin(link: *mut *mut c_void, primary: i32, peer: i32) -> i32;
     fn ds_prompt_desc_prepare(device: i32, batch: i32, bytes: *mut usize) -> i32;
@@ -351,6 +360,7 @@ unsafe extern "C" {
     fn ds_moe_peer_mark_compact(link: *mut c_void) -> i32;
     fn ds_moe_peer_end(link: *mut c_void) -> i32;
     fn ds_moe_peer_free(link: *mut c_void);
+    #[cfg(test)]
     fn ds_moe_peer_capacity(link: *mut c_void) -> usize;
     fn ds_moe_peer_stage(
         link: *mut c_void,
@@ -664,7 +674,7 @@ impl MoeCache {
                 ds_slot_pool_release(device, devices.as_ptr(), devices.len() as i32, &mut free)
             };
             ensure!(status >= 0, "slot pool release failed ({})", -status);
-            if status == 0 || free >= bytes.saturating_add(64 << 20) || !cache.has_evictable() {
+            if free >= bytes.saturating_add(64 << 20) || !cache.has_evictable() {
                 return Ok(());
             }
             let mut evicted = 0;
@@ -828,6 +838,24 @@ impl Drop for PeerWork {
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe { ds_moe_peer_end(self.0) };
+        }
+    }
+}
+
+struct PendingSlot {
+    device: i32,
+    ptr: *mut c_void,
+}
+
+impl PendingSlot {
+    fn commit(mut self) -> usize {
+        std::mem::replace(&mut self.ptr, ptr::null_mut()) as usize
+    }
+}
+impl Drop for PendingSlot {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe { ds_slot_free(self.device, self.ptr) };
         }
     }
 }
@@ -1054,14 +1082,16 @@ impl DeviceCache {
 
     // Only allocation attempts enter this path. Never retry a dispatch: its
     // uploads or kernels may already have modified device state.
-    fn recover_allocation(&mut self, bytes: usize, group_start: u64) -> Result<()> {
+    fn recover_allocation(
+        &mut self,
+        resource: &'static str,
+        bytes: usize,
+        group_start: u64,
+    ) -> Result<()> {
+        let before = self.slots.len();
         let mut original = 0;
         cuda(unsafe { cudaGetDevice(&mut original) })?;
         let result = (|| {
-            for &dev in &self.execution_devices {
-                cuda(unsafe { cudaSetDevice(dev) })?;
-                cuda(unsafe { cudaDeviceSynchronize() })?;
-            }
             cuda(unsafe { cudaSetDevice(self.device) })?;
             if let Some(pool) = self.idle_pool.as_ref().and_then(|p| p.upgrade()) {
                 pool.lock()
@@ -1072,7 +1102,6 @@ impl DeviceCache {
             // after each batch. The initial slot count bounds the whole pass.
             let mut remaining = self.slots.len();
             loop {
-                unsafe { ds_free_collect(self.device, 1) };
                 let mut free = 0;
                 let rc = unsafe {
                     ds_slot_pool_release(
@@ -1084,9 +1113,6 @@ impl DeviceCache {
                 };
                 if rc < 0 {
                     return cuda(-rc);
-                }
-                if rc == 0 {
-                    cuda(unsafe { ds_moe_free_bytes(self.device, &mut free) })?;
                 }
                 if free >= bytes || remaining == 0 {
                     break;
@@ -1109,16 +1135,22 @@ impl DeviceCache {
             Ok(())
         })();
         let restore = cuda(unsafe { cudaSetDevice(original) });
-        result.and(restore)
+        let result = result.and(restore);
+        eprintln!("MoE allocation OOM resource={resource} device={} requested_bytes={bytes} evicted_slots={} recovery={}",
+            self.device, before - self.slots.len(), if result.is_ok() { "retry" } else { "failed" });
+        result
     }
 
     fn allocation(
         &mut self,
+        resource: &'static str,
         bytes: usize,
         group_start: u64,
         allocate: impl FnMut() -> i32,
     ) -> Result<()> {
-        retry_allocation(allocate, || self.recover_allocation(bytes, group_start))
+        retry_allocation(allocate, || {
+            self.recover_allocation(resource, bytes, group_start)
+        })
     }
 
     fn ensure_scratch(&mut self, bytes: usize, group_start: u64) -> Result<()> {
@@ -1135,7 +1167,7 @@ impl DeviceCache {
             self.scratch_bytes = 0;
         }
         let mut raw = ptr::null_mut();
-        self.allocation(bytes, group_start, || unsafe {
+        self.allocation("kernel-scratch", bytes, group_start, || unsafe {
             cudaMalloc(&mut raw, bytes)
         })?;
         self.scratch = raw as usize;
@@ -1150,9 +1182,12 @@ impl DeviceCache {
         let count = cold_ring();
         let mut stream = ptr::null_mut();
         cuda(unsafe { ds_cold_stream_create(self.device, &mut stream) })?;
-        let status = self.allocation(count as usize * SLOT_BYTES, group_start, || unsafe {
-            ds_cold_ring_init(stream, count)
-        });
+        let status = self.allocation(
+            "cold-ring",
+            count as usize * SLOT_BYTES,
+            group_start,
+            || unsafe { ds_cold_ring_init(stream, count) },
+        );
         if let Err(error) = status {
             unsafe { ds_cold_stream_destroy(stream) };
             return Err(error);
@@ -1165,7 +1200,7 @@ impl DeviceCache {
     fn prepare_cold_scratch(&mut self, jobs: usize, rows: usize, group_start: u64) -> Result<()> {
         let bytes = unsafe { ds_recipe_scratch_bytes(jobs as i32, rows as i32, false) };
         let stream = self.cold_stream;
-        self.allocation(bytes, group_start, || unsafe {
+        self.allocation("cold-scratch", bytes, group_start, || unsafe {
             ds_cold_scratch_prepare(stream, bytes)
         })
     }
@@ -1344,7 +1379,7 @@ impl DeviceCache {
             }
             let mut raw: *mut f32 = ptr::null_mut();
             let device = self.device;
-            self.allocation(bytes, self.clock, || unsafe {
+            self.allocation("decode-descriptors", bytes, self.clock, || unsafe {
                 ds_alloc_f32(device, &mut raw, bytes.div_ceil(4))
             })?;
             self.desc = raw as *mut c_void;
@@ -1394,10 +1429,14 @@ impl DeviceCache {
         } else {
             let mut slot = ptr::null_mut();
             let device = self.device;
-            self.allocation(SLOT_BYTES, group_start, || unsafe {
+            self.allocation("promotion-slot", SLOT_BYTES, group_start, || unsafe {
                 ds_slot_alloc(device, &mut slot, SLOT_BYTES)
             })?;
             slot
+        };
+        let pending = PendingSlot {
+            device: self.device,
+            ptr: slot,
         };
         let mut done = ptr::null_mut();
         cuda(unsafe {
@@ -1409,7 +1448,7 @@ impl DeviceCache {
         })?;
         self.resident_bytes += SLOT_BYTES;
         self.uploads += 1;
-        self.promoting.push((key, slot as usize, done as usize));
+        self.promoting.push((key, pending.commit(), done as usize));
         Ok(())
     }
 
@@ -1419,13 +1458,9 @@ impl DeviceCache {
         let Some(i) = self.promoting.iter().position(|p| p.0 == key) else {
             return Ok(false);
         };
-        let (key, slot, done) = self.promoting.swap_remove(i);
-        cuda(unsafe { ds_stream_wait_and_free(done as *mut c_void) })?;
-        self.clock += 1;
-        let stamp = self.clock;
-        self.record_access(key, None, stamp);
-        self.slots.insert(key, (slot, stamp));
-        self.mirror_slot(key, slot)?;
+        let (_, _, done) = self.promoting[i];
+        cuda(unsafe { ds_stream_wait_event(done as *mut c_void) })?;
+        self.land(i, Self::mirror_slot)?;
         Ok(true)
     }
 
@@ -1436,20 +1471,41 @@ impl DeviceCache {
         }
         let mut i = 0;
         while i < self.promoting.len() {
-            let (key, slot, done) = self.promoting[i];
+            let (_, _, done) = self.promoting[i];
             let status = unsafe { ds_promote_done(done as *mut c_void) };
             ensure!(status >= 0, "promotion copy failed ({})", -status);
             if status == 0 {
                 i += 1;
                 continue;
             }
-            self.promoting.swap_remove(i);
-            self.clock += 1;
-            let stamp = self.clock;
-            self.record_access(key, None, stamp);
-            self.slots.insert(key, (slot, stamp));
-            self.mirror_slot(key, slot)?;
+            self.land(i, Self::mirror_slot)?;
         }
+        Ok(())
+    }
+
+    fn land(
+        &mut self,
+        index: usize,
+        mirror: impl FnOnce(&mut Self, Key, usize) -> Result<()>,
+    ) -> Result<()> {
+        let (key, slot, done) = self.promoting[index];
+        self.clock += 1;
+        self.publish_slot(key, slot, self.clock, mirror)?;
+        self.promoting.swap_remove(index);
+        unsafe { ds_event_free(done as *mut c_void) };
+        Ok(())
+    }
+
+    fn publish_slot(
+        &mut self,
+        key: Key,
+        slot: usize,
+        stamp: u64,
+        mirror: impl FnOnce(&mut Self, Key, usize) -> Result<()>,
+    ) -> Result<()> {
+        mirror(self, key, slot)?;
+        self.record_access(key, None, stamp);
+        self.slots.insert(key, (slot, stamp));
         Ok(())
     }
 
@@ -1470,7 +1526,7 @@ impl DeviceCache {
             let device = self.device;
             // First publication may already have group-owned slots. Only
             // reclaim idle allocations here, without evicting any slot.
-            self.allocation(EXPERT_KEYS * size_of::<u64>(), 0, || unsafe {
+            self.allocation("slot-table", EXPERT_KEYS * size_of::<u64>(), 0, || unsafe {
                 ds_slot_table_alloc(device, EXPERT_KEYS as i32, &mut table)
             })?;
             self.slot_table = table;
@@ -1570,11 +1626,14 @@ impl DeviceCache {
         if let Some(slot) = self.touch(key, stamp) {
             return Ok(slot);
         }
-        let slot = self.upload_slot(weights, key, capacity, group_start)?;
-        self.record_access(key, None, stamp);
-        self.slots.insert(key, (slot, stamp));
-        self.mirror_slot(key, slot)?;
-        Ok(slot)
+        let pending = self.upload_slot(weights, key, capacity, group_start)?;
+        self.publish_slot(key, pending.ptr as usize, stamp, Self::mirror_slot)?;
+        self.resident_bytes += key.2.bytes();
+        if key.2 != SlotFormat::Full {
+            self.rank_bytes += key.2.bytes();
+        }
+        self.uploads += 1;
+        Ok(pending.commit())
     }
 
     // Preloading and routed misses upload the same validated checkpoint bytes.
@@ -1584,7 +1643,7 @@ impl DeviceCache {
         key: Key,
         capacity: usize,
         group_start: u64,
-    ) -> Result<usize> {
+    ) -> Result<PendingSlot> {
         // Check all sizes before passing mmap pointers over FFI.
         let parts = checkpoint_parts(weights, key)?;
         let slot_bytes = key.2.bytes();
@@ -1608,10 +1667,14 @@ impl DeviceCache {
         } else {
             let mut slot = ptr::null_mut();
             let device = self.device;
-            self.allocation(slot_bytes, group_start, || unsafe {
+            self.allocation("expert-slot", slot_bytes, group_start, || unsafe {
                 ds_slot_alloc(device, &mut slot, slot_bytes)
             })?;
             slot
+        };
+        let pending = PendingSlot {
+            device: self.device,
+            ptr: slot,
         };
         crate::runtime::phase::add(crate::runtime::phase::UPLOAD_MALLOC, t);
         // Wide prompt groups: pull the expert's pages into the page cache with
@@ -1677,22 +1740,13 @@ impl DeviceCache {
                 ds_moe_upload_parts(slot, parts.as_ptr(), self.packed_upload.into())
             },
         };
-        if let Err(e) = cuda(status) {
-            unsafe { ds_slot_free(self.device, slot) };
-            return Err(e);
-        }
+        cuda(status)?;
         #[cfg(feature = "recipe-prefill")]
         if key.2 == SlotFormat::Full && matches!(key.0, Layer::Backbone(_)) {
             // The synchronous upload above has finished reading the pages.
             tp2::release_host_pages(weights, &parts);
         }
-        let slot = slot as usize;
-        self.resident_bytes += slot_bytes;
-        if key.2 != SlotFormat::Full {
-            self.rank_bytes += slot_bytes;
-        }
-        self.uploads += 1;
-        Ok(slot)
+        Ok(pending)
     }
 }
 
@@ -1703,6 +1757,15 @@ impl Drop for DeviceCache {
         unsafe {
             tp2::ds_recipe_free_uploads(self.device, self.upload_workspace);
             tp2::ds_shard_builder_destroy(self.shard_builder);
+        }
+        if !self.promote_stream.is_null() {
+            unsafe { ds_promote_stream_destroy(self.device, self.promote_stream) };
+        }
+        for (_, slot, done) in self.promoting.drain(..) {
+            unsafe {
+                ds_event_free(done as *mut c_void);
+                ds_slot_free(self.device, slot as *mut c_void);
+            }
         }
         unsafe { ds_slot_table_free(self.device, self.slot_table) };
         unsafe { ds_moe_free_full_uploads(self.device, self.full_uploads) };
@@ -2319,6 +2382,13 @@ fn forward_prompt_device<const E: usize, const K: usize>(
     // 1. Routes to the peer (its null stream, after the primary's ready event),
     //    then both builders; the counts read-backs start right after.
     let mut peer_packed: *mut f32 = ptr::null_mut();
+    rt.moe_cache.device(peer_id)?.prepare_peer(
+        link,
+        PeerStorage::Routes,
+        ptr::null(),
+        batch * K * 2,
+        0,
+    )?;
     cuda(unsafe { ds_moe_peer_routes(link, packed.as_ptr(), batch * K * 2, &mut peer_packed) })?;
     // Upper bounds: every route could land on one device. Rows and jobs beyond
     // the real counts are dummies (weight 0, sink row), so the hot groups are
@@ -2339,29 +2409,22 @@ fn forward_prompt_device<const E: usize, const K: usize>(
             unsafe { ds_recipe_scratch_bytes(max_jobs as i32, max_rows as i32, false) },
             cache.clock,
         )?;
-        let mut bytes = 0;
-        let code = unsafe { ds_prompt_desc_prepare(dev, batch as i32, &mut bytes) };
-        if code == CUDA_ERROR_MEMORY_ALLOCATION {
-            let _ = cuda(code);
-            cache.recover_allocation(bytes, cache.clock)?;
-            cuda(unsafe { ds_prompt_desc_prepare(dev, batch as i32, &mut bytes) })?;
-        } else {
-            cuda(code)?;
-        }
+        cache.prepare_storage("prompt-descriptors", |bytes| unsafe {
+            ds_prompt_desc_prepare(dev, batch as i32, bytes)
+        })?;
     }
     cuda(unsafe { cudaSetDevice(primary_id) })?;
     // 2. Stage the activation to the peer (upper-bound size: rows + sink + the
     //    per-token sums) and mark the compact buffer for the transfer-stream
     //    collect.
-    let x_floats = x_half.map_or(x.len(), |_| (x.len() * 2).div_ceil(256) * 64);
-    let required = x_floats + (max_rows + 1 + batch) * HIDDEN;
-    let allocated = unsafe { ds_moe_peer_capacity(link) };
-    if required > allocated {
-        cuda(unsafe { cudaSetDevice(peer_id) })?;
-        rt.moe_cache
-            .reserve(peer_id, (required - allocated) * size_of::<f32>())?;
-        cuda(unsafe { cudaSetDevice(primary_id) })?;
-    }
+    let half = x_half.map_or(ptr::null(), |x| x.as_ptr().cast());
+    rt.moe_cache.device(peer_id)?.prepare_peer(
+        link,
+        PeerStorage::Staging,
+        half,
+        if half.is_null() { x.len() } else { x.len() * 2 },
+        max_rows + 1 + batch,
+    )?;
     let mut buffers = PeerBuffers {
         x: ptr::null_mut(),
         output: ptr::null_mut(),
@@ -3122,15 +3185,21 @@ fn forward_resident<const E: usize, const K: usize>(
     let mut peer_desc = None;
     if let Some(work) = &peer_work {
         let mut peer_packed = ptr::null_mut();
+        rt.moe_cache.device(peer_id)?.prepare_peer(
+            work.0,
+            PeerStorage::Routes,
+            ptr::null(),
+            batch * K * 2,
+            0,
+        )?;
         cuda(unsafe { ds_moe_peer_routes(work.0, packed, batch * K * 2, &mut peer_packed) })?;
-        let required = x.len() + max_rows * HIDDEN;
-        let allocated = unsafe { ds_moe_peer_capacity(work.0) };
-        if required > allocated {
-            cuda(unsafe { cudaSetDevice(peer_id) })?;
-            rt.moe_cache
-                .reserve(peer_id, (required - allocated) * size_of::<f32>())?;
-            cuda(unsafe { cudaSetDevice(primary_id) })?;
-        }
+        rt.moe_cache.device(peer_id)?.prepare_peer(
+            work.0,
+            PeerStorage::Staging,
+            ptr::null(),
+            x.len(),
+            max_rows,
+        )?;
         let mut buffers = PeerBuffers {
             x: ptr::null_mut(),
             output: ptr::null_mut(),
@@ -3718,6 +3787,14 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
     let primary_id = rt.device;
     let (jobs, rows, counts, dest) = primary;
     let (max_jobs, max_rows, splits, fused) = shape;
+    let sync_free = sync_free_layer(layer, batch);
+    if sync_free {
+        let cache = rt.moe_cache.device(primary_id)?;
+        let peer = if parallel { peer_id } else { -1 };
+        cache.prepare_storage("cpu-publisher", |bytes| unsafe {
+            ds_cpuexp_prepare_dev(primary_id, peer, bytes)
+        })?;
+    }
     // 1. Device builds (missing experts left out) and the counts mirrors.
     build(
         rt,
@@ -3731,7 +3808,6 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
         1,
         dest,
     )?;
-    let sync_free = sync_free_layer(layer, batch);
     if !sync_free {
         cuda(unsafe { ds_desc_counts_begin(primary_id, counts) })?;
     }
@@ -4303,6 +4379,53 @@ struct PeerBuffers {
     output: *mut f32,
     /// `x` holds half values (an S8B prompt activation staged at half width).
     half: bool,
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy)]
+enum PeerStorage {
+    Routes,
+    EarlyInput,
+    Staging,
+    PeerMetadata,
+    PrimaryMetadata,
+}
+
+impl DeviceCache {
+    fn prepare_storage(
+        &mut self,
+        resource: &'static str,
+        mut prepare: impl FnMut(&mut usize) -> i32,
+    ) -> Result<()> {
+        let mut bytes = 0;
+        let code = prepare(&mut bytes);
+        if code != CUDA_ERROR_MEMORY_ALLOCATION {
+            return cuda(code);
+        }
+        let _ = cuda(code);
+        self.recover_allocation(resource, bytes, self.clock)?;
+        cuda(prepare(&mut bytes))
+    }
+
+    fn prepare_peer(
+        &mut self,
+        link: *mut c_void,
+        kind: PeerStorage,
+        half: *const c_void,
+        count: usize,
+        rows: usize,
+    ) -> Result<()> {
+        let resource = match kind {
+            PeerStorage::Routes => "peer-routes",
+            PeerStorage::EarlyInput => "peer-early-input",
+            PeerStorage::Staging => "peer-staging",
+            PeerStorage::PeerMetadata => "peer-reduction-metadata",
+            PeerStorage::PrimaryMetadata => "primary-collect-metadata",
+        };
+        self.prepare_storage(resource, |bytes| unsafe {
+            ds_moe_peer_prepare(link, kind, half, count, rows, bytes)
+        })
+    }
 }
 
 struct Dispatch<'a> {
@@ -5219,6 +5342,13 @@ fn forward<const E: usize, const K: usize>(
     // so the copy overlaps the router and shared expert instead of following them.
     if let (Some(work), Some(xh)) = (&peer_work, &x_half_dev) {
         if early_stage() {
+            rt.moe_cache.device(peer_id)?.prepare_peer(
+                work.0,
+                PeerStorage::EarlyInput,
+                ptr::null(),
+                x.len() * 2,
+                0,
+            )?;
             cuda(unsafe { ds_moe_peer_stage_early(work.0, xh.as_ptr().cast(), x.len() * 2) })?;
         }
     }
@@ -5442,18 +5572,16 @@ fn forward<const E: usize, const K: usize>(
     let mut peer = if let Some(work) = &peer_work {
         let buffers = if compact.is_some() {
             let extra_rows = if reduce { batch } else { 0 };
-            let x_floats = if x_half_dev.is_some() {
-                (x.len() * 2).div_ceil(256) * 64
-            } else {
-                x.len()
-            };
-            let required = x_floats + (remote.len() + extra_rows) * HIDDEN;
-            let allocated = unsafe { ds_moe_peer_capacity(work.0) };
-            if required > allocated {
-                cuda(unsafe { cudaSetDevice(peer_id) })?;
-                rt.moe_cache
-                    .reserve(peer_id, (required - allocated) * size_of::<f32>())?;
-            }
+            let half = x_half_dev
+                .as_ref()
+                .map_or(ptr::null(), |x| x.as_ptr().cast());
+            rt.moe_cache.device(peer_id)?.prepare_peer(
+                work.0,
+                PeerStorage::Staging,
+                half,
+                if half.is_null() { x.len() } else { x.len() * 2 },
+                remote.len() + extra_rows,
+            )?;
             let mut buffers = PeerBuffers {
                 x: ptr::null_mut(),
                 output: ptr::null_mut(),
@@ -5650,6 +5778,24 @@ fn forward<const E: usize, const K: usize>(
                         }
                     }
                 }
+                rt.moe_cache.device(peer_id)?.prepare_peer(
+                    link,
+                    PeerStorage::PeerMetadata,
+                    ptr::null(),
+                    batch + 1 + remote.len(),
+                    0,
+                )?;
+                rt.moe_cache.device(rt.device)?.prepare_peer(
+                    link,
+                    PeerStorage::PrimaryMetadata,
+                    ptr::null(),
+                    if fused {
+                        (batch * K).div_ceil(4)
+                    } else {
+                        batch + zero.len()
+                    },
+                    0,
+                )?;
                 let peer_sum = unsafe { buffers.output.add(remote.len() * HIDDEN) };
                 cuda(unsafe {
                     ds_moe_peer_reduce(
@@ -5900,6 +6046,61 @@ mod tests {
         assert!(cache.eviction_candidate(3).map(|v| v.2) == Some(idle));
         cache.eviction_order.remove(&(0, 3, idle));
         assert!(cache.eviction_candidate(3).is_none());
+    }
+
+    #[test]
+    fn failed_slot_publication_does_not_create_a_hit() {
+        let mut cache = DeviceCache::new(0).unwrap();
+        let layer = Backbone(2);
+        let first = layer.full(1);
+        let second = layer.full(2);
+        let mut mirrored = HashMap::new();
+        assert!(cache
+            .publish_slot(first, 0, 1, |_, _, _| anyhow::bail!("table OOM"))
+            .is_err());
+        assert!(cache.touch(first, 2).is_none());
+        assert!(cache.eviction_order.is_empty());
+        for (stamp, key) in [(3, second), (4, first)] {
+            cache
+                .publish_slot(key, 0, stamp, |_, key, slot| {
+                    mirrored.insert(key, slot);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert!(cache
+            .slots
+            .iter()
+            .all(|(key, (slot, _))| mirrored.get(key) == Some(slot)));
+        assert_eq!(cache.slots.len(), 2);
+    }
+
+    #[test]
+    fn failed_promotion_publication_retains_slot_until_retry() {
+        let mut cache = DeviceCache::new(0).unwrap();
+        let key = Backbone(2).full(3);
+        cache.promoting.push((key, 0, 0));
+        cache.resident_bytes = SLOT_BYTES;
+        assert!(cache.land(0, |_, _, _| anyhow::bail!("table OOM")).is_err());
+        assert!(cache.slots.is_empty() && cache.eviction_order.is_empty());
+        assert_eq!(cache.promoting.len(), 1);
+        cache.land(0, |_, _, _| Ok(())).unwrap();
+        assert!(cache.promoting.is_empty() && cache.slots.contains_key(&key));
+        assert_eq!(cache.resident_bytes, SLOT_BYTES);
+    }
+
+    #[test]
+    fn failed_pressure_drain_suppresses_allocation_retry() {
+        let mut attempts = 0;
+        let result = retry_allocation(
+            || {
+                attempts += 1;
+                CUDA_ERROR_MEMORY_ALLOCATION
+            },
+            || anyhow::bail!("deferred cudaFree failed"),
+        );
+        assert_eq!(result.unwrap_err().to_string(), "deferred cudaFree failed");
+        assert_eq!(attempts, 1);
     }
 
     #[test]

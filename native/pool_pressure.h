@@ -10,9 +10,9 @@ constexpr bool count_slot_slack(bool scratch_async, bool slots_async,
 // The all-device fence precedes this sequence. Draining pending ordinary frees
 // matters even when the final evictable slot is the only source of headroom.
 template<typename Drain, typename Trim, typename Measure>
-int release_pool_pressure(bool scratch_async, Drain drain, Trim trim, Measure measure) {
-    int status = scratch_async ? drain() : 0;
-    if (status == 0) status = trim();
+int release_pool_pressure(bool has_pool, Drain drain, Trim trim, Measure measure) {
+    int status = drain();
+    if (status == 0 && has_pool) status = trim();
     if (status == 0) status = measure();
     return status;
 }

@@ -217,7 +217,10 @@ fn preload_rank(
                     .as_ref()
                     .map_or(0, |f| f[frequency_index(key)]);
                 cache.eviction_order.insert((frequency, 0, key));
-                cache.slots.insert(key, (slot, 0));
+                cache.slots.insert(key, (slot.commit(), 0));
+                cache.resident_bytes += RANK_SLOT_BYTES;
+                cache.rank_bytes += RANK_SLOT_BYTES;
+                cache.uploads += 1;
                 loaded += 1;
             }
         }
@@ -348,7 +351,9 @@ impl DeviceCache {
             self.rank_workspace.io = 0;
             self.rank_workspace.io_bytes = 0;
             let mut io = ptr::null_mut();
-            self.allocation(bytes, self.clock, || unsafe { cudaMalloc(&mut io, bytes) })?;
+            self.allocation("rank-io", bytes, self.clock, || unsafe {
+                cudaMalloc(&mut io, bytes)
+            })?;
             self.rank_workspace.io = io as usize;
             self.rank_workspace.io_bytes = bytes;
         }
@@ -366,7 +371,7 @@ impl DeviceCache {
         if self.rank_workspace.receive == 0 {
             let mut receive = ptr::null_mut();
             let bytes = COPY_FLOATS * size_of::<f32>();
-            self.allocation(bytes, self.clock, || unsafe {
+            self.allocation("rank-receive", bytes, self.clock, || unsafe {
                 cudaMalloc(&mut receive, bytes)
             })?;
             self.rank_workspace.receive = receive as usize;
@@ -680,7 +685,10 @@ fn full_pointers(cache: &DeviceCache, layer: usize) -> Vec<Option<usize>> {
 pub(super) fn ensure_builder(cache: &mut DeviceCache) -> Result<()> {
     if cache.shard_builder.is_null() {
         let mut b = ptr::null_mut();
-        cuda(unsafe { ds_shard_builder_create(cache.device, &mut b) })?;
+        let device = cache.device;
+        cache.allocation("shard-builder", RANK_SLOT_BYTES, cache.clock, || unsafe {
+            ds_shard_builder_create(device, &mut b)
+        })?;
         cache.shard_builder = b;
     }
     Ok(())

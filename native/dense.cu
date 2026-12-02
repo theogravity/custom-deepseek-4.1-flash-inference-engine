@@ -140,6 +140,13 @@ int device_count() {
 }
 std::mutex deferred_mutex;
 std::vector<DeferredFree> deferred[16];
+// Drops cannot return errors. Preserve a failed retirement for the next
+// checked pressure drain, including failures found opportunistically.
+cudaError_t deferred_error[16] = {};
+void remember_deferred(int device, cudaError_t rc) {
+  if (deferred_error[device] == cudaSuccess && rc != cudaSuccess)
+    deferred_error[device] = rc;
+}
 // Caller holds the lock and has set the device. force: wait for every event.
 void collect_deferred(int device, bool force) {
   auto &q = deferred[device];
@@ -149,11 +156,13 @@ void collect_deferred(int device, bool force) {
     if (status == cudaSuccess && q[i].peer)
       status = force ? cudaEventSynchronize(q[i].peer) : cudaEventQuery(q[i].peer);
     if (status == cudaSuccess) {
-      cudaFree(q[i].ptr);
-      cudaEventDestroy(q[i].done);
-      if (q[i].peer) cudaEventDestroy(q[i].peer);
+      // Once a free was issued, ownership is ambiguous on error. Never issue
+      // it twice, even if a later allocation on this worker is retried.
+      remember_deferred(device, cudaFree(q[i].ptr));
+      remember_deferred(device, cudaEventDestroy(q[i].done));
+      if (q[i].peer) remember_deferred(device, cudaEventDestroy(q[i].peer));
     } else {
-      if (status != cudaErrorNotReady) cudaGetLastError();
+      if (status != cudaErrorNotReady) remember_deferred(device, status);
       q[kept++] = q[i];
     }
   }
@@ -166,21 +175,8 @@ void collect_deferred(int device, bool force) {
 extern "C" int ds_collect_plain_pressure(int device) {
   if (device < 0 || device >= 16) return int(cudaErrorInvalidDevice);
   std::lock_guard<std::mutex> lock(deferred_mutex);
-  auto &queue = deferred[device];
-  while (!queue.empty()) {
-    auto item = queue.back();
-    auto rc = cudaEventSynchronize(item.done);
-    if (rc == cudaSuccess && item.peer) rc = cudaEventSynchronize(item.peer);
-    if (rc != cudaSuccess) return int(rc);
-    // Ownership becomes ambiguous on a CUDA failure. Do not retry a free.
-    queue.pop_back();
-    rc = cudaFree(item.ptr);
-    auto done = cudaEventDestroy(item.done);
-    auto peer = item.peer ? cudaEventDestroy(item.peer) : cudaSuccess;
-    if (rc != cudaSuccess || done != cudaSuccess || peer != cudaSuccess)
-      return int(rc != cudaSuccess ? rc : done != cudaSuccess ? done : peer);
-  }
-  return 0;
+  collect_deferred(device, true);
+  return int(deferred_error[device]);
 }
 
 extern "C" void ds_free_collect(int device, int force) {
@@ -294,7 +290,11 @@ extern "C" void ds_free(int device, void *ptr) {
     collect_deferred(device, false);
   } else {
     cudaGetLastError();
-    cudaFree(ptr);
+    auto rc = cudaFree(ptr);
+    if (rc != cudaSuccess && device >= 0 && device < 16) {
+      std::lock_guard<std::mutex> lock(deferred_mutex);
+      remember_deferred(device, rc);
+    }
   }
   if (current != device)
     cudaSetDevice(current);

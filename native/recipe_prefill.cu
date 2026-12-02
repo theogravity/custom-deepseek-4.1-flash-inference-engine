@@ -478,23 +478,6 @@ struct ShardBuilder {
     char *temp = nullptr;
 };
 
-extern "C" int ds_shard_builder_create(int device, ShardBuilder **out) {
-    int old;
-    CHECK(cudaGetDevice(&old));
-    CHECK(cudaSetDevice(device));
-    auto *b = new (std::nothrow) ShardBuilder;
-    if (!b) return int(cudaErrorMemoryAllocation);
-    b->device = device;
-    auto rc = ds_create_stream(&b->stream);
-    if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&b->ready, cudaEventDisableTiming);
-    if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&b->done, cudaEventDisableTiming);
-    if (rc == cudaSuccess) rc = cudaMalloc(&b->temp, ds_recipe_rank_slot_bytes());
-    cudaSetDevice(old);
-    if (rc != cudaSuccess) { delete b; return int(rc); }
-    *out = b;
-    return 0;
-}
-
 extern "C" void ds_shard_builder_destroy(ShardBuilder *b) {
     if (!b) return;
     int old;
@@ -508,6 +491,25 @@ extern "C" void ds_shard_builder_destroy(ShardBuilder *b) {
     }
     cudaSetDevice(old);
     delete b;
+}
+
+extern "C" int ds_shard_builder_create(int device, ShardBuilder **out) {
+    int old;
+    CHECK(cudaGetDevice(&old));
+    auto select = cudaSetDevice(device);
+    if (select != cudaSuccess) { cudaSetDevice(old); return int(select); }
+    auto *b = new (std::nothrow) ShardBuilder;
+    if (!b) { cudaSetDevice(old); return int(cudaErrorMemoryAllocation); }
+    b->device = device;
+    auto rc = ds_create_stream(&b->stream);
+    if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&b->ready, cudaEventDisableTiming);
+    if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&b->done, cudaEventDisableTiming);
+    if (rc == cudaSuccess) rc = cudaMalloc(&b->temp, ds_recipe_rank_slot_bytes());
+    auto restore = cudaSetDevice(old);
+    if (rc == cudaSuccess) rc = restore;
+    if (rc != cudaSuccess) { ds_shard_builder_destroy(b); cudaSetDevice(old); return int(rc); }
+    *out = b;
+    return 0;
 }
 
 static cudaError_t cut_shard(char *dst, const char *full, int rank, cudaStream_t stream) {
@@ -564,9 +566,15 @@ extern "C" int ds_shard_from_full(ShardBuilder *src, ShardBuilder *dst_builder, 
         e = cudaMemcpyPeerAsync(dst, dst_device, src->temp, src->device, ds_recipe_rank_slot_bytes(), src->stream);
     if (e == cudaSuccess) e = cudaEventRecord(src->done, src->stream);
     auto back = cudaSetDevice(dst_device);
-    if (e != cudaSuccess) return int(e);
-    if (back != cudaSuccess) return int(back);
-    return int(cudaStreamWaitEvent(ds_stream(), src->done, 0));
+    if (e == cudaSuccess) e = back;
+    if (e == cudaSuccess) e = cudaStreamWaitEvent(ds_stream(), src->done, 0);
+    if (e != cudaSuccess) {
+        // Some copies may already reference dst. Cover that work before the
+        // caller's uncommitted slot is released after this error.
+        if (cudaSetDevice(src->device) == cudaSuccess) cudaStreamSynchronize(src->stream);
+        cudaSetDevice(dst_device);
+    }
+    return int(e);
 }
 
 // Diagnostics: bytes that differ between two device buffers on the current device.

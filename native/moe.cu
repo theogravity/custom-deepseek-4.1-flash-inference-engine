@@ -656,11 +656,10 @@ static int configure_slot_pool(int device) {
 }
 // Return the slot pool's freed bytes to the device: wait for every listed
 // device (a peer may still read an evicted slot), trim the pool and report
-// what plain cudaMalloc can now use. Returns 1 when slots use the
-// stream-ordered pool (0: nothing to release).
+// what plain cudaMalloc can now use. Returns 1 on success or a negative
+// CUDA error. Plain allocations use the checked drain even without a pool.
 extern "C" int ds_collect_plain_pressure(int device);
 extern "C" int ds_slot_pool_release(int device, const int *devices, int n, size_t *free_bytes) {
-    if (!slot_async() && !ds_async_transients()) return 0;
     int old;
     cudaError_t e = cudaGetDevice(&old);
     if (e != cudaSuccess) return -int(e);
@@ -672,7 +671,7 @@ extern "C" int ds_slot_pool_release(int device, const int *devices, int n, size_
     size_t total = 0;
     if (e == cudaSuccess) e = cudaSetDevice(device);
     if (e == cudaSuccess) {
-        e = cudaError_t(release_pool_pressure(ds_async_transients(),
+        e = cudaError_t(release_pool_pressure(ds_async_transients() || slot_async(),
             [&] { return ds_collect_plain_pressure(device); },
             [&] {
                 auto rc = cudaDeviceGetDefaultMemPool(&pool, device);
@@ -1487,16 +1486,32 @@ static int peer_collect_copy(PeerEvents *p, float *dst, const float *src, size_t
 }
 
 namespace {
-int grow_meta(int device, int **buf, size_t *cap, size_t need) {
-    if (*cap >= need) return 0;
-    struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{0};
-    CHECK(cudaGetDevice(&restore.dev));
-    CHECK(cudaSetDevice(device));
-    if (*buf) { CHECK(cudaStreamSynchronize(nullptr)); CHECK(cudaFree(*buf)); }
-    *buf = nullptr; *cap = 0;
-    CHECK(cudaMalloc(reinterpret_cast<void **>(buf), need * sizeof(int)));
-    *cap = need;
+template<class T>
+int grow_peer_buffer(PeerEvents *p, int device, T *&buffer, size_t &capacity, size_t count,
+                     size_t element_bytes, size_t *needed) {
+    if (capacity >= count) return 0;
+    *needed = count * element_bytes;
+    int old;
+    CHECK(cudaGetDevice(&old));
+    struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{old};
+    if (buffer) {
+        // Prior layers can still read this storage on either GPU's compute or
+        // transfer stream. Growth is the only path that drains them.
+        CHECK(cudaSetDevice(p->primary)); CHECK(cudaDeviceSynchronize());
+        CHECK(cudaSetDevice(p->peer)); CHECK(cudaDeviceSynchronize());
+        CHECK(cudaSetDevice(device)); CHECK(cudaFree(buffer));
+        buffer = nullptr; capacity = 0;
+    } else { CHECK(cudaSetDevice(device)); }
+    T *next = nullptr;
+    CHECK(cudaMalloc(reinterpret_cast<void **>(&next), *needed));
+    buffer = next; capacity = count;
     return 0;
+}
+
+size_t stage_head(const PeerEvents *p, const void *half, size_t count) {
+    if (!half) return count;  // f32 elements
+    if (half == p->x_early_src && count == p->x_early_bytes) return 0;
+    return (count + 255) / 256 * 64;  // opaque half bytes, float-aligned output
 }
 // sum[t] = sum of the peer's compact rows ids[offsets[t]..offsets[t+1]) in that order.
 __global__ void reduce_rows(const float *rows, const int *offsets, const int *ids, float *sum, int tokens) {
@@ -1550,7 +1565,7 @@ extern "C" int ds_moe_peer_reduce(PeerEvents *p, const float *peer_rows, float *
                                   const int *offsets, const int *ids, int rows) {
     if (!p || !peer_rows || !peer_sum || tokens <= 0 || rows <= 0) return int(cudaErrorInvalidValue);
     struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
-    if (int rc = grow_meta(p->peer, &p->peer_meta, &p->peer_meta_capacity, size_t(tokens) + 1 + size_t(rows))) return rc;
+    if (p->peer_meta_capacity < size_t(tokens) + 1 + size_t(rows)) return int(cudaErrorInvalidValue);
     CHECK(cudaSetDevice(p->peer));
     CHECK(cudaMemcpyAsync(p->peer_meta, offsets, (size_t(tokens) + 1) * sizeof(int), cudaMemcpyHostToDevice, ds_stream()));
     CHECK(cudaMemcpyAsync(p->peer_meta + tokens + 1, ids, size_t(rows) * sizeof(int), cudaMemcpyHostToDevice, ds_stream()));
@@ -1581,7 +1596,7 @@ extern "C" int ds_moe_peer_reduce(PeerEvents *p, const float *peer_rows, float *
 extern "C" int ds_moe_peer_collect_reduced(PeerEvents *p, const float *peer_sum, int tokens, float *compact,
                                            const int *slot, const int *zero, int n_zero, float *weighted) {
     if (!p || !peer_sum || !compact || tokens <= 0) return int(cudaErrorInvalidValue);
-    if (int rc = grow_meta(p->primary, &p->primary_meta, &p->primary_meta_capacity, size_t(tokens) + size_t(n_zero))) return rc;
+    if (p->primary_meta_capacity < size_t(tokens) + size_t(n_zero)) return int(cudaErrorInvalidValue);
     CHECK(cudaSetDevice(p->primary));
     const bool h16 = half_collect();
     if (int rc = peer_collect_copy(p, compact, peer_sum, size_t(tokens) * H * (h16 ? sizeof(__half) : sizeof(float)))) return rc;
@@ -1687,7 +1702,7 @@ extern "C" int ds_moe_peer_collect_finish(PeerEvents *p, const float *peer_sum, 
                                           float *shared_out, int top_k) {
     if (!p || !peer_sum || !compact || tokens <= 0) return int(cudaErrorInvalidValue);
     const size_t ncode = size_t(tokens) * top_k;
-    if (int rc = grow_meta(p->primary, &p->primary_meta, &p->primary_meta_capacity, (ncode + 3) / 4)) return rc;
+    if (p->primary_meta_capacity < (ncode + 3) / 4) return int(cudaErrorInvalidValue);
     CHECK(cudaSetDevice(p->primary));
     const bool h16 = half_collect();
     auto *dcode = reinterpret_cast<unsigned char *>(p->primary_meta);
@@ -1776,25 +1791,29 @@ extern "C" void ds_moe_peer_free(PeerEvents *p) {
     delete p;
 }
 
+// kind matches Rust PeerStorage. Preparing never copies or dispatches; the
+// early-input marker belongs to the consuming transfer, including on OOM.
+extern "C" int ds_moe_peer_prepare(PeerEvents *p, int kind, const void *half, size_t count,
+                                   size_t rows, size_t *needed) {
+    if (!p || !needed) return int(cudaErrorInvalidValue);
+    switch (kind) {
+    case 0: return grow_peer_buffer(p, p->peer, p->routes, p->routes_capacity, count, sizeof(float), needed);
+    case 1: return grow_peer_buffer(p, p->peer, p->x_early, p->x_early_capacity, count, 1, needed);
+    case 2: return grow_peer_buffer(p, p->peer, p->staging, p->capacity,
+                                   stage_head(p, half, count) + rows * H, sizeof(float), needed);
+    case 3: return grow_peer_buffer(p, p->peer, p->peer_meta, p->peer_meta_capacity, count, sizeof(int), needed);
+    case 4: return grow_peer_buffer(p, p->primary, p->primary_meta, p->primary_meta_capacity, count, sizeof(int), needed);
+    default: return int(cudaErrorInvalidValue);
+    }
+}
+
 // Copy the primary's packed routes to the peer on the peer's null stream,
 // which already waits on the primary's `ready` event (recorded after the
 // router kernels). Growth drains both null streams before freeing.
 extern "C" int ds_moe_peer_routes(PeerEvents *p, const float *packed, size_t count, float **peer_packed) {
     struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
     CHECK(cudaSetDevice(p->peer));
-    if (p->routes_capacity < count) {
-        if (p->routes) {
-            CHECK(cudaStreamSynchronize(nullptr));
-            CHECK(cudaSetDevice(p->primary));
-            CHECK(cudaStreamSynchronize(nullptr));
-            CHECK(cudaSetDevice(p->peer));
-            CHECK(cudaFree(p->routes));
-        }
-        p->routes = nullptr;
-        p->routes_capacity = 0;
-        CHECK(cudaMalloc(&p->routes, count * sizeof(float)));
-        p->routes_capacity = count;
-    }
+    if (p->routes_capacity < count) return int(cudaErrorInvalidValue);
     // `packed` is written by the router kernel after the link's begin event:
     // order the copy after the primary's current null-stream position.
     CHECK(cudaSetDevice(p->primary));
@@ -1813,6 +1832,7 @@ extern "C" int ds_moe_peer_begin(PeerEvents **link, int primary, int peer) {
         if (!*link) return int(cudaErrorMemoryAllocation);
     }
     auto *p = *link;
+    p->x_early_src = nullptr;  // an early copy is valid only within this link use
     if (!p->done) {
         int supported = 0;
         CHECK(cudaDeviceCanAccessPeer(&supported, peer, primary));
@@ -1853,23 +1873,13 @@ extern "C" size_t ds_moe_peer_capacity(const PeerEvents *p) { return p->capacity
 extern "C" int ds_moe_peer_stage_early(PeerEvents *p, const void *input, size_t bytes) {
     struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
     CHECK(cudaSetDevice(p->peer));
-    if (p->x_early_capacity < bytes) {
-        if (p->x_early) {
-            CHECK(cudaStreamSynchronize(nullptr));
-            if (p->x_stream) CHECK(cudaStreamSynchronize(p->x_stream));
-            CHECK(cudaFree(p->x_early));
-        }
-        p->x_early = nullptr;
-        p->x_early_capacity = 0;
-        CHECK(cudaMalloc(&p->x_early, bytes));
-        p->x_early_capacity = bytes;
-    }
+    if (p->x_early_capacity < bytes) return int(cudaErrorInvalidValue);
     static const bool own_stream = [] { const char *v = std::getenv("DS4_STAGE_STREAM"); return v && v[0] == '1'; }();
     if (own_stream) {
-        if (!p->x_stream) {
-            CHECK(ds_create_stream(&p->x_stream, cudaStreamNonBlocking));
-            CHECK(cudaEventCreateWithFlags(&p->x_free, cudaEventDisableTiming));
-            CHECK(cudaEventCreateWithFlags(&p->x_staged, cudaEventDisableTiming));
+        if (!p->x_stream) CHECK(ds_create_stream(&p->x_stream, cudaStreamNonBlocking));
+        if (!p->x_free) CHECK(cudaEventCreateWithFlags(&p->x_free, cudaEventDisableTiming));
+        if (!p->x_staged) CHECK(cudaEventCreateWithFlags(&p->x_staged, cudaEventDisableTiming));
+        if (!p->x_src_ready) {
             CHECK(cudaSetDevice(p->primary));
             CHECK(cudaEventCreateWithFlags(&p->x_src_ready, cudaEventDisableTiming));
             CHECK(cudaSetDevice(p->peer));
@@ -1899,43 +1909,13 @@ extern "C" int ds_moe_peer_stage_bytes(PeerEvents *p, const void *input, size_t 
                                         size_t rows, void **peer_x, float **peer_output) {
     struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
     CHECK(cudaSetDevice(p->peer));
+    const size_t head = stage_head(p, input, bytes);
+    if (p->capacity < head + rows * H) return int(cudaErrorInvalidValue);
     if (p->x_early_src == input && p->x_early_bytes == bytes) {
-        // Already staged by ds_moe_peer_stage_early: only the output region.
-        p->x_early_src = nullptr;
-        const size_t size = rows * H;
-        if (p->capacity < size) {
-            if (p->staging) {
-                CHECK(cudaStreamSynchronize(nullptr));
-                CHECK(cudaSetDevice(p->primary));
-                CHECK(cudaStreamSynchronize(nullptr));
-                if (p->xfer) CHECK(cudaStreamSynchronize(p->xfer));
-                CHECK(cudaSetDevice(p->peer));
-                CHECK(cudaFree(p->staging));
-            }
-            p->staging = nullptr;
-            p->capacity = 0;
-            CHECK(cudaMalloc(&p->staging, size * sizeof(float)));
-            p->capacity = size;
-        }
         *peer_x = p->x_early;
         *peer_output = p->staging;
+        p->x_early_src = nullptr;
         return 0;
-    }
-    size_t head = (bytes + 255) / 256 * 64;   // floats
-    size_t size = head + rows * H;
-    if (p->capacity < size) {
-        if (p->staging) {
-            CHECK(cudaStreamSynchronize(nullptr));
-            CHECK(cudaSetDevice(p->primary));
-            CHECK(cudaStreamSynchronize(nullptr));
-            if (p->xfer) CHECK(cudaStreamSynchronize(p->xfer));
-            CHECK(cudaSetDevice(p->peer));
-            CHECK(cudaFree(p->staging));
-        }
-        p->staging = nullptr;
-        p->capacity = 0;
-        CHECK(cudaMalloc(&p->staging, size * sizeof(float)));
-        p->capacity = size;
     }
     CHECK(cudaMemcpyPeerAsync(p->staging, p->peer, input, p->primary, bytes, ds_stream()));
     *peer_x = p->staging;
@@ -1948,23 +1928,7 @@ extern "C" int ds_moe_peer_stage(PeerEvents *p, const float *input, size_t nx,
     struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
     CHECK(cudaSetDevice(p->peer));
     size_t size = nx + rows * H;
-    if (p->capacity < size) {
-        if (p->staging) {
-            // The previous collect copies out of this buffer on the primary's
-            // stream; with two interleaved decode lanes that copy can still be
-            // in flight here. Drain both devices' null streams before freeing.
-            CHECK(cudaStreamSynchronize(nullptr));
-            CHECK(cudaSetDevice(p->primary));
-            CHECK(cudaStreamSynchronize(nullptr));
-            if (p->xfer) CHECK(cudaStreamSynchronize(p->xfer));
-            CHECK(cudaSetDevice(p->peer));
-            CHECK(cudaFree(p->staging));
-        }
-        p->staging = nullptr;
-        p->capacity = 0;
-        CHECK(cudaMalloc(&p->staging, size * sizeof(float)));
-        p->capacity = size;
-    }
+    if (p->capacity < size) return int(cudaErrorInvalidValue);
     // The peer stream already waits on the primary activation's ready event.
     CHECK(cudaMemcpyPeerAsync(p->staging, p->peer, input, p->primary, nx * sizeof(float), ds_stream()));
     *peer_x = p->staging;

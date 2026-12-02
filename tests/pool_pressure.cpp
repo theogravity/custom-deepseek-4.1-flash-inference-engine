@@ -22,5 +22,7 @@ int main() {
     assert(measured == 12 && queued == 0 && reserved == 0);
     auto unreachable = [] { assert(false); return 0; };
     assert(release_pool_pressure(true, [] { return 5; }, unreachable, unreachable) == 5);
-    assert(release_pool_pressure(false, unreachable, [] { return 7; }, unreachable) == 7);
+    assert(release_pool_pressure(false, [] { return 5; }, unreachable, unreachable) == 5);
+    assert(release_pool_pressure(true, [] { return 0; }, [] { return 7; }, unreachable) == 7);
+    assert(release_pool_pressure(false, [] { return 0; }, unreachable, [] { return 0; }) == 0);
 }
