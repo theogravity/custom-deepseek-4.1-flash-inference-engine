@@ -336,7 +336,7 @@ pub(crate) mod phase {
     }
 }
 #[derive(Default)]
-struct ScratchFence(*mut c_void);
+pub(crate) struct ScratchFence(*mut c_void);
 // Owned by a single pool. CUDA permits cross-thread event queries/destruction.
 unsafe impl Send for ScratchFence {}
 impl Drop for ScratchFence {
@@ -352,7 +352,7 @@ impl ScratchFence {
         checked(unsafe { ds_scratch_snapshot(device, &mut fence.0) })?;
         Ok(fence)
     }
-    fn wait(device: i32) -> Result<()> {
+    pub(crate) fn wait(device: i32) -> Result<()> {
         let fence = Self::record(device)?;
         checked(unsafe { ds_scratch_wait(fence.0) })
     }
@@ -1064,13 +1064,18 @@ impl Runtime {
             if status == 2 && async_transients() {
                 let mut pool = pool.lock().unwrap_or_else(|e| e.into_inner());
                 let idle = pool.elements * size_of::<f32>();
-                let initial = unsafe { CStr::from_ptr(ds_dense_error()) }.to_string_lossy().into_owned();
                 recovered = pool.reuse_after_oom(len, || {
                     ScratchFence::wait(self.device)
                 })?;
                 if let Some(a) = &recovered {
-                    eprintln!("scratch recovery: {initial}; idle_bytes={idle} reused_bytes={}", a.capacity * size_of::<f32>());
+                    static REUSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                    let n = REUSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if n.is_power_of_two() {
+                        eprintln!("scratch OOM reuse_count={n} device={} requested_bytes={bytes} idle_bytes={idle} reused_bytes={}",
+                            self.device, a.capacity * size_of::<f32>());
+                    }
                 } else {
+                    let initial = unsafe { CStr::from_ptr(ds_dense_error()) }.to_string_lossy().into_owned();
                     let released = pool.trim_after_oom(|dev, pointers| checked(unsafe {
                         ds_free_scratch_batch(dev, pointers.as_mut_ptr(), pointers.len())
                     }))?;

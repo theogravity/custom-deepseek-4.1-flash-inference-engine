@@ -18,5 +18,5 @@ bool ds_async_transients();
 std::mutex &ds_lifetime_mutex();
 cudaError_t ds_create_stream(cudaStream_t *stream, unsigned flags = cudaStreamDefault);
 cudaError_t ds_destroy_stream(cudaStream_t stream);
-cudaError_t ds_pool_alloc(int device, void **ptr, size_t bytes);
+cudaError_t ds_pool_alloc(int device, void **ptr, size_t bytes, bool *malloc_oom = nullptr);
 void ds_pool_free(int device, void *ptr);

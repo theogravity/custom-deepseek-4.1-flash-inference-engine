@@ -115,7 +115,8 @@ cudaError_t ds_destroy_stream(cudaStream_t stream) {
 // Publish the pointer only after its allocation completes. The private
 // nonblocking stream has no kernels or transfers, and CUDA may insert a wait
 // here when recycling an allocation whose retirement is still in flight.
-cudaError_t ds_pool_alloc(int device, void **out, size_t bytes) {
+cudaError_t ds_pool_alloc(int device, void **out, size_t bytes, bool *malloc_oom) {
+    if (malloc_oom) *malloc_oom = false;
     auto rc = lifetime().failure.load();
     if (rc == cudaSuccess) rc = valid_device(device);
     if (rc == cudaSuccess) rc = cudaSetDevice(device);
@@ -129,7 +130,10 @@ cudaError_t ds_pool_alloc(int device, void **out, size_t bytes) {
     void *ptr = nullptr;
     cudaMemPool_t pool;
     if (rc == cudaSuccess) rc = cudaDeviceGetDefaultMemPool(&pool, device);
-    if (rc == cudaSuccess) rc = cudaMallocFromPoolAsync(&ptr, bytes, pool, s);
+    if (rc == cudaSuccess) {
+        rc = cudaMallocFromPoolAsync(&ptr, bytes, pool, s);
+        if (malloc_oom) *malloc_oom = rc == cudaErrorMemoryAllocation;
+    }
     if (rc != cudaSuccess) return rc;
     rc = cudaStreamSynchronize(s);
     if (rc != cudaSuccess) return remember_failure(rc, "publish allocation");

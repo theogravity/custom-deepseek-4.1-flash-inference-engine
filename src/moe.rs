@@ -305,6 +305,7 @@ unsafe extern "C" {
     fn ds_moe_router_free(device: i32, host: *mut f32, ready: *mut c_void);
 
     fn ds_moe_free(device: i32, slot: *mut c_void);
+    fn ds_slot_try_alloc(device: i32, slot: *mut *mut c_void, bytes: usize, malloc_oom: *mut bool) -> i32;
     fn ds_slot_alloc(device: i32, slot: *mut *mut c_void, bytes: usize) -> i32;
     fn ds_slot_free(device: i32, slot: *mut c_void);
     fn ds_slot_pool_release(device: i32, devices: *const i32, n: i32, free: *mut usize) -> i32;
@@ -1242,7 +1243,44 @@ impl DeviceCache {
     ) -> Result<()> {
         retry_allocation(allocate, || {
             self.recover_allocation(resource, bytes, group_start)
-        })
+        }).with_context(|| format!("allocating {resource} on device {} ({bytes} bytes)", self.device))
+    }
+
+    fn take_slot_after_oom(
+        &mut self, bytes: usize, group_start: u64, wait: impl FnOnce(i32) -> Result<()>,
+    ) -> Result<Option<usize>> {
+        let victim = self.eviction_candidate_matching(group_start, |key| key.2.bytes() == bytes);
+        let Some(victim) = victim else { return Ok(None) };
+        wait(self.device)?;
+        Ok(Some(self.remove_victim(victim)?.0))
+    }
+
+    // An allocator can reject a slot even when aggregate pool/driver bytes
+    // fit. Replacing an equal-size resident slot needs no new allocation.
+    fn allocate_slot(&mut self, resource: &'static str, bytes: usize, group_start: u64) -> Result<*mut c_void> {
+        let device = self.device;
+        let mut raw = ptr::null_mut();
+        let mut malloc_oom = false;
+        let mut status = unsafe { ds_slot_try_alloc(device, &mut raw, bytes, &mut malloc_oom) };
+        if malloc_oom {
+            if crate::runtime::async_transients() {
+                if let Some(slot) = self.take_slot_after_oom(bytes, group_start, crate::runtime::ScratchFence::wait)
+                    .with_context(|| format!("retiring {resource} victim on device {device} ({bytes} bytes)"))? {
+                    static REUSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                    let n = REUSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if n.is_power_of_two() {
+                        eprintln!("MoE allocation OOM resource={resource} device={device} requested_bytes={bytes} recovery=reused-victim reuse_count={n}");
+                    }
+                    return Ok(slot as *mut c_void);
+                }
+            }
+            self.recover_allocation(resource, bytes, group_start)
+                .with_context(|| format!("recovering {resource} on device {device} ({bytes} bytes)"))?;
+            status = unsafe { ds_slot_try_alloc(device, &mut raw, bytes, &mut malloc_oom) };
+            eprintln!("MoE allocation retry resource={resource} device={device} requested_bytes={bytes} status={status}");
+        }
+        cuda(status).with_context(|| format!("allocating {resource} on device {device} ({bytes} bytes)"))?;
+        Ok(raw)
     }
 
     fn ensure_scratch(&mut self, bytes: usize, group_start: u64) -> Result<()> {
@@ -1310,6 +1348,10 @@ impl DeviceCache {
     }
 
     fn eviction_candidate(&self, group_start: u64) -> Option<(u64, u64, Key)> {
+        self.eviction_candidate_matching(group_start, |_| true)
+    }
+
+    fn eviction_candidate_matching(&self, group_start: u64, matches: impl Fn(Key) -> bool) -> Option<(u64, u64, Key)> {
         // Most entries predate this CUDA group. Skip its pinned slots even
         // when their frequency is lower than every evictable slot.
         #[cfg(feature = "recipe-prefill")]
@@ -1321,6 +1363,7 @@ impl DeviceCache {
         let pinned = &self.pinned;
         let evictable = |&&(_, age, key): &&(u64, u64, Key)| {
             age <= group_start
+                && matches(key)
                 && !pinned.contains(&key)
                 && !(key.2 == SlotFormat::Full
                     && matches!(key.0, Layer::Backbone(l) if Some(l) == protected))
@@ -1519,12 +1562,7 @@ impl DeviceCache {
         let slot = if let Some(slot) = reuse {
             slot as *mut c_void
         } else {
-            let mut slot = ptr::null_mut();
-            let device = self.device;
-            self.allocation("promotion-slot", SLOT_BYTES, group_start, || unsafe {
-                ds_slot_alloc(device, &mut slot, SLOT_BYTES)
-            })?;
-            slot
+            self.allocate_slot("promotion-slot", SLOT_BYTES, group_start)?
         };
         let pending = PendingSlot {
             device: self.device,
@@ -1757,12 +1795,7 @@ impl DeviceCache {
         let slot = if let Some(slot) = reuse {
             slot as *mut c_void
         } else {
-            let mut slot = ptr::null_mut();
-            let device = self.device;
-            self.allocation("expert-slot", slot_bytes, group_start, || unsafe {
-                ds_slot_alloc(device, &mut slot, slot_bytes)
-            })?;
-            slot
+            self.allocate_slot("expert-slot", slot_bytes, group_start)?
         };
         let pending = PendingSlot {
             device: self.device,
@@ -1832,7 +1865,7 @@ impl DeviceCache {
                 ds_moe_upload_parts(slot, parts.as_ptr(), self.packed_upload.into())
             },
         };
-        cuda(status)?;
+        cuda(status).with_context(|| format!("uploading expert slot on device {} ({slot_bytes} bytes)", self.device))?;
         #[cfg(feature = "recipe-prefill")]
         if key.2 == SlotFormat::Full && matches!(key.0, Layer::Backbone(_)) {
             // The synchronous upload above has finished reading the pages.
@@ -6160,6 +6193,34 @@ mod tests {
         assert!(cache.eviction_candidate(3).map(|v| v.2) == Some(idle));
         cache.eviction_order.remove(&(0, 3, idle));
         assert!(cache.eviction_candidate(3).is_none());
+    }
+
+    #[cfg(feature = "recipe-prefill")]
+    #[test]
+    fn slot_oom_reuses_only_a_fenced_matching_eligible_victim() -> Result<()> {
+        let mut cache = DeviceCache::new(0)?;
+        let snapshot = Backbone(2).full(0);
+        let pinned = Backbone(4).full(0);
+        let shard = Key(Backbone(4), 1, SlotFormat::Rank(0));
+        let recent = Backbone(4).full(2);
+        let old = Backbone(4).full(3);
+        cache.protect_full_layer = Some(2);
+        cache.pinned.insert(pinned);
+        for (stamp, key) in [(1, snapshot), (2, pinned), (3, shard), (4, old), (5, recent)] {
+            cache.slots.insert(key, (0, stamp));
+            cache.eviction_order.insert((0, stamp, key));
+            cache.resident_bytes += key.2.bytes();
+        }
+        let before = cache.resident_bytes;
+        assert!(cache.take_slot_after_oom(SLOT_BYTES, 4, |_| anyhow::bail!("failed fence")).is_err());
+        assert_eq!(cache.resident_bytes, before);
+        assert!(cache.slots.contains_key(&old));
+        assert_eq!(cache.take_slot_after_oom(SLOT_BYTES, 4, |_| Ok(()))?, Some(0));
+        assert_eq!(cache.resident_bytes, before - SLOT_BYTES);
+        assert!(!cache.slots.contains_key(&old));
+        assert_eq!(cache.take_slot_after_oom(SLOT_BYTES, 4, |_| panic!("no compatible victim"))?, None);
+        for key in [snapshot, pinned, recent, shard] { assert!(cache.slots.contains_key(&key)); }
+        Ok(())
     }
 
     #[test]

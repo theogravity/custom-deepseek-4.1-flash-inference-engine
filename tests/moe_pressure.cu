@@ -7,10 +7,12 @@
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
+#include <utility>
 
 extern "C" void ds_free(int device, void *ptr);
 extern "C" int ds_slot_pool_release(int device, const int *devices, int count, size_t *free);
 extern "C" int ds_slot_alloc(int, void **, size_t);
+extern "C" int ds_slot_try_alloc(int, void **, size_t, bool *);
 struct PeerEvents;
 extern "C" int ds_moe_peer_mark_compact(PeerEvents *);
 extern "C" int ds_moe_peer_reduce(PeerEvents *, const float *, float *, int, const int *, const int *, int);
@@ -34,6 +36,8 @@ extern "C" int ds_moe_peer_stage_early(PeerEvents *, const void *, size_t);
 extern "C" int ds_moe_peer_stage_bytes(PeerEvents *, const void *, size_t, size_t, void **, float **);
 
 namespace mock {
+cudaError_t pending[2] = {};
+bool reject_pool = false, reject_publication = false;
 int device = 0, allocation = 0, fail = -1, transfers = 0, launches = 0, drains = 0;
 bool fail_push = false, fail_free = false, fail_join = false, fail_drain = false;
 bool track_copies = false;
@@ -61,6 +65,7 @@ extern "C" {
 cudaError_t __wrap_cudaGetDeviceCount(int *count) { *count = 2; return cudaSuccess; }
 cudaError_t __wrap_cudaDeviceGetDefaultMemPool(cudaMemPool_t *out, int) { *out = nullptr; return cudaSuccess; }
 cudaError_t __wrap_cudaMallocFromPoolAsync(void **out, size_t bytes, cudaMemPool_t, cudaStream_t) {
+    if (mock::reject_pool) return mock::pending[mock::device] = cudaErrorMemoryAllocation;
     if (mock::pool_idle) { *out = mock::pool_idle; mock::pool_idle = nullptr; return cudaSuccess; }
     return mock::alloc(out, bytes);
 }
@@ -71,8 +76,10 @@ cudaError_t __wrap_cudaGetDevice(int *out) { *out = mock::device; return cudaSuc
 cudaError_t __wrap_cudaSetDevice(int dev) { mock::device = dev; return cudaSuccess; }
 cudaError_t __wrap_cudaDeviceCanAccessPeer(int *out, int, int) { *out = 1; return cudaSuccess; }
 cudaError_t __wrap_cudaDeviceEnablePeerAccess(int, unsigned) { return cudaSuccess; }
-cudaError_t __wrap_cudaPeekAtLastError() { return cudaSuccess; }
-cudaError_t __wrap_cudaGetLastError() { return cudaSuccess; }
+cudaError_t __wrap_cudaPeekAtLastError() { return mock::pending[mock::device]; }
+cudaError_t __wrap_cudaGetLastError() { return std::exchange(mock::pending[mock::device], cudaSuccess); }
+cudaError_t __wrap_cudaMemPoolSetAttribute(cudaMemPool_t, cudaMemPoolAttr, void *) { return cudaSuccess; }
+cudaError_t __wrap_cudaMemPoolSetAccess(cudaMemPool_t, const cudaMemAccessDesc *, size_t) { return cudaSuccess; }
 cudaError_t __wrap_cudaMalloc(void **out, size_t size) { return mock::alloc(out, size); }
 cudaError_t __wrap_cudaFree(void *v) {
     mock::release(v); return mock::fail_free ? cudaErrorInvalidValue : cudaSuccess;
@@ -98,6 +105,7 @@ cudaError_t __wrap_cudaStreamWaitEvent(cudaStream_t s, cudaEvent_t e, unsigned) 
 cudaError_t __wrap_cudaDeviceSynchronize() { ++mock::drains; return cudaSuccess; }
 cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t stream) {
     ++mock::drains;
+    if (mock::reject_publication) return cudaErrorMemoryAllocation;
     if (mock::fail_drain) return cudaErrorUnknown;
     if (mock::track_copies && stream == mock::transfer_stream) {
         for (auto dst : mock::writes) *dst = 0x88;
@@ -182,7 +190,22 @@ static void pooled_collect_errors() {
     assert(release(ptr) == cudaSuccess);
 }
 
-int main(int argc, char **) {
+int main(int argc, char **argv) {
+    if (argc > 1 && std::strcmp(argv[1], "slot-pressure") == 0) {
+        using namespace mock;
+        void *slot = nullptr;
+        bool oom;
+        reject_pool = true;
+        device = 1;
+        pending[1] = cudaErrorInvalidValue;
+        assert(ds_slot_try_alloc(0, &slot, 256, &oom) == cudaErrorMemoryAllocation && oom && !slot);
+        assert(device == 1 && pending[0] == cudaSuccess && pending[1] == cudaErrorInvalidValue);
+        reject_pool = false;
+        reject_publication = true;
+        assert(ds_slot_try_alloc(0, &slot, 256, &oom) == cudaErrorMemoryAllocation && !oom && !slot);
+        assert(device == 1);
+        return 0;
+    }
     if (argc > 1) { pooled_collect_errors(); return 0; }
     using namespace mock;
     size_t bytes = 0;

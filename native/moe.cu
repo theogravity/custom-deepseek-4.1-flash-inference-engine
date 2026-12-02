@@ -687,18 +687,38 @@ extern "C" int ds_slot_pool_release(int device, const int *devices, int n, size_
     return e == cudaSuccess ? 1 : -int(e);
 }
 extern "C" int ds_slot_pool_configure(int device) { return configure_slot_pool(device); }
-extern "C" int ds_slot_alloc(int device, void **slot, size_t bytes) {
+extern "C" void ds_slot_free(int device, void *slot);
+extern "C" int ds_slot_try_alloc(int device, void **slot, size_t bytes, bool *malloc_oom) {
+    *malloc_oom = false;
     if (slot_async()) {
         if (int status = configure_slot_pool(device)) return status;
     }
     int old;
     CHECK(cudaGetDevice(&old));
     CHECK(cudaSetDevice(device));
-    auto status = !slot_async() ? cudaMalloc(slot, bytes)
-        : ds_async_transients() ? ds_pool_alloc(device, slot, bytes)
-        : cudaMallocAsync(slot, bytes, ds_stream());
+    void *allocation = nullptr;
+    cudaError_t status;
+    if (slot_async() && ds_async_transients()) {
+        status = ds_pool_alloc(device, &allocation, bytes, malloc_oom);
+    } else {
+        status = slot_async() ? cudaMallocAsync(&allocation, bytes, ds_stream()) : cudaMalloc(&allocation, bytes);
+        *malloc_oom = status == cudaErrorMemoryAllocation;
+    }
+    // The target and caller may have different current contexts. Consume a
+    // matching allocator OOM where it occurred, before restoring the caller.
+    if (*malloc_oom && cudaPeekAtLastError() == status) cudaGetLastError();
     auto restore = cudaSetDevice(old);
-    return int(status == cudaSuccess ? restore : status);
+    if (restore != cudaSuccess) {
+        *malloc_oom = false;
+        if (allocation && status == cudaSuccess) ds_slot_free(device, allocation);
+        return int(restore);
+    }
+    if (status == cudaSuccess) *slot = allocation;
+    return int(status);
+}
+extern "C" int ds_slot_alloc(int device, void **slot, size_t bytes) {
+    bool malloc_oom;
+    return ds_slot_try_alloc(device, slot, bytes, &malloc_oom);
 }
 // `DS4_SLOT_FREE_ALL=1`: an evicted slot may still be read by the other GPU
 // (peer copies, shard building) or a side stream joined only to its own
