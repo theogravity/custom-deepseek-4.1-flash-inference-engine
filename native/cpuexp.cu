@@ -11,6 +11,7 @@
 // stream memop and a combine kernel writes the per-token result into the
 // first cold route row of each token (zeroing the token's other cold rows).
 #include <cuda.h>
+#include "stream.cuh"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <dlfcn.h>
@@ -198,7 +199,7 @@ extern "C" int ds_cpuexp_submit(int slot, int T, const int *jobs, int n_jobs, co
     }
     const int n = T * H;
     const int blocks = (n + 4095) / 4096 < 16 ? (n + 4095) / 4096 : 16;
-    publish<<<blocks, 256>>>(x, reinterpret_cast<__half *>(g.mbox + g.off[O_X]), n,
+    publish<<<blocks, 256, 0, ds_stream()>>>(x, reinterpret_cast<__half *>(g.mbox + g.off[O_X]), n,
                              reinterpret_cast<uint32_t *>(g.mbox + g.off[O_READY]) + slot, g_arrive[device]);
     return int(cudaGetLastError());
 }
@@ -208,12 +209,12 @@ extern "C" int ds_cpuexp_submit(int slot, int T, const int *jobs, int n_jobs, co
 extern "C" int ds_cpuexp_combine(int slot, const int *rows, int n, int top_k, float *weighted) {
     if (!g.rt || n < 1 || n > MAX_ROWS) return int(cudaErrorInvalidValue);
     const CUdeviceptr done = CUdeviceptr(g.mbox + g.off[O_DONE] + size_t(slot) * DONE_STRIDE * 4);
-    if (g.wait(CU_STREAM_LEGACY, done, 1u, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return 9001;
-    if (g.write(CU_STREAM_LEGACY, done, 0u, CU_STREAM_WRITE_VALUE_DEFAULT) != CUDA_SUCCESS) return 9002;
+    if (g.wait((CUstream)ds_stream(), done, 1u, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return 9001;
+    if (g.write((CUstream)ds_stream(), done, 0u, CU_STREAM_WRITE_VALUE_DEFAULT) != CUDA_SUCCESS) return 9002;
     CombineRows list;
     list.n = n;
     memcpy(list.rows, rows, sizeof(int) * n);
-    combine<<<dim3(H / 4 / 256, n), 256>>>(list, g.mbox, g.off[O_RES0], g.off[O_RES1], g.off[O_HDR], top_k,
+    combine<<<dim3(H / 4 / 256, n), 256, 0, ds_stream()>>>(list, g.mbox, g.off[O_RES0], g.off[O_RES1], g.off[O_HDR], top_k,
                                            weighted);
     return int(cudaGetLastError());
 }
@@ -241,7 +242,7 @@ extern "C" int ds_promote_copy(void *dst, const void *src, size_t bytes, void **
     cudaEvent_t before, after;
     if (cudaEventCreateWithFlags(&before, cudaEventDisableTiming) != cudaSuccess) return int(cudaGetLastError());
     if (cudaEventCreateWithFlags(&after, cudaEventDisableTiming) != cudaSuccess) return int(cudaGetLastError());
-    cudaEventRecord(before, cudaStreamLegacy);
+    cudaEventRecord(before, ds_stream());
     cudaStreamWaitEvent(s, before, 0);
     cudaEventDestroy(before);
     cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, s);
@@ -413,7 +414,7 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
             return int(cudaGetLastError());
     }
     cudaStream_t side = g_side[device];
-    if (cudaEventRecord(g_fork[device], cudaStreamLegacy) != cudaSuccess ||
+    if (cudaEventRecord(g_fork[device], ds_stream()) != cudaSuccess ||
         cudaStreamWaitEvent(side, g_fork[device], 0) != cudaSuccess)
         return int(cudaGetLastError());
     dev_jobs<384, 6><<<1, 384, 0, side>>>(packed, batch, static_cast<const unsigned long long *>(table_p),
@@ -435,11 +436,11 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
 extern "C" int ds_cpuexp_combine_dev(int slot, int max_rows, int top_k, float *weighted, int device) {
     if (!g.rt || max_rows < 1 || max_rows > MAX_ROWS || !g_scratch[device]) return int(cudaErrorInvalidValue);
     const CUdeviceptr done = CUdeviceptr(g.mbox + g.off[O_DONE] + size_t(slot) * DONE_STRIDE * 4);
-    if (g_join[device] && cudaStreamWaitEvent(cudaStreamLegacy, g_join[device], 0) != cudaSuccess)
+    if (g_join[device] && cudaStreamWaitEvent(ds_stream(), g_join[device], 0) != cudaSuccess)
         return int(cudaGetLastError());
-    if (g.wait(CU_STREAM_LEGACY, done, 1u, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return 9001;
-    if (g.write(CU_STREAM_LEGACY, done, 0u, CU_STREAM_WRITE_VALUE_DEFAULT) != CUDA_SUCCESS) return 9002;
-    combine_dev<<<dim3(H / 4 / 256, max_rows), 256>>>(g_scratch[device], g.mbox, g.off[O_RES0], g.off[O_RES1],
+    if (g.wait((CUstream)ds_stream(), done, 1u, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return 9001;
+    if (g.write((CUstream)ds_stream(), done, 0u, CU_STREAM_WRITE_VALUE_DEFAULT) != CUDA_SUCCESS) return 9002;
+    combine_dev<<<dim3(H / 4 / 256, max_rows), 256, 0, ds_stream()>>>(g_scratch[device], g.mbox, g.off[O_RES0], g.off[O_RES1],
                                                       g.off[O_HDR], top_k, weighted);
     return int(cudaGetLastError());
 }

@@ -1,6 +1,7 @@
 // Decode only the 24 packed n-gram rows gathered for each input token.
 // Each row is 128 bytes of int4, followed by eight IEEE FP16 scales.
 #include <cuda_runtime.h>
+#include "stream.cuh"
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cstdint>
@@ -71,7 +72,7 @@ extern "C" int ds_engram_unpack(int device, const uint8_t *host, uint8_t *packed
     if (e != cudaSuccess) return e;
     e = cudaMemcpy(packed, host, size_t(rows) * row_bytes, cudaMemcpyHostToDevice);
     if (e != cudaSuccess) return e;
-    unpack<<<rows, 256>>>(packed, out);
+    unpack<<<rows, 256, 0, ds_stream()>>>(packed, out);
     return cudaGetLastError();
 }
 
@@ -79,13 +80,13 @@ extern "C" int ds_engram_apply(int device, float *h, const float *kv, const floa
                                const float *k, int batch) {
     auto e = cudaSetDevice(device);
     if (e != cudaSuccess) return e;
-    apply<<<dim3(channels, batch), 256>>>(h, kv, q, k);
+    apply<<<dim3(channels, batch), 256, 0, ds_stream()>>>(h, kv, q, k);
     return cudaGetLastError();
 }
 extern "C" int ds_engram_apply_b(int device, void *h, const float *kv, const float *q,
                                  const float *k, int batch) {
     auto e = cudaSetDevice(device);
     if (e != cudaSuccess) return e;
-    apply<<<dim3(channels, batch), 256>>>(static_cast<__nv_bfloat16 *>(h), kv, q, k);
+    apply<<<dim3(channels, batch), 256, 0, ds_stream()>>>(static_cast<__nv_bfloat16 *>(h), kv, q, k);
     return cudaGetLastError();
 }

@@ -1,6 +1,7 @@
 // Four-stream manifold hyper-connections. Each token keeps its previous
 // pre-weights until its branch input has been collapsed.
 #include <cstring>
+#include "stream.cuh"
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <math_constants.h>
@@ -371,16 +372,16 @@ extern "C" int ds_hc_prepare(int device, const float *h, float *mix, const float
   if (auto status = cudaSetDevice(device); status != cudaSuccess)
     return status;
   if (parallel_rms)
-    prepare<true, true><<<batch, threads>>>(h, mix, projection, scale, base, norm, out);
+    prepare<true, true><<<batch, threads, 0, ds_stream()>>>(h, mix, projection, scale, base, norm, out);
   else
-    prepare<true, false><<<batch, threads>>>(h, mix, projection, scale, base, norm, out);
+    prepare<true, false><<<batch, threads, 0, ds_stream()>>>(h, mix, projection, scale, base, norm, out);
   return cudaGetLastError();
 }
 
 extern "C" int ds_hc_expand(int device, float *h, const float *x, const float *mix, int batch) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess)
     return status;
-  expand<<<dim3((width + threads - 1) / threads, batch), threads>>>(h, x, mix);
+  expand<<<dim3((width + threads - 1) / threads, batch), threads, 0, ds_stream()>>>(h, x, mix);
   return cudaGetLastError();
 }
 
@@ -391,9 +392,9 @@ extern "C" int ds_hc_final(int device, const float *h, float *mix, const float *
   h += start * channels * width;
   mix += start * controls;
   if (parallel_rms)
-    prepare<false, true><<<rows, threads>>>(h, mix, nullptr, nullptr, nullptr, norm, out);
+    prepare<false, true><<<rows, threads, 0, ds_stream()>>>(h, mix, nullptr, nullptr, nullptr, norm, out);
   else
-    prepare<false, false><<<rows, threads>>>(h, mix, nullptr, nullptr, nullptr, norm, out);
+    prepare<false, false><<<rows, threads, 0, ds_stream()>>>(h, mix, nullptr, nullptr, nullptr, norm, out);
   return cudaGetLastError();
 }
 
@@ -401,14 +402,14 @@ extern "C" int ds_hc_capture(int device, const float *h, float *features,
                              int slot, int batch) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess)
     return status;
-  capture_features<<<dim3((width + threads - 1) / threads, batch), threads>>>(h, features, slot);
+  capture_features<<<dim3((width + threads - 1) / threads, batch), threads, 0, ds_stream()>>>(h, features, slot);
   return cudaGetLastError();
 }
 
 extern "C" int ds_hc_broadcast(int device, const float *embedding, float *h, int batch) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess)
     return status;
-  broadcast<<<dim3((width + threads - 1) / threads, batch), threads>>>(embedding, h);
+  broadcast<<<dim3((width + threads - 1) / threads, batch), threads, 0, ds_stream()>>>(embedding, h);
   return cudaGetLastError();
 }
 
@@ -431,7 +432,7 @@ extern "C" int ds_hc_gather_embed(int device, const void *table, const unsigned 
                                   float *h, int batch) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess)
     return status;
-  gather_embed<<<dim3((width + threads - 1) / threads, batch), threads>>>(
+  gather_embed<<<dim3((width + threads - 1) / threads, batch), threads, 0, ds_stream()>>>(
       static_cast<const unsigned short *>(table), ids, h);
   return cudaGetLastError();
 }
@@ -442,9 +443,9 @@ extern "C" int ds_hc_expand_prepare(int device, float *h, const float *x, const 
   if (auto status = cudaSetDevice(device); status != cudaSuccess)
     return status;
   if (parallel_rms)
-    expand_prepare<true><<<batch, threads>>>(h, x, mix, norm, out, h_inv);
+    expand_prepare<true><<<batch, threads, 0, ds_stream()>>>(h, x, mix, norm, out, h_inv);
   else
-    expand_prepare<false><<<batch, threads>>>(h, x, mix, norm, out, h_inv);
+    expand_prepare<false><<<batch, threads, 0, ds_stream()>>>(h, x, mix, norm, out, h_inv);
   return cudaGetLastError();
 }
 
@@ -453,7 +454,7 @@ extern "C" int ds_hc_mix_update(int device, float *mix, const float *projection,
                                 int batch) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess)
     return status;
-  mix_update<<<batch, 64>>>(mix, projection, h_inv, scale, base);
+  mix_update<<<batch, 64, 0, ds_stream()>>>(mix, projection, h_inv, scale, base);
   return cudaGetLastError();
 }
 
@@ -519,10 +520,10 @@ __global__ void hc_proj_sum(const float *parts, float *out, int batch) {
 extern "C" size_t ds_hc_proj_parts_floats(int batch) { return size_t(hc_splits) * batch * controls; }
 extern "C" int ds_hc_proj_b(int device, const void *h, const float *w, float *parts, float *out, int batch) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
-  hc_proj_parts<<<dim3((batch + hc_tt - 1) / hc_tt, hc_splits), 256>>>(
+  hc_proj_parts<<<dim3((batch + hc_tt - 1) / hc_tt, hc_splits), 256, 0, ds_stream()>>>(
       static_cast<const __nv_bfloat16 *>(h), w, parts, batch);
   if (auto status = cudaGetLastError(); status != cudaSuccess) return status;
-  hc_proj_sum<<<unsigned((size_t(batch) * controls + 255) / 256), 256>>>(parts, out, batch);
+  hc_proj_sum<<<unsigned((size_t(batch) * controls + 255) / 256), 256, 0, ds_stream()>>>(parts, out, batch);
   return cudaGetLastError();
 }
 extern "C" int ds_hc_prepare_b(int device, const void *h, float *mix, const float *projection,
@@ -530,14 +531,14 @@ extern "C" int ds_hc_prepare_b(int device, const void *h, float *mix, const floa
                                int batch, int parallel_rms) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
   auto *hb = static_cast<const __nv_bfloat16 *>(h);
-  if (parallel_rms) prepare<true, true><<<batch, threads>>>(hb, mix, projection, scale, base, norm, out);
-  else prepare<true, false><<<batch, threads>>>(hb, mix, projection, scale, base, norm, out);
+  if (parallel_rms) prepare<true, true><<<batch, threads, 0, ds_stream()>>>(hb, mix, projection, scale, base, norm, out);
+  else prepare<true, false><<<batch, threads, 0, ds_stream()>>>(hb, mix, projection, scale, base, norm, out);
   return cudaGetLastError();
 }
 extern "C" int ds_hc_expand_b(int device, void *h, const float *x, const float *mix, int batch) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
   if (int rc = ds_moe_deferred_flush(device)) return rc;
-  expand<<<dim3((width + threads - 1) / threads, batch), threads>>>(static_cast<__nv_bfloat16 *>(h), x, mix);
+  expand<<<dim3((width + threads - 1) / threads, batch), threads, 0, ds_stream()>>>(static_cast<__nv_bfloat16 *>(h), x, mix);
   return cudaGetLastError();
 }
 // One-shot per device (`DS4_Y_BF16`): the next expand_prepare_b reads a BF16 branch output.
@@ -553,8 +554,8 @@ extern "C" int ds_hc_expand_prepare_b(int device, void *h, const float *x, const
   if (y16) {
     if (int rc = ds_moe_deferred_flush(device)) return rc;
     auto *xb = reinterpret_cast<const __nv_bfloat16 *>(x);
-    if (parallel_rms) expand_prepare<true, __nv_bfloat16, __nv_bfloat16><<<batch, threads>>>(hb, xb, mix, norm, out, h_inv);
-    else expand_prepare<false, __nv_bfloat16, __nv_bfloat16><<<batch, threads>>>(hb, xb, mix, norm, out, h_inv);
+    if (parallel_rms) expand_prepare<true, __nv_bfloat16, __nv_bfloat16><<<batch, threads, 0, ds_stream()>>>(hb, xb, mix, norm, out, h_inv);
+    else expand_prepare<false, __nv_bfloat16, __nv_bfloat16><<<batch, threads, 0, ds_stream()>>>(hb, xb, mix, norm, out, h_inv);
     return cudaGetLastError();
   }
   int ns = 0, per = 0;
@@ -568,14 +569,14 @@ extern "C" int ds_hc_expand_prepare_b(int device, void *h, const float *x, const
       auto *hs = hb + size_t(a) * channels * width;
       const float *xs = x + size_t(a) * width, *ms = mix + size_t(a) * controls;
       float *os = out + size_t(a) * width, *is = h_inv + a;
-      if (parallel_rms) expand_prepare<true><<<b - a, threads>>>(hs, xs, ms, norm, os, is);
-      else expand_prepare<false><<<b - a, threads>>>(hs, xs, ms, norm, os, is);
+      if (parallel_rms) expand_prepare<true><<<b - a, threads, 0, ds_stream()>>>(hs, xs, ms, norm, os, is);
+      else expand_prepare<false><<<b - a, threads, 0, ds_stream()>>>(hs, xs, ms, norm, os, is);
       if (auto status = cudaGetLastError(); status != cudaSuccess) return status;
     }
     return cudaGetLastError();
   }
-  if (parallel_rms) expand_prepare<true><<<batch, threads>>>(hb, x, mix, norm, out, h_inv);
-  else expand_prepare<false><<<batch, threads>>>(hb, x, mix, norm, out, h_inv);
+  if (parallel_rms) expand_prepare<true><<<batch, threads, 0, ds_stream()>>>(hb, x, mix, norm, out, h_inv);
+  else expand_prepare<false><<<batch, threads, 0, ds_stream()>>>(hb, x, mix, norm, out, h_inv);
   return cudaGetLastError();
 }
 extern "C" int ds_hc_final_b(int device, const void *h, float *mix, const float *norm,
@@ -583,24 +584,24 @@ extern "C" int ds_hc_final_b(int device, const void *h, float *mix, const float 
   if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
   auto *hb = static_cast<const __nv_bfloat16 *>(h) + size_t(start) * channels * width;
   mix += start * controls;
-  if (parallel_rms) prepare<false, true><<<rows, threads>>>(hb, mix, nullptr, nullptr, nullptr, norm, out);
-  else prepare<false, false><<<rows, threads>>>(hb, mix, nullptr, nullptr, nullptr, norm, out);
+  if (parallel_rms) prepare<false, true><<<rows, threads, 0, ds_stream()>>>(hb, mix, nullptr, nullptr, nullptr, norm, out);
+  else prepare<false, false><<<rows, threads, 0, ds_stream()>>>(hb, mix, nullptr, nullptr, nullptr, norm, out);
   return cudaGetLastError();
 }
 extern "C" int ds_hc_capture_b(int device, const void *h, float *features, int slot, int batch) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
-  capture_features<<<dim3((width + threads - 1) / threads, batch), threads>>>(
+  capture_features<<<dim3((width + threads - 1) / threads, batch), threads, 0, ds_stream()>>>(
       static_cast<const __nv_bfloat16 *>(h), features, slot);
   return cudaGetLastError();
 }
 extern "C" int ds_hc_gather_embed_b(int device, const void *table, const unsigned int *ids, void *h, int batch) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
-  gather_embed<<<dim3((width + threads - 1) / threads, batch), threads>>>(
+  gather_embed<<<dim3((width + threads - 1) / threads, batch), threads, 0, ds_stream()>>>(
       static_cast<const unsigned short *>(table), ids, static_cast<__nv_bfloat16 *>(h));
   return cudaGetLastError();
 }
 extern "C" int ds_hc_broadcast_b(int device, const float *embedding, void *h, int batch) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
-  broadcast<<<dim3((width + threads - 1) / threads, batch), threads>>>(embedding, static_cast<__nv_bfloat16 *>(h));
+  broadcast<<<dim3((width + threads - 1) / threads, batch), threads, 0, ds_stream()>>>(embedding, static_cast<__nv_bfloat16 *>(h));
   return cudaGetLastError();
 }

@@ -1,4 +1,6 @@
 #include <cstring>
+#include "stream.cuh"
+thread_local cudaStream_t ds_capture_streams[16] = {};
 #include <unordered_set>
 #include <mutex>
 #include <cstdlib>
@@ -203,19 +205,19 @@ extern "C" void ds_free(int device, void *ptr) {
       // The peer may still read this buffer (P2P): the free goes on a side
       // stream ordered after both devices' queued work, so neither legacy
       // stream waits for the other.
-      cudaStream_t s = cudaStreamLegacy;
+      cudaStream_t s = ds_stream();
       if (free_all_devices() && device_count() == 2) {
         static cudaStream_t side[16] = {};
         if (!side[device]) cudaStreamCreateWithFlags(&side[device], cudaStreamNonBlocking);
         cudaEvent_t own, peer;
         const int other = 1 - device;
         if (side[device] && cudaEventCreateWithFlags(&own, cudaEventDisableTiming) == cudaSuccess) {
-          cudaEventRecord(own, cudaStreamLegacy);
+          cudaEventRecord(own, ds_stream());
           cudaStreamWaitEvent(side[device], own, 0);
           cudaEventDestroy(own);
           if (cudaSetDevice(other) == cudaSuccess &&
               cudaEventCreateWithFlags(&peer, cudaEventDisableTiming) == cudaSuccess) {
-            cudaEventRecord(peer, cudaStreamLegacy);
+            cudaEventRecord(peer, ds_stream());
             cudaSetDevice(device);
             cudaStreamWaitEvent(side[device], peer, 0);
             cudaEventDestroy(peer);
@@ -233,7 +235,7 @@ extern "C" void ds_free(int device, void *ptr) {
   cudaEvent_t done = nullptr;
   bool deferred_ok = device >= 0 && device < 16 &&
       cudaEventCreateWithFlags(&done, cudaEventDisableTiming) == cudaSuccess;
-  if (deferred_ok && cudaEventRecord(done, nullptr) != cudaSuccess) {
+  if (deferred_ok && cudaEventRecord(done, ds_stream()) != cudaSuccess) {
     cudaGetLastError();
     cudaEventDestroy(done);
     deferred_ok = false;
@@ -243,7 +245,7 @@ extern "C" void ds_free(int device, void *ptr) {
     const int other = 1 - device;
     if (cudaSetDevice(other) == cudaSuccess &&
         cudaEventCreateWithFlags(&peer, cudaEventDisableTiming) == cudaSuccess &&
-        cudaEventRecord(peer, nullptr) != cudaSuccess) {
+        cudaEventRecord(peer, ds_stream()) != cudaSuccess) {
       cudaGetLastError();
       cudaEventDestroy(peer);
       peer = nullptr;
@@ -286,7 +288,7 @@ extern "C" int ds_upload(int device, void **out, const void *src,
     if (result.resize(n+scale_n) || raw.resize(n)) return -1;
     CUDA(cudaMemcpy(raw.ptr,src,n,cudaMemcpyHostToDevice));
     CUDA(cudaMemcpy(static_cast<unsigned char*>(result.ptr)+n,sc,scale_n,cudaMemcpyHostToDevice));
-    mx_retile<<<dim3(rows/64,cols/16),128>>>(static_cast<const unsigned char*>(raw.ptr),
+    mx_retile<<<dim3(rows/64,cols/16), 128, 0, ds_stream()>>>(static_cast<const unsigned char*>(raw.ptr),
         static_cast<uint2*>(result.ptr),rows,cols);
     CUDA(cudaGetLastError());
     CUDA(cudaDeviceSynchronize());
@@ -299,12 +301,12 @@ extern "C" int ds_upload(int device, void **out, const void *src,
     CUDA(cudaMemcpy(bf16.ptr, src, n * 2, cudaMemcpyHostToDevice));
     if (mode==7 && packed.resize(n)) return -1;
     auto raw = mode==7 ? packed.ptr : result.ptr;
-    pack_head<<<(n + 255) / 256, 256>>>((__nv_bfloat16 *)bf16.ptr,
+    pack_head<<<(n + 255) / 256, 256, 0, ds_stream()>>>((__nv_bfloat16 *)bf16.ptr,
                                         (__nv_fp8_e4m3 *)raw,
                                         (unsigned char *)result.ptr + n, n);
     CUDA(cudaGetLastError());
     if(mode==7){
-      mx_retile<<<dim3(rows/64,cols/16),128>>>(static_cast<const unsigned char*>(raw),
+      mx_retile<<<dim3(rows/64,cols/16), 128, 0, ds_stream()>>>(static_cast<const unsigned char*>(raw),
           static_cast<uint2*>(result.ptr),rows,cols);
       CUDA(cudaGetLastError());
     }
@@ -324,7 +326,7 @@ extern "C" int ds_upload(int device, void **out, const void *src,
       return -1;
     CUDA(cudaMemcpy(data.ptr, src, n, cudaMemcpyHostToDevice));
     CUDA(cudaMemcpy(scales.ptr, sc, scale_n, cudaMemcpyHostToDevice));
-    unpack<<<(n + 255) / 256, 256>>>((const __nv_fp8_e4m3 *)data.ptr,
+    unpack<<<(n + 255) / 256, 256, 0, ds_stream()>>>((const __nv_fp8_e4m3 *)data.ptr,
                                      (const unsigned char *)scales.ptr,
                                      (__nv_bfloat16 *)result.ptr, n, cols);
     CUDA(cudaGetLastError());
@@ -351,14 +353,14 @@ __global__ void prepare(const float *x, __nv_bfloat16 *y, size_t n,
 // Diagnostic: fill a device buffer with a byte value on the null stream.
 extern "C" int ds_fill_bytes(int device, void *ptr, size_t bytes, int value) {
   CUDA(cudaSetDevice(device));
-  CUDA(cudaMemsetAsync(ptr, value, bytes, nullptr));
+  CUDA(cudaMemsetAsync(ptr, value, bytes, ds_stream()));
   return 0;
 }
 extern "C" int ds_alloc_f32(int device, float **out, size_t n) {
   CUDA(cudaSetDevice(device));
   if (async_transients()) {
     if (int rc = ds_slot_pool_configure(device)) return rc;
-    auto rc = cudaMallocAsync(reinterpret_cast<void **>(out), n * sizeof(float), cudaStreamLegacy);
+    auto rc = cudaMallocAsync(reinterpret_cast<void **>(out), n * sizeof(float), ds_stream());
     if (rc == cudaSuccess) {
       std::lock_guard<std::mutex> lock(async_mutex);
       async_ptrs.insert(*out);
@@ -423,9 +425,8 @@ extern "C" int ds_pinned_h2d(int device, void *dst, const void *src, size_t byte
   r.next = (s + 1) % PinnedRing::SLOTS;
   CUDA(cudaEventSynchronize(r.ev[s]));
   memcpy(r.base + size_t(s) * PinnedRing::BYTES, src, bytes);
-  CUDA(cudaMemcpyAsync(dst, r.base + size_t(s) * PinnedRing::BYTES, bytes,
-                       cudaMemcpyHostToDevice, nullptr));
-  CUDA(cudaEventRecord(r.ev[s], nullptr));
+  CUDA(cudaMemcpyAsync(dst, r.base + size_t(s) * PinnedRing::BYTES, bytes, cudaMemcpyHostToDevice, ds_stream()));
+  CUDA(cudaEventRecord(r.ev[s], ds_stream()));
   return 0;
 }
 
@@ -447,6 +448,21 @@ extern "C" int ds_copy_peer_f32(int dst_dev, float *dst, int src_dev,
   CUDA(cudaSetDevice(dst_dev));
   CUDA(cudaMemcpyPeer(dst, dst_dev, src, src_dev, n * sizeof(float)));
   CUDA(cudaStreamSynchronize(nullptr));
+  return 0;
+}
+// Stream-ordered peer move (decode layer-20 handoff): the destination's
+// legacy stream waits for the source's queued work, then copies. No host
+// wait; the source's free is ordered after both devices' work by ds_free.
+extern "C" int ds_copy_peer_f32_async(int dst_dev, float *dst, int src_dev,
+                                      const float *src, size_t n) {
+  cudaEvent_t ready;
+  CUDA(cudaSetDevice(src_dev));
+  CUDA(cudaEventCreateWithFlags(&ready, cudaEventDisableTiming));
+  CUDA(cudaEventRecord(ready, ds_stream()));
+  CUDA(cudaSetDevice(dst_dev));
+  CUDA(cudaStreamWaitEvent(ds_stream(), ready, 0));
+  CUDA(cudaEventDestroy(ready));
+  CUDA(cudaMemcpyPeerAsync(dst, dst_dev, src, src_dev, n * sizeof(float), ds_stream()));
   return 0;
 }
 __global__ void round_bf16(float *data, size_t n) {
@@ -521,9 +537,9 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
     auto weights = static_cast<const __nv_fp8_e4m3 *>(w);
     auto scales = static_cast<const unsigned char *>(w) + size_t(rows) * cols;
     if (batch == 1)
-      head_gemv<1><<<(rows + 7) / 8, 256>>>(weights, scales, x, y, rows, cols, batch);
+      head_gemv<1><<<(rows + 7) / 8, 256, 0, ds_stream()>>>(weights, scales, x, y, rows, cols, batch);
     else
-      head_gemv<4><<<dim3((rows + 7) / 8, (batch+3)/4), 256>>>(weights, scales, x, y, rows, cols, batch);
+      head_gemv<4><<<dim3((rows + 7) / 8, (batch+3)/4), 256, 0, ds_stream()>>>(weights, scales, x, y, rows, cols, batch);
     CUDA(cudaGetLastError());
     return 0;
   }
@@ -539,8 +555,8 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
     auto launch = [&](auto fused_tag, auto tile_tag, int *counters) {
       constexpr bool F = decltype(fused_tag)::value;
       constexpr int T = decltype(tile_tag)::value;
-      if(mode==5)stable_dot<float,F,T><<<grid,128>>>(static_cast<const float*>(w),x,parts,rows,cols,batch,groups,splits,y,counters,round_output);
-      else stable_dot<__nv_bfloat16,F,T><<<grid,128>>>(static_cast<const __nv_bfloat16*>(w),x,parts,rows,cols,batch,groups,splits,y,counters,round_output);
+      if(mode==5)stable_dot<float,F,T><<<grid, 128, 0, ds_stream()>>>(static_cast<const float*>(w),x,parts,rows,cols,batch,groups,splits,y,counters,round_output);
+      else stable_dot<__nv_bfloat16,F,T><<<grid, 128, 0, ds_stream()>>>(static_cast<const __nv_bfloat16*>(w),x,parts,rows,cols,batch,groups,splits,y,counters,round_output);
     };
     auto dispatch = [&](auto fused_tag, int *counters) {
       if (tile == 16) launch(fused_tag, std::integral_constant<int,16>{}, counters);
@@ -551,7 +567,7 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
       const size_t slots = size_t(grid.x) * grid.y * sizeof(int);
       if (c->counters.cap < slots) {
         if (c->counters.resize(slots)) return -1;
-        CUDA(cudaMemsetAsync(c->counters.ptr, 0, c->counters.cap, nullptr));
+        CUDA(cudaMemsetAsync(c->counters.ptr, 0, c->counters.cap, ds_stream()));
       }
       dispatch(std::true_type{}, static_cast<int *>(c->counters.ptr));
       CUDA(cudaGetLastError());
@@ -559,7 +575,7 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
     }
     dispatch(std::false_type{}, nullptr);
     CUDA(cudaGetLastError());
-    mx_sum<<<(ny+255)/256,256>>>(static_cast<const float*>(parts),y,ny,splits,round_output);
+    mx_sum<<<(ny+255)/256, 256, 0, ds_stream()>>>(static_cast<const float*>(parts),y,ny,splits,round_output);
     CUDA(cudaGetLastError());
     return 0;
   }
@@ -573,7 +589,7 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
   if (mode && !fused) {
     if (c->short_input.resize(nx * 2))
       return -1;
-    prepare<<<(nx + 255) / 256, 256>>>((float *)a,
+    prepare<<<(nx + 255) / 256, 256, 0, ds_stream()>>>((float *)a,
                                        (__nv_bfloat16 *)c->short_input.ptr, nx,
                                        prefill && (mode == 2 || mode == 4) && batch > 128);
     CUDA(cudaGetLastError());
@@ -597,44 +613,45 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
       const size_t slots = size_t(grid.x) * grid.y * sizeof(int);
       if (c->counters.cap < slots) {
         if (c->counters.resize(slots)) return -1;
-        CUDA(cudaMemsetAsync(c->counters.ptr, 0, c->counters.cap, nullptr));
+        CUDA(cudaMemsetAsync(c->counters.ptr, 0, c->counters.cap, ds_stream()));
       }
       auto counters = static_cast<int *>(c->counters.ptr);
       const int round = round_output || mode == 7;
       if (mode == 7 && tiles == 4)
-        mx_project<true,4,true><<<grid,128>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
+        mx_project<true,4,true><<<grid, 128, 0, ds_stream()>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
       else if (mode == 7 && tiles == 2)
-        mx_project<true,2,true><<<grid,128>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
+        mx_project<true,2,true><<<grid, 128, 0, ds_stream()>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
       else if (mode == 7)
-        mx_project<true,1,true><<<grid,128>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
+        mx_project<true,1,true><<<grid, 128, 0, ds_stream()>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
       else if (tiles == 4)
-        mx_project<false,4,true><<<grid,128>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
+        mx_project<false,4,true><<<grid, 128, 0, ds_stream()>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
       else if (tiles == 2)
-        mx_project<false,2,true><<<grid,128>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
+        mx_project<false,2,true><<<grid, 128, 0, ds_stream()>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
       else
-        mx_project<false,1,true><<<grid,128>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
+        mx_project<false,1,true><<<grid, 128, 0, ds_stream()>>>(weights,scales,nullptr,parts,rows,cols,batch,groups,splits,x,y,counters,round);
       CUDA(cudaGetLastError());
       return 0;
     }
     if (mode == 7 && tiles == 4)
-        mx_project<true,4><<<grid,128>>>(weights,scales,values,parts,rows,cols,batch,groups,splits);
+        mx_project<true,4><<<grid, 128, 0, ds_stream()>>>(weights,scales,values,parts,rows,cols,batch,groups,splits);
     else if (mode == 7 && tiles == 2)
-        mx_project<true,2><<<grid,128>>>(weights,scales,values,parts,rows,cols,batch,groups,splits);
+        mx_project<true,2><<<grid, 128, 0, ds_stream()>>>(weights,scales,values,parts,rows,cols,batch,groups,splits);
     else if (mode == 7)
-        mx_project<true><<<grid,128>>>(weights,scales,values,parts,rows,cols,batch,groups,splits);
+        mx_project<true><<<grid, 128, 0, ds_stream()>>>(weights,scales,values,parts,rows,cols,batch,groups,splits);
     else if (tiles == 4)
-        mx_project<false,4><<<grid,128>>>(weights,scales,values,parts,rows,cols,batch,groups,splits);
+        mx_project<false,4><<<grid, 128, 0, ds_stream()>>>(weights,scales,values,parts,rows,cols,batch,groups,splits);
     else if (tiles == 2)
-        mx_project<false,2><<<grid,128>>>(weights,scales,values,parts,rows,cols,batch,groups,splits);
+        mx_project<false,2><<<grid, 128, 0, ds_stream()>>>(weights,scales,values,parts,rows,cols,batch,groups,splits);
     else
-        mx_project<false><<<grid,128>>>(weights,scales,values,parts,rows,cols,batch,groups,splits);
+        mx_project<false><<<grid, 128, 0, ds_stream()>>>(weights,scales,values,parts,rows,cols,batch,groups,splits);
     CUDA(cudaGetLastError());
-    mx_sum<<<(ny+255)/256,256>>>(static_cast<const float*>(c->partial.ptr),y,ny,splits,round_output || mode==7);
+    mx_sum<<<(ny+255)/256, 256, 0, ds_stream()>>>(static_cast<const float*>(c->partial.ptr),y,ny,splits,round_output || mode==7);
     CUDA(cudaGetLastError());
     return 0;
   }
   int block = rows / groups;
   float alpha = 1, beta = 0;
+  BLAS(cublasSetStream(c->blas, ds_stream()));
   for (int g = 0; g < groups; ++g) {
     const size_t item = mode ? 2 : 4;
     BLAS(cublasGemmEx(c->blas, CUBLAS_OP_T, CUBLAS_OP_N, block, batch, cols,
@@ -644,7 +661,7 @@ extern "C" int ds_project(Context *c, const void *w, const float *x, float *y,
                       CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
   }
   if (round_output) {
-    round_bf16<<<(ny + 255) / 256, 256>>>(y, ny);
+    round_bf16<<<(ny + 255) / 256, 256, 0, ds_stream()>>>(y, ny);
     CUDA(cudaGetLastError());
   }
   return 0;

@@ -106,7 +106,7 @@ inline cudaError_t tiled_selection(const unsigned long long *input, unsigned lon
     int stride = width, count = width;
     if (tiles > 1) {
         stride = tiles * keep;
-        select_tile<sort_tile / block><<<dim3(tiles, rows), block>>>(
+        select_tile<sort_tile / block><<<dim3(tiles, rows), block, 0, ds_stream()>>>(
             input, tile_winners, width, width, stride, keep);
         auto rc = cudaGetLastError();
         if (rc != cudaSuccess) return rc;
@@ -116,11 +116,11 @@ inline cudaError_t tiled_selection(const unsigned long long *input, unsigned lon
     }
     dim3 grid(1, rows);
     if (count <= 1024)
-        select_tile<4><<<grid, block>>>(input, output, count, stride, width, keep);
+        select_tile<4><<<grid, block, 0, ds_stream()>>>(input, output, count, stride, width, keep);
     else if (count <= 2048)
-        select_tile<8><<<grid, block>>>(input, output, count, stride, width, keep);
+        select_tile<8><<<grid, block, 0, ds_stream()>>>(input, output, count, stride, width, keep);
     else
-        select_tile<16><<<grid, block>>>(input, output, count, stride, width, keep);
+        select_tile<16><<<grid, block, 0, ds_stream()>>>(input, output, count, stride, width, keep);
     return cudaGetLastError();
 }
 
@@ -233,19 +233,19 @@ template<class Ranks>
 inline cudaError_t sampled_selection(Ranks source, unsigned long long *input, unsigned long long *output,
         unsigned long long *temp, int width, int rows, unsigned long long *thresholds, int *counts) {
     if (width>=large_sample_width) {
-        sample_threshold<sample_parts><<<dim3(sample_parts,rows),block>>>(source,width,output,thresholds,counts);
+        sample_threshold<sample_parts><<<dim3(sample_parts,rows), block, 0, ds_stream()>>>(source,width,output,thresholds,counts);
         auto rc=cudaGetLastError(); if (rc!=cudaSuccess) return rc;
-        merge_thresholds<<<rows,block>>>(output,width,thresholds,counts);
+        merge_thresholds<<<rows, block, 0, ds_stream()>>>(output,width,thresholds,counts);
     } else {
-        sample_threshold<1><<<dim3(1,rows),block>>>(source,width,nullptr,thresholds,counts);
+        sample_threshold<1><<<dim3(1,rows), block, 0, ds_stream()>>>(source,width,nullptr,thresholds,counts);
     }
     auto rc = cudaGetLastError(); if (rc!=cudaSuccess) return rc;
-    collect_above_threshold<<<dim3((width+block*4-1)/(block*4),rows),block>>>(source,output,width,thresholds,counts);
+    collect_above_threshold<<<dim3((width+block*4-1)/(block*4),rows), block, 0, ds_stream()>>>(source,output,width,thresholds,counts);
     rc=cudaGetLastError(); if (rc!=cudaSuccess) return rc;
-    finish_compact_top<<<rows,block>>>(counts,output,width);
+    finish_compact_top<<<rows, block, 0, ds_stream()>>>(counts,output,width);
     rc=cudaGetLastError(); if (rc!=cudaSuccess) return rc;
     if constexpr (std::is_same_v<Ranks,PositionRanks>) {
-        materialize_rescue_ranks<<<dim3((width+block-1)/block,rows),block>>>(source,input,width,counts);
+        materialize_rescue_ranks<<<dim3((width+block-1)/block,rows), block, 0, ds_stream()>>>(source,input,width,counts);
         rc=cudaGetLastError(); if (rc!=cudaSuccess) return rc;
     }
     // Rescue rows whose sample under- or overshot the target. A tile can
@@ -260,13 +260,13 @@ inline cudaError_t sampled_selection(Ranks source, unsigned long long *input, un
         // Output also contains the successful rows. Preserve their stride
         // when borrowing it between rescue passes.
         int dst_stride = dst==output ? width : compact;
-        select_tile<sort_tile/block,true><<<dim3(tiles,rows),block>>>(
+        select_tile<sort_tile/block,true><<<dim3(tiles,rows), block, 0, ds_stream()>>>(
             in,dst,n,stride,dst_stride,top,counts);
         rc=cudaGetLastError(); if (rc!=cudaSuccess) return rc;
         in=dst; dst=dst==temp ? output : temp;
         n=compact; stride=dst_stride;
     }
-    select_tile<sort_tile/block,true><<<dim3(1,rows),block>>>(in,output,n,stride,width,top,counts);
+    select_tile<sort_tile/block,true><<<dim3(1,rows), block, 0, ds_stream()>>>(in,output,n,stride,width,top,counts);
     return cudaGetLastError();
 }
 
@@ -281,7 +281,8 @@ inline bool prompt_sampled_topk(int score_mode, int width, int rows) {
 inline cudaError_t sort_index_rows(void *work,size_t &bytes,const unsigned long long *input,
         unsigned long long *output,int stride,int rows,const int *offsets,int keep) {
     if (!wide_index_sort(stride,rows)) return cub::DeviceSegmentedRadixSort::SortKeysDescending(
-        work,bytes,input,output,rows*stride,rows,offsets,offsets ? offsets+1 : nullptr);
+        work,bytes,input,output,rows*stride,rows,offsets,offsets ? offsets+1 : nullptr,0,
+        int(sizeof(unsigned long long)*8),ds_stream());
     for(int t=0;t<(work ? rows : 1);++t) {
         auto in = input ? input + size_t(t) * stride : nullptr;
         auto out = output ? output + size_t(t) * stride : nullptr;
@@ -293,7 +294,8 @@ inline cudaError_t sort_index_rows(void *work,size_t &bytes,const unsigned long 
                                            cuda::execution::output_ordering::unsorted);
         e = cub::DeviceTopK::MaxKeys(work, bytes, in, out, stride, std::min(stride, keep), env);
 #else
-        e = cub::DeviceRadixSort::SortKeysDescending(work, bytes, in, out, stride);
+        e = cub::DeviceRadixSort::SortKeysDescending(work, bytes, in, out, stride, 0,
+                                                     int(sizeof(unsigned long long) * 8), ds_stream());
 #endif
         if (e!=cudaSuccess) return e;
     }
@@ -329,3 +331,4 @@ struct IndexWorkspace {
         return cudaSuccess;
     }
 };
+#include "stream.cuh"

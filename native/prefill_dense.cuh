@@ -1,6 +1,7 @@
 // Block-scaled MXFP8 GEMM for prompt batches. Decode keeps the retiled W8A16 weight.
 #pragma once
 #include <cublasLt.h>
+#include "stream.cuh"
 #include <map>
 #include <tuple>
 
@@ -183,22 +184,22 @@ struct Executor {
             const int local = g - first;
             auto *q=static_cast<const uint8_t *>(weight)+g*block_elements;
             auto *sf=static_cast<const uint8_t *>(weight)+size_t(rows)*cols+size_t(g)*block_elements/1024;
-            unpack_weight<<<dim3(group_rows/64,cols/16),128>>>(reinterpret_cast<const uint2 *>(q),sf,buf+work.w,buf+work.sw,cols);
+            unpack_weight<<<dim3(group_rows/64,cols/16), 128, 0, ds_stream()>>>(reinterpret_cast<const uint2 *>(q),sf,buf+work.w,buf+work.sw,cols);
             CUDA(cudaGetLastError());
             if (reuse) {
                 // The previous call's quantized input is still at buf+work.x.
             } else if (in_b16)
-                quantize_input<<<dim3((cols+255)/256,padded),256>>>(reinterpret_cast<const __nv_bfloat16 *>(input)+local*cols,buf+work.x,buf+work.sx,cols,tokens,count);
+                quantize_input<<<dim3((cols+255)/256,padded), 256, 0, ds_stream()>>>(reinterpret_cast<const __nv_bfloat16 *>(input)+local*cols,buf+work.x,buf+work.sx,cols,tokens,count);
             else
-                quantize_input<<<dim3((cols+255)/256,padded),256>>>(input+local*cols,buf+work.x,buf+work.sx,cols,tokens,count);
+                quantize_input<<<dim3((cols+255)/256,padded), 256, 0, ds_stream()>>>(input+local*cols,buf+work.x,buf+work.sx,cols,tokens,count);
             CUDA(cudaGetLastError());
             BLAS(cublasLtMatmul(lt,p.op,&alpha,buf+work.w,p.a,buf+work.x,p.b,&beta,result,p.c,result,p.c,
                                &p.algorithm,buf+work.blas,work.algorithm_bytes,nullptr));
             size_t elements=size_t(tokens)*group_rows;
             if (out_b16)
-                scatter_result_b16<<<(elements+255)/256,256>>>(result,reinterpret_cast<__nv_bfloat16 *>(out)+local*group_rows,elements,out_rows,group_rows);
+                scatter_result_b16<<<(elements+255)/256, 256, 0, ds_stream()>>>(result,reinterpret_cast<__nv_bfloat16 *>(out)+local*group_rows,elements,out_rows,group_rows);
             else
-                scatter_result<<<(elements+255)/256,256>>>(result,out+local*group_rows,elements,out_rows,group_rows,round_output);
+                scatter_result<<<(elements+255)/256, 256, 0, ds_stream()>>>(result,out+local*group_rows,elements,out_rows,group_rows,round_output);
             CUDA(cudaGetLastError());
         }
         last_valid = count == 1;

@@ -2,6 +2,7 @@
 // transitions. Its eight consecutive states per lane are already arranged as
 // the B operands of two m16n8k16 tensor-core instructions.
 #include <nvtx3/nvToolsExt.h>
+#include "stream.cuh"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cuda_bf16.h>
@@ -495,7 +496,7 @@ static int graph_run(void *scratch, int device, const Job *jobs, int n_jobs,
     std::memcpy(entry.host_jobs, jobs, jobs_bytes);
     std::memcpy(entry.host_rows, routes, routes_bytes);
 
-    auto rc = cudaEventRecord(ctx->before, nullptr);
+    auto rc = cudaEventRecord(ctx->before, ds_stream());
     if (rc != cudaSuccess) return graph_error("record-before", rc);
     rc = cudaStreamWaitEvent(ctx->stream, ctx->before, 0);
     if (rc != cudaSuccess) return graph_error("wait-before", rc);
@@ -553,7 +554,7 @@ static int graph_run(void *scratch, int device, const Job *jobs, int n_jobs,
     }
     rc = cudaGraphLaunch(entry.exec, ctx->stream);
     if (rc == cudaSuccess) rc = cudaEventRecord(ctx->done, ctx->stream);
-    if (rc == cudaSuccess) rc = cudaStreamWaitEvent(nullptr, ctx->done, 0);
+    if (rc == cudaSuccess) rc = cudaStreamWaitEvent(ds_stream(), ctx->done, 0);
     if (rc == cudaSuccess) ctx->launched = true;
     return rc == cudaSuccess ? 0 : graph_error("launch-graph", rc);
 }
@@ -666,7 +667,7 @@ extern "C" int ds_slot_alloc(int device, void **slot, size_t bytes) {
     int old;
     CHECK(cudaGetDevice(&old));
     CHECK(cudaSetDevice(device));
-    auto status = cudaMallocAsync(slot, bytes, nullptr);
+    auto status = cudaMallocAsync(slot, bytes, ds_stream());
     cudaSetDevice(old);
     return int(status);
 }
@@ -675,7 +676,7 @@ extern "C" void ds_slot_free(int device, void *slot) {
     if (!slot_async()) return ds_moe_free(device, slot);
     int old;
     if (cudaGetDevice(&old) != cudaSuccess) return;
-    if (cudaSetDevice(device) == cudaSuccess) cudaFreeAsync(slot, nullptr);
+    if (cudaSetDevice(device) == cudaSuccess) cudaFreeAsync(slot, ds_stream());
     cudaSetDevice(old);
 }
 
@@ -764,8 +765,8 @@ extern "C" int ds_moe_stage_full_commit(FullUploads *state, void *slot) {
     if (!state || !slot) return int(cudaErrorInvalidValue);
     auto &work = *state;
     const int i = work.next++ % 2;
-    CHECK(cudaMemcpyAsync(slot, work.slab[i], EXPERT, cudaMemcpyHostToDevice));
-    auto recorded = cudaEventRecord(work.ready[i], nullptr);
+    CHECK(cudaMemcpyAsync(slot, work.slab[i], EXPERT, cudaMemcpyHostToDevice, ds_stream()));
+    auto recorded = cudaEventRecord(work.ready[i], ds_stream());
     if (recorded != cudaSuccess) cudaStreamSynchronize(nullptr);
     return int(recorded);
 }
@@ -783,7 +784,7 @@ extern "C" void ds_cold_free(void *ptr) {
 
 // Cold experts already sit in pinned host memory: one async DMA into the slot.
 extern "C" int ds_moe_copy_h2d_async(void *dst, const void *src, size_t bytes) {
-    return int(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, nullptr));
+    return int(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, ds_stream()));
 }
 
 extern "C" int ds_moe_upload(char *slot, const void *const *parts) {
@@ -818,7 +819,7 @@ extern "C" void ds_slot_table_free(int device, void *table) {
 
 // Current device must be `device` (the cache's own thread sets it).
 extern "C" int ds_slot_table_set(void *table, int index, unsigned long long value) {
-    slot_table_set<<<1, 1>>>(static_cast<unsigned long long *>(table), index, value);
+    slot_table_set<<<1, 1, 0, ds_stream()>>>(static_cast<unsigned long long *>(table), index, value);
     return int(cudaGetLastError());
 }
 
@@ -942,7 +943,7 @@ extern "C" int ds_moe_build_decode(const float *packed, int batch, int experts, 
                                    int skip_missing, int *dest) {
     if (!packed || !slots || !jobs || !rows || !counts || batch <= 0 || div == 0) return int(cudaErrorInvalidValue);
     if (experts == 384 && top_k == 6)
-        build_decode_descriptors<384, 6><<<1, 384>>>(packed, batch,
+        build_decode_descriptors<384, 6><<<1, 384, 0, ds_stream()>>>(packed, batch,
             static_cast<const unsigned long long *>(slots), parity, div, staged, job_size,
             static_cast<Job *>(jobs), static_cast<RoutedRow *>(rows), counts, max_jobs, max_rows, skip_missing, dest);
     else
@@ -1055,7 +1056,7 @@ extern "C" int ds_moe_route_topk(const float *logits, const float *bias, int bat
     constexpr int threads = 256, warps = threads / 32;
     const int blocks = (batch + warps - 1) / warps;
     if (experts == 384 && top_k == 6)
-        route_topk_kernel<384, 6><<<blocks, threads>>>(logits, bias, batch, out);
+        route_topk_kernel<384, 6><<<blocks, threads, 0, ds_stream()>>>(logits, bias, batch, out);
     else
         return int(cudaErrorInvalidValue);
     return int(cudaGetLastError());
@@ -1076,8 +1077,8 @@ extern "C" int ds_moe_router_start(float **host, size_t *capacity, cudaEvent_t *
         CHECK(cudaMallocHost(host, count * sizeof(float)));
         *capacity = count;
     }
-    CHECK(cudaMemcpyAsync(*host, logits, count * sizeof(float), cudaMemcpyDeviceToHost));
-    CHECK(cudaEventRecord(*ready));
+    CHECK(cudaMemcpyAsync(*host, logits, count * sizeof(float), cudaMemcpyDeviceToHost, ds_stream()));
+    CHECK(cudaEventRecord(*ready, ds_stream()));
     return 0;
 }
 extern "C" int ds_moe_router_wait(cudaEvent_t ready) { return int(cudaEventSynchronize(ready)); }
@@ -1092,14 +1093,14 @@ extern "C" void ds_moe_router_free(int device, float *host, cudaEvent_t ready) {
 }
 
 extern "C" int ds_moe_shared_swiglu(float *gate, const float *up, size_t count) {
-    shared_swiglu<<<(count + 255) / 256, 256>>>(gate, up, count);
+    shared_swiglu<<<(count + 255) / 256, 256, 0, ds_stream()>>>(gate, up, count);
     return int(cudaGetLastError());
 }
 extern "C" int ds_moe_finish(const float *routed, float *shared_out, size_t count, int top_k) {
     if (top_k == 3)
-        finish<3><<<(count + 255) / 256, 256>>>(routed, shared_out, count);
+        finish<3><<<(count + 255) / 256, 256, 0, ds_stream()>>>(routed, shared_out, count);
     else if (top_k == 6)
-        finish<6><<<(count + 255) / 256, 256>>>(routed, shared_out, count);
+        finish<6><<<(count + 255) / 256, 256, 0, ds_stream()>>>(routed, shared_out, count);
     else
         return int(cudaErrorInvalidValue);
     return int(cudaGetLastError());
@@ -1116,7 +1117,7 @@ __global__ void f32_to_half_kernel(const float *src, half *dst, size_t n) {
 }
 extern "C" int ds_f32_to_half(const float *src, void *dst, size_t n) {
     if (!src || !dst || !n) return int(cudaErrorInvalidValue);
-    f32_to_half_kernel<<<unsigned((n + 255) / 256), 256>>>(src, static_cast<half *>(dst), n);
+    f32_to_half_kernel<<<unsigned((n + 255) / 256), 256, 0, ds_stream()>>>(src, static_cast<half *>(dst), n);
     return int(cudaGetLastError());
 }
 extern "C" int ds_moe_run_dev(void **scratch, size_t *scratch_bytes, const Job *jobs, int n_jobs,
@@ -1276,7 +1277,7 @@ extern "C" int ds_moe_peer_mark_compact(PeerEvents *p) {
     if (!p->xfer) CHECK(cudaStreamCreateWithFlags(&p->xfer, cudaStreamNonBlocking));
     if (!p->compact_ready) CHECK(cudaEventCreateWithFlags(&p->compact_ready, cudaEventDisableTiming));
     if (!p->copied) CHECK(cudaEventCreateWithFlags(&p->copied, cudaEventDisableTiming));
-    CHECK(cudaEventRecord(p->compact_ready, nullptr));
+    CHECK(cudaEventRecord(p->compact_ready, ds_stream()));
     p->compact_marked = true;
     return 0;
 }
@@ -1290,10 +1291,10 @@ static int peer_collect_copy(PeerEvents *p, float *dst, const float *src, size_t
         CHECK(cudaStreamWaitEvent(p->xfer, p->compact_ready, 0));
         CHECK(cudaMemcpyPeerAsync(dst, p->primary, src, p->peer, bytes, p->xfer));
         CHECK(cudaEventRecord(p->copied, p->xfer));
-        return int(cudaStreamWaitEvent(nullptr, p->copied, 0));
+        return int(cudaStreamWaitEvent(ds_stream(), p->copied, 0));
     }
     p->compact_marked = false;
-    return int(cudaMemcpyPeerAsync(dst, p->primary, src, p->peer, bytes));
+    return int(cudaMemcpyPeerAsync(dst, p->primary, src, p->peer, bytes, ds_stream()));
 }
 
 namespace {
@@ -1362,8 +1363,8 @@ extern "C" int ds_moe_peer_reduce(PeerEvents *p, const float *peer_rows, float *
     struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
     if (int rc = grow_meta(p->peer, &p->peer_meta, &p->peer_meta_capacity, size_t(tokens) + 1 + size_t(rows))) return rc;
     CHECK(cudaSetDevice(p->peer));
-    CHECK(cudaMemcpyAsync(p->peer_meta, offsets, (size_t(tokens) + 1) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
-    CHECK(cudaMemcpyAsync(p->peer_meta + tokens + 1, ids, size_t(rows) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
+    CHECK(cudaMemcpyAsync(p->peer_meta, offsets, (size_t(tokens) + 1) * sizeof(int), cudaMemcpyHostToDevice, ds_stream()));
+    CHECK(cudaMemcpyAsync(p->peer_meta + tokens + 1, ids, size_t(rows) * sizeof(int), cudaMemcpyHostToDevice, ds_stream()));
     p->slices = 0;
     const int n = collect_slices();
     if (half_collect() && n > 1 && tokens >= 1024) {
@@ -1372,17 +1373,17 @@ extern "C" int ds_moe_peer_reduce(PeerEvents *p, const float *peer_rows, float *
             const int a = k * per, b = std::min(tokens, a + per);
             if (!p->reduced[k]) CHECK(cudaEventCreateWithFlags(&p->reduced[k], cudaEventDisableTiming));
             if (b > a)
-                reduce_rows_h<<<dim3((H + 255) / 256, b - a), 256>>>(
+                reduce_rows_h<<<dim3((H + 255) / 256, b - a), 256, 0, ds_stream()>>>(
                     peer_rows, p->peer_meta, p->peer_meta + tokens + 1, reinterpret_cast<__half *>(peer_sum), tokens, a);
-            CHECK(cudaEventRecord(p->reduced[k], nullptr));
+            CHECK(cudaEventRecord(p->reduced[k], ds_stream()));
         }
         p->slices = n;
         p->slice_tokens = per;
     } else if (half_collect())
-        reduce_rows_h<<<dim3((H + 255) / 256, tokens), 256>>>(peer_rows, p->peer_meta, p->peer_meta + tokens + 1,
+        reduce_rows_h<<<dim3((H + 255) / 256, tokens), 256, 0, ds_stream()>>>(peer_rows, p->peer_meta, p->peer_meta + tokens + 1,
                                                              reinterpret_cast<__half *>(peer_sum), tokens);
     else
-        reduce_rows<<<dim3((H + 255) / 256, tokens), 256>>>(peer_rows, p->peer_meta, p->peer_meta + tokens + 1, peer_sum, tokens);
+        reduce_rows<<<dim3((H + 255) / 256, tokens), 256, 0, ds_stream()>>>(peer_rows, p->peer_meta, p->peer_meta + tokens + 1, peer_sum, tokens);
     return int(cudaGetLastError());
 }
 
@@ -1395,16 +1396,16 @@ extern "C" int ds_moe_peer_collect_reduced(PeerEvents *p, const float *peer_sum,
     CHECK(cudaSetDevice(p->primary));
     const bool h16 = half_collect();
     if (int rc = peer_collect_copy(p, compact, peer_sum, size_t(tokens) * H * (h16 ? sizeof(__half) : sizeof(float)))) return rc;
-    CHECK(cudaMemcpyAsync(p->primary_meta, slot, size_t(tokens) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
+    CHECK(cudaMemcpyAsync(p->primary_meta, slot, size_t(tokens) * sizeof(int), cudaMemcpyHostToDevice, ds_stream()));
     if (n_zero > 0) {
-        CHECK(cudaMemcpyAsync(p->primary_meta + tokens, zero, size_t(n_zero) * sizeof(int), cudaMemcpyHostToDevice, nullptr));
-        zero_slots<<<dim3((H + 255) / 256, n_zero), 256>>>(p->primary_meta + tokens, n_zero, weighted);
+        CHECK(cudaMemcpyAsync(p->primary_meta + tokens, zero, size_t(n_zero) * sizeof(int), cudaMemcpyHostToDevice, ds_stream()));
+        zero_slots<<<dim3((H + 255) / 256, n_zero), 256, 0, ds_stream()>>>(p->primary_meta + tokens, n_zero, weighted);
         CHECK(cudaGetLastError());
     }
     if (h16)
-        scatter_sum_h<<<dim3((H + 255) / 256, tokens), 256>>>(reinterpret_cast<const __half *>(compact), p->primary_meta, weighted, tokens);
+        scatter_sum_h<<<dim3((H + 255) / 256, tokens), 256, 0, ds_stream()>>>(reinterpret_cast<const __half *>(compact), p->primary_meta, weighted, tokens);
     else
-        scatter_sum<<<dim3((H + 255) / 256, tokens), 256>>>(compact, p->primary_meta, weighted, tokens);
+        scatter_sum<<<dim3((H + 255) / 256, tokens), 256, 0, ds_stream()>>>(compact, p->primary_meta, weighted, tokens);
     return int(cudaGetLastError());
 }
 
@@ -1458,12 +1459,12 @@ extern "C" void ds_moe_defer_finish_once(int dev) { if (dev >= 0 && dev < 16) de
 extern "C" void ds_moe_defer_disarm(int dev) { if (dev >= 0 && dev < 16) deferred[dev].armed = false; }
 static int launch_finish_slice(const DeferredFinish &d, int k) {
     const int a = std::min(d.tokens, k * d.per), b = std::min(d.tokens, a + d.per);
-    CHECK(cudaStreamWaitEvent(nullptr, d.landed[k], 0));
+    CHECK(cudaStreamWaitEvent(ds_stream(), d.landed[k], 0));
     if (b <= a) return 0;
     const size_t i0 = size_t(a) * H, end = size_t(b) * H;
     const unsigned blocks = unsigned((end - i0 + 255) / 256);
-    if (d.top_k == 6) finish_peer<6, true><<<blocks, 256>>>(d.weighted, d.compact, d.dcode, d.out, end, i0);
-    else finish_peer<3, true><<<blocks, 256>>>(d.weighted, d.compact, d.dcode, d.out, end, i0);
+    if (d.top_k == 6) finish_peer<6, true><<<blocks, 256, 0, ds_stream()>>>(d.weighted, d.compact, d.dcode, d.out, end, i0);
+    else finish_peer<3, true><<<blocks, 256, 0, ds_stream()>>>(d.weighted, d.compact, d.dcode, d.out, end, i0);
     return int(cudaGetLastError());
 }
 // 1 when `out`'s finish is pending on `dev`: slices *ns of *per tokens.
@@ -1520,7 +1521,7 @@ extern "C" int ds_moe_peer_collect_finish(PeerEvents *p, const float *peer_sum, 
             }
             CHECK(cudaEventRecord(p->landed[k], p->xfer));
         }
-        CHECK(cudaMemcpyAsync(dcode, codes, ncode, cudaMemcpyHostToDevice, nullptr));
+        CHECK(cudaMemcpyAsync(dcode, codes, ncode, cudaMemcpyHostToDevice, ds_stream()));
         if (p->primary >= 0 && p->primary < 16 && deferred[p->primary].armed && !y16) {
             auto &d = deferred[p->primary];
             d.armed = false;
@@ -1533,25 +1534,25 @@ extern "C" int ds_moe_peer_collect_finish(PeerEvents *p, const float *peer_sum, 
         }
         for (int k = 0; k < n; ++k) {
             const int a = k * per, b = std::min(tokens, a + per);
-            CHECK(cudaStreamWaitEvent(nullptr, p->landed[k], 0));
+            CHECK(cudaStreamWaitEvent(ds_stream(), p->landed[k], 0));
             if (b <= a) continue;
             const size_t i0 = size_t(a) * H, end = size_t(b) * H;
             const unsigned blocks = unsigned((end - i0 + 255) / 256);
-            if (top_k == 6) finish_peer<6, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, end, i0, y16);
-            else finish_peer<3, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, end, i0, y16);
+            if (top_k == 6) finish_peer<6, true><<<blocks, 256, 0, ds_stream()>>>(weighted, compact, dcode, shared_out, end, i0, y16);
+            else finish_peer<3, true><<<blocks, 256, 0, ds_stream()>>>(weighted, compact, dcode, shared_out, end, i0, y16);
             CHECK(cudaGetLastError());
         }
         return 0;
     }
     p->slices = 0;
     if (int rc = peer_collect_copy(p, compact, peer_sum, size_t(tokens) * H * (h16 ? sizeof(__half) : sizeof(float)))) return rc;
-    CHECK(cudaMemcpyAsync(dcode, codes, ncode, cudaMemcpyHostToDevice, nullptr));
+    CHECK(cudaMemcpyAsync(dcode, codes, ncode, cudaMemcpyHostToDevice, ds_stream()));
     const size_t count = size_t(tokens) * H;
     const unsigned blocks = unsigned((count + 255) / 256);
-    if (top_k == 6 && h16) finish_peer<6, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count, 0, y16);
-    else if (top_k == 6) finish_peer<6, false><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count, 0, y16);
-    else if (top_k == 3 && h16) finish_peer<3, true><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count, 0, y16);
-    else if (top_k == 3) finish_peer<3, false><<<blocks, 256>>>(weighted, compact, dcode, shared_out, count, 0, y16);
+    if (top_k == 6 && h16) finish_peer<6, true><<<blocks, 256, 0, ds_stream()>>>(weighted, compact, dcode, shared_out, count, 0, y16);
+    else if (top_k == 6) finish_peer<6, false><<<blocks, 256, 0, ds_stream()>>>(weighted, compact, dcode, shared_out, count, 0, y16);
+    else if (top_k == 3 && h16) finish_peer<3, true><<<blocks, 256, 0, ds_stream()>>>(weighted, compact, dcode, shared_out, count, 0, y16);
+    else if (top_k == 3) finish_peer<3, false><<<blocks, 256, 0, ds_stream()>>>(weighted, compact, dcode, shared_out, count, 0, y16);
     else return int(cudaErrorInvalidValue);
     return int(cudaGetLastError());
 }
@@ -1608,10 +1609,10 @@ extern "C" int ds_moe_peer_routes(PeerEvents *p, const float *packed, size_t cou
     // `packed` is written by the router kernel after the link's begin event:
     // order the copy after the primary's current null-stream position.
     CHECK(cudaSetDevice(p->primary));
-    CHECK(cudaEventRecord(p->ready, nullptr));
+    CHECK(cudaEventRecord(p->ready, ds_stream()));
     CHECK(cudaSetDevice(p->peer));
-    CHECK(cudaStreamWaitEvent(nullptr, p->ready, 0));
-    CHECK(cudaMemcpyPeerAsync(p->routes, p->peer, packed, p->primary, count * sizeof(float)));
+    CHECK(cudaStreamWaitEvent(ds_stream(), p->ready, 0));
+    CHECK(cudaMemcpyPeerAsync(p->routes, p->peer, packed, p->primary, count * sizeof(float), ds_stream()));
     *peer_packed = p->routes;
     return 0;
 }
@@ -1635,9 +1636,9 @@ extern "C" int ds_moe_peer_begin(PeerEvents **link, int primary, int peer) {
     }
     CHECK(cudaSetDevice(primary));
     if (!p->ready) CHECK(cudaEventCreateWithFlags(&p->ready, cudaEventDisableTiming));
-    CHECK(cudaEventRecord(p->ready));
+    CHECK(cudaEventRecord(p->ready, ds_stream()));
     CHECK(cudaSetDevice(peer));
-    CHECK(cudaStreamWaitEvent(nullptr, p->ready, 0));
+    CHECK(cudaStreamWaitEvent(ds_stream(), p->ready, 0));
     return 0;
 }
 
@@ -1646,9 +1647,9 @@ extern "C" int ds_moe_peer_begin(PeerEvents **link, int primary, int peer) {
 // before Rust drops the owning buffers or retries on this inference worker.
 extern "C" int ds_moe_peer_end(PeerEvents *p) {
     auto status = cudaSetDevice(p->peer);
-    if (status == cudaSuccess) status = cudaEventRecord(p->done);
+    if (status == cudaSuccess) status = cudaEventRecord(p->done, ds_stream());
     if (status == cudaSuccess) status = cudaSetDevice(p->primary);
-    if (status == cudaSuccess) status = cudaStreamWaitEvent(nullptr, p->done, 0);
+    if (status == cudaSuccess) status = cudaStreamWaitEvent(ds_stream(), p->done, 0);
     if (status != cudaSuccess) {
         if (cudaSetDevice(p->peer) == cudaSuccess) cudaStreamSynchronize(nullptr);
         cudaSetDevice(p->primary);
@@ -1686,19 +1687,19 @@ extern "C" int ds_moe_peer_stage_early(PeerEvents *p, const void *input, size_t 
         }
         // After the peer's previous readers of the buffer and the primary's
         // conversion; the peer's null stream then waits for the copy.
-        CHECK(cudaEventRecord(p->x_free, nullptr));
+        CHECK(cudaEventRecord(p->x_free, ds_stream()));
         CHECK(cudaStreamWaitEvent(p->x_stream, p->x_free, 0));
         CHECK(cudaSetDevice(p->primary));
-        CHECK(cudaEventRecord(p->x_src_ready, nullptr));
+        CHECK(cudaEventRecord(p->x_src_ready, ds_stream()));
         CHECK(cudaSetDevice(p->peer));
         CHECK(cudaStreamWaitEvent(p->x_stream, p->x_src_ready, 0));
         CHECK(cudaMemcpyPeerAsync(p->x_early, p->peer, input, p->primary, bytes, p->x_stream));
         CHECK(cudaEventRecord(p->x_staged, p->x_stream));
-        CHECK(cudaStreamWaitEvent(nullptr, p->x_staged, 0));
+        CHECK(cudaStreamWaitEvent(ds_stream(), p->x_staged, 0));
     } else {
         // Peer null stream: ordered after the link's ready event (the primary's
         // conversion) and after this layer's previous readers of the buffer.
-        CHECK(cudaMemcpyPeerAsync(p->x_early, p->peer, input, p->primary, bytes));
+        CHECK(cudaMemcpyPeerAsync(p->x_early, p->peer, input, p->primary, bytes, ds_stream()));
     }
     p->x_early_bytes = bytes;
     p->x_early_src = input;
@@ -1747,7 +1748,7 @@ extern "C" int ds_moe_peer_stage_bytes(PeerEvents *p, const void *input, size_t 
         CHECK(cudaMalloc(&p->staging, size * sizeof(float)));
         p->capacity = size;
     }
-    CHECK(cudaMemcpyPeerAsync(p->staging, p->peer, input, p->primary, bytes));
+    CHECK(cudaMemcpyPeerAsync(p->staging, p->peer, input, p->primary, bytes, ds_stream()));
     *peer_x = p->staging;
     *peer_output = p->staging + head;
     return 0;
@@ -1776,7 +1777,7 @@ extern "C" int ds_moe_peer_stage(PeerEvents *p, const float *input, size_t nx,
         p->capacity = size;
     }
     // The peer stream already waits on the primary activation's ready event.
-    CHECK(cudaMemcpyPeerAsync(p->staging, p->peer, input, p->primary, nx * sizeof(float)));
+    CHECK(cudaMemcpyPeerAsync(p->staging, p->peer, input, p->primary, nx * sizeof(float), ds_stream()));
     *peer_x = p->staging;
     *peer_output = p->staging + nx;
     return 0;
@@ -1797,7 +1798,7 @@ extern "C" int ds_moe_peer_collect(PeerEvents *p, const float *peer_output, floa
         int count = std::min(256, rows-begin);
         Destinations targets{};
         std::memcpy(targets.index, ids + begin, count*sizeof(int));
-        scatter_peer<<<dim3((H+255)/256,count),256>>>(targets, compact + size_t(begin)*H, weighted);
+        scatter_peer<<<dim3((H+255)/256,count), 256, 0, ds_stream()>>>(targets, compact + size_t(begin)*H, weighted);
         CHECK(cudaGetLastError());
     }
     return 0;
@@ -1816,8 +1817,8 @@ extern "C" int ds_desc_counts_begin(int device, const int *counts_dev) {
     CountsMirror &m = counts_mirrors[device];
     if (!m.host) CHECK(cudaMallocHost(&m.host, 16 * sizeof(int)));
     if (!m.ready) CHECK(cudaEventCreateWithFlags(&m.ready, cudaEventDisableTiming));
-    auto rc = cudaMemcpyAsync(m.host, counts_dev, 4 * sizeof(int), cudaMemcpyDeviceToHost, nullptr);
-    if (rc == cudaSuccess) rc = cudaEventRecord(m.ready, nullptr);
+    auto rc = cudaMemcpyAsync(m.host, counts_dev, 4 * sizeof(int), cudaMemcpyDeviceToHost, ds_stream());
+    if (rc == cudaSuccess) rc = cudaEventRecord(m.ready, ds_stream());
     cudaSetDevice(old);
     return int(rc);
 }
@@ -1840,7 +1841,7 @@ extern "C" int ds_moe_peer_collect_dev(PeerEvents *p, const float *peer_output, 
     if (rows <= 0) return 0;
     CHECK(cudaSetDevice(p->primary));
     if (int rc = peer_collect_copy(p, compact, peer_output, size_t(rows) * H * sizeof(float))) return rc;
-    scatter_peer_dev<<<dim3((H + 255) / 256, rows), 256>>>(dest_dev, compact, weighted);
+    scatter_peer_dev<<<dim3((H + 255) / 256, rows), 256, 0, ds_stream()>>>(dest_dev, compact, weighted);
     return int(cudaGetLastError());
 }
 
@@ -1857,7 +1858,7 @@ extern "C" int ds_moe_peer_collect_dev_n(PeerEvents *p, const float *peer_output
     if (max_rows <= 0) return 0;
     CHECK(cudaSetDevice(p->primary));
     if (int rc = peer_collect_copy(p, compact, peer_output, size_t(max_rows) * H * sizeof(float))) return rc;
-    scatter_peer_dev_n<<<dim3((H + 255) / 256, max_rows), 256>>>(dest_dev, count_dev, compact, weighted);
+    scatter_peer_dev_n<<<dim3((H + 255) / 256, max_rows), 256, 0, ds_stream()>>>(dest_dev, count_dev, compact, weighted);
     return int(cudaGetLastError());
 }
 
@@ -2048,22 +2049,22 @@ extern "C" int ds_prompt_desc_build(int device, const float *packed, int batch, 
     if (int rc = pd_ensure(d, device, batch)) { cudaSetDevice(old); return rc; }
     const int nb = (batch + PD_TB - 1) / PD_TB;
     auto slots = static_cast<const unsigned long long *>(slots_layer);
-    pd_block_count<384, 6><<<nb, 384>>>(packed, batch, parity, div, d.blk, nb, staged ? d.tok_remote : nullptr);
-    pd_scan<384><<<1, 384>>>(slots, batch, nb, staged, d.blk, d.expert_cnt, d.hot_start, d.full_start, d.job_start,
+    pd_block_count<384, 6><<<nb, 384, 0, ds_stream()>>>(packed, batch, parity, div, d.blk, nb, staged ? d.tok_remote : nullptr);
+    pd_scan<384><<<1, 384, 0, ds_stream()>>>(slots, batch, nb, staged, d.blk, d.expert_cnt, d.hot_start, d.full_start, d.job_start,
                              d.cold_start, d.counts, d.tok_remote, d.offsets, d.zero_off, d.slot);
-    pd_scatter<384, 6><<<nb, 384>>>(packed, batch, slots, parity, div, staged, d.blk, nb, d.expert_cnt, d.hot_start,
+    pd_scatter<384, 6><<<nb, 384, 0, ds_stream()>>>(packed, batch, slots, parity, div, staged, d.blk, nb, d.expert_cnt, d.hot_start,
                                     d.full_start, d.job_start, d.cold_start, d.rows, d.jobs, d.cold, d.offsets, d.ids,
                                     d.slot, d.zero, d.zero_off);
     if (max_rows > 0) {
         const int span = max(max_rows, max_jobs);
-        pd_pad<<<(span + 255) / 256, 256>>>(d.counts, max_rows, max_jobs, sink, d.rows, d.jobs);
+        pd_pad<<<(span + 255) / 256, 256, 0, ds_stream()>>>(d.counts, max_rows, max_jobs, sink, d.rows, d.jobs);
     }
     auto rc = cudaGetLastError();
     // The cold rows travel with the counts (bounded by the pair count, <1 MB)
     // so the host never has to wait behind this layer's expert kernels.
-    if (rc == cudaSuccess) rc = cudaMemcpyAsync(d.host_cold, d.cold, size_t(batch) * PD_K * sizeof(ColdRow), cudaMemcpyDeviceToHost, nullptr);
-    if (rc == cudaSuccess) rc = cudaMemcpyAsync(d.host_counts, d.counts, 16 * sizeof(int), cudaMemcpyDeviceToHost, nullptr);
-    if (rc == cudaSuccess) rc = cudaEventRecord(d.counts_ready, nullptr);
+    if (rc == cudaSuccess) rc = cudaMemcpyAsync(d.host_cold, d.cold, size_t(batch) * PD_K * sizeof(ColdRow), cudaMemcpyDeviceToHost, ds_stream());
+    if (rc == cudaSuccess) rc = cudaMemcpyAsync(d.host_counts, d.counts, 16 * sizeof(int), cudaMemcpyDeviceToHost, ds_stream());
+    if (rc == cudaSuccess) rc = cudaEventRecord(d.counts_ready, ds_stream());
     *out = PromptDescOut{d.rows, d.jobs, d.cold, d.offsets, d.ids, d.slot, d.zero};
     cudaSetDevice(old);
     return int(rc);
@@ -2096,10 +2097,10 @@ extern "C" int ds_moe_peer_reduce_dev(PeerEvents *p, const float *peer_rows, flo
     struct Restore { int dev; ~Restore() { cudaSetDevice(dev); } } restore{p->primary};
     CHECK(cudaSetDevice(p->peer));
     if (half_collect())
-        reduce_rows_h<<<dim3((H + 255) / 256, tokens), 256>>>(peer_rows, offsets_dev, ids_dev,
+        reduce_rows_h<<<dim3((H + 255) / 256, tokens), 256, 0, ds_stream()>>>(peer_rows, offsets_dev, ids_dev,
                                                              reinterpret_cast<__half *>(peer_sum), tokens);
     else
-        reduce_rows<<<dim3((H + 255) / 256, tokens), 256>>>(peer_rows, offsets_dev, ids_dev, peer_sum, tokens);
+        reduce_rows<<<dim3((H + 255) / 256, tokens), 256, 0, ds_stream()>>>(peer_rows, offsets_dev, ids_dev, peer_sum, tokens);
     return int(cudaGetLastError());
 }
 extern "C" int ds_moe_peer_collect_reduced_dev(PeerEvents *p, const float *peer_sum, int tokens, float *compact,
@@ -2109,12 +2110,12 @@ extern "C" int ds_moe_peer_collect_reduced_dev(PeerEvents *p, const float *peer_
     const bool h16 = half_collect();
     if (int rc = peer_collect_copy(p, compact, peer_sum, size_t(tokens) * H * (h16 ? sizeof(__half) : sizeof(float)))) return rc;
     if (n_zero > 0) {
-        zero_slots<<<dim3((H + 255) / 256, n_zero), 256>>>(zero_dev, n_zero, weighted);
+        zero_slots<<<dim3((H + 255) / 256, n_zero), 256, 0, ds_stream()>>>(zero_dev, n_zero, weighted);
         CHECK(cudaGetLastError());
     }
     if (h16)
-        scatter_sum_h<<<dim3((H + 255) / 256, tokens), 256>>>(reinterpret_cast<const __half *>(compact), slot_dev, weighted, tokens);
+        scatter_sum_h<<<dim3((H + 255) / 256, tokens), 256, 0, ds_stream()>>>(reinterpret_cast<const __half *>(compact), slot_dev, weighted, tokens);
     else
-        scatter_sum<<<dim3((H + 255) / 256, tokens), 256>>>(compact, slot_dev, weighted, tokens);
+        scatter_sum<<<dim3((H + 255) / 256, tokens), 256, 0, ds_stream()>>>(compact, slot_dev, weighted, tokens);
     return int(cudaGetLastError());
 }

@@ -1,5 +1,6 @@
 #ifdef DS4_RECIPE_PREFILL
 #include <cuda_runtime.h>
+#include "stream.cuh"
 #include <cuda_fp16.h>
 #include <cuda_bf16.h>
 #include <algorithm>
@@ -360,7 +361,7 @@ extern "C" int ds_recipe_group_cold(ColdStream *c, const Job *jobs, int nj, cons
     // deferred free, which does not order after this non-blocking stream:
     // drain it first (rare: first group or a larger group than before).
     if (c->capacity < recipe_bytes<intermediate>(nj, rows)) CHECK(cudaStreamSynchronize(c->stream));
-    CHECK(cudaEventRecord(c->ready, nullptr));
+    CHECK(cudaEventRecord(c->ready, ds_stream()));
     CHECK(cudaStreamWaitEvent(c->stream, c->ready, 0));
     if (staged > 0) CHECK(cudaStreamWaitEvent(c->stream, c->copied, 0));
     int status = recipe_group<intermediate>(&c->scratch, &c->capacity, jobs, nj, routes, rows, x, x_half, weighted,
@@ -374,7 +375,7 @@ extern "C" int ds_recipe_group_cold(ColdStream *c, const Job *jobs, int nj, cons
         }
     }
     CHECK(cudaEventRecord(c->done, c->stream));
-    CHECK(cudaStreamWaitEvent(nullptr, c->done, 0));
+    CHECK(cudaStreamWaitEvent(ds_stream(), c->done, 0));
     return 0;
 }
 
@@ -525,7 +526,7 @@ extern "C" int ds_shard_from_full(ShardBuilder *src, ShardBuilder *dst_builder, 
     // ordered on dst's null stream; the builder stream waits for that point.
     // An event records only on its own device's stream, so the destination's
     // builder owns `ready` and the source's owns `done`.
-    CHECK(cudaEventRecord(dst_builder->ready, nullptr));
+    CHECK(cudaEventRecord(dst_builder->ready, ds_stream()));
     CHECK(cudaSetDevice(src->device));
     auto e = cudaStreamWaitEvent(src->stream, dst_builder->ready, 0);
     if (e == cudaSuccess) e = cut_shard(src->temp, full, rank, src->stream);
@@ -535,7 +536,7 @@ extern "C" int ds_shard_from_full(ShardBuilder *src, ShardBuilder *dst_builder, 
     auto back = cudaSetDevice(dst_device);
     if (e != cudaSuccess) return int(e);
     if (back != cudaSuccess) return int(back);
-    return int(cudaStreamWaitEvent(nullptr, src->done, 0));
+    return int(cudaStreamWaitEvent(ds_stream(), src->done, 0));
 }
 
 // Diagnostics: bytes that differ between two device buffers on the current device.
@@ -629,8 +630,8 @@ extern "C" int ds_recipe_stage_commit(RankUploads *state, void *storage) {
     if (!state || !storage) return int(cudaErrorInvalidValue);
     auto &work=*state;
     const int i=work.next++%2;
-    CHECK(cudaMemcpyAsync(storage,work.slab[i],ds_recipe_rank_slot_bytes(),cudaMemcpyHostToDevice));
-    auto recorded=cudaEventRecord(work.ready[i],nullptr);
+    CHECK(cudaMemcpyAsync(storage, work.slab[i], ds_recipe_rank_slot_bytes(), cudaMemcpyHostToDevice, ds_stream()));
+    auto recorded=cudaEventRecord(work.ready[i], ds_stream());
     if (recorded!=cudaSuccess) cudaStreamSynchronize(nullptr);
     return int(recorded);
 }
@@ -671,8 +672,8 @@ extern "C" int ds_recipe_staged_rank(RankUploads **state, void *storage, size_t 
         std::memcpy(dst,static_cast<const half *>(parts[first])+(proj==Down?rank*shard:0),inputs*sizeof(half));
         std::memcpy(dst+inputs,static_cast<const half *>(parts[first+1])+(proj==Down?0:rank*shard),outputs*sizeof(half));
     }
-    CHECK(cudaMemcpyAsync(storage,slot,ds_recipe_rank_slot_bytes(),cudaMemcpyHostToDevice));
-    auto recorded=cudaEventRecord(work.ready[i],nullptr);
+    CHECK(cudaMemcpyAsync(storage, slot, ds_recipe_rank_slot_bytes(), cudaMemcpyHostToDevice, ds_stream()));
+    auto recorded=cudaEventRecord(work.ready[i], ds_stream());
     if (recorded!=cudaSuccess) cudaStreamSynchronize(nullptr);
     return int(recorded);
 }
@@ -687,10 +688,10 @@ int transfer_tile(void *dst, int dst_device, const void *src, int src_device, vo
     if (!dst || !src || !host || !bytes || bytes > bridge_bytes)
         return int(cudaErrorInvalidValue);
     CHECK(cudaSetDevice(src_device));
-    CHECK(cudaMemcpyAsync(host, src, bytes, cudaMemcpyDeviceToHost));
+    CHECK(cudaMemcpyAsync(host, src, bytes, cudaMemcpyDeviceToHost, ds_stream()));
     CHECK(cudaStreamSynchronize(nullptr));
     CHECK(cudaSetDevice(dst_device));
-    CHECK(cudaMemcpyAsync(dst, host, bytes, cudaMemcpyHostToDevice));
+    CHECK(cudaMemcpyAsync(dst, host, bytes, cudaMemcpyHostToDevice, ds_stream()));
     CHECK(cudaStreamSynchronize(nullptr));
     return 0;
 }
@@ -704,9 +705,7 @@ int peer_copy(void *dst, int dst_device, const void *src, int src_device, size_t
     CHECK(cudaSetDevice(dst_device));
     cudaError_t status = cudaSuccess;
     for (size_t offset = 0; offset < bytes; offset += bridge_bytes) {
-        status = cudaMemcpyPeerAsync(static_cast<char *>(dst) + offset, dst_device,
-                                     static_cast<const char *>(src) + offset, src_device,
-                                     std::min(bridge_bytes, bytes - offset), nullptr);
+        status = cudaMemcpyPeerAsync(static_cast<char *>(dst) + offset, dst_device, static_cast<const char *>(src) + offset, src_device, std::min(bridge_bytes, bytes - offset), ds_stream());
         if (status != cudaSuccess) break;
     }
     auto done = cudaStreamSynchronize(nullptr);
@@ -767,11 +766,11 @@ extern "C" int ds_recipe_broadcast(const float *src, int owner, float *dst, int 
         // Each rank lends its full (still empty) routed tensor, six float
         // lanes per input. This permits one conversion launch per direction.
         CHECK(cudaSetDevice(owner));
-        pack_input<<<(count+255)/256,256>>>(src, send, count);
+        pack_input<<<(count+255)/256, 256, 0, ds_stream()>>>(src, send, count);
         CHECK(cudaGetLastError());
         int status = peer_copy(receive, peer, send, owner, count * sizeof(half));
         if (status) return status;
-        expand_input<<<(count+255)/256,256>>>(receive, dst, count);
+        expand_input<<<(count+255)/256, 256, 0, ds_stream()>>>(receive, dst, count);
         return int(cudaGetLastError());
     }
     const size_t tile = bridge_bytes / (packed ? sizeof(half) : sizeof(float));
@@ -779,11 +778,11 @@ extern "C" int ds_recipe_broadcast(const float *src, int owner, float *dst, int 
         size_t n = std::min(count - start, tile);
         if (packed) {
             CHECK(cudaSetDevice(owner));
-            pack_input<<<(n+255)/256,256>>>(src + start, send, n);
+            pack_input<<<(n+255)/256, 256, 0, ds_stream()>>>(src + start, send, n);
             CHECK(cudaGetLastError());
             int status = transfer_tile(receive, peer, send, owner, host, n * sizeof(half));
             if (status) return status;
-            expand_input<<<(n+255)/256,256>>>(receive, dst + start, n);
+            expand_input<<<(n+255)/256, 256, 0, ds_stream()>>>(receive, dst + start, n);
             CHECK(cudaGetLastError());
         } else {
             int status = transfer_tile(dst + start, peer, src + start, owner, host, n * sizeof(float));
@@ -839,13 +838,13 @@ __global__ void finish_dma(const float *owner, float *received, size_t count) {
 } // namespace
 
 extern "C" int ds_recipe_sum_rank(const float *routed, float *tokens, size_t count) {
-    reduce_rank<<<(count + 255)/256,256>>>(routed, tokens, count);
+    reduce_rank<<<(count + 255)/256, 256, 0, ds_stream()>>>(routed, tokens, count);
     return int(cudaGetLastError());
 }
 
 extern "C" int ds_recipe_finish_ranks(const float *routed, const float *peer, float *shared,
                                       size_t start, size_t count) {
-    finish_ranks<<<(count + 255)/256,256>>>(routed, peer, shared, start, count);
+    finish_ranks<<<(count + 255)/256, 256, 0, ds_stream()>>>(routed, peer, shared, start, count);
     return int(cudaGetLastError());
 }
 
@@ -908,16 +907,16 @@ extern "C" int ds_recipe_broadcast_async(PeerSync *p, const float *src, float *d
                                          half *receive, size_t count) {
     if (!p || !count || !src || !dst || !send || !receive) return int(cudaErrorInvalidValue);
     CHECK(cudaSetDevice(p->owner));
-    pack_input<<<(count+255)/256,256>>>(src, send, count);
+    pack_input<<<(count+255)/256, 256, 0, ds_stream()>>>(src, send, count);
     CHECK(cudaGetLastError());
-    CHECK(cudaMemcpyPeerAsync(receive, p->peer, send, p->owner, count * sizeof(half), nullptr));
-    CHECK(cudaEventRecord(p->sent, nullptr));
+    CHECK(cudaMemcpyPeerAsync(receive, p->peer, send, p->owner, count * sizeof(half), ds_stream()));
+    CHECK(cudaEventRecord(p->sent, ds_stream()));
     CHECK(cudaSetDevice(p->peer));
-    CHECK(cudaStreamWaitEvent(nullptr, p->sent, 0));
+    CHECK(cudaStreamWaitEvent(ds_stream(), p->sent, 0));
     // The owner pulled the previous layer's reduction out of this io region
     // on its own stream; do not overwrite it before that copy has landed.
-    CHECK(cudaStreamWaitEvent(nullptr, p->pulled, 0));
-    expand_input<<<(count+255)/256,256>>>(receive, dst, count);
+    CHECK(cudaStreamWaitEvent(ds_stream(), p->pulled, 0));
+    expand_input<<<(count+255)/256, 256, 0, ds_stream()>>>(receive, dst, count);
     auto launched = cudaGetLastError();
     CHECK(cudaSetDevice(p->owner));
     return int(launched);
@@ -936,25 +935,25 @@ extern "C" int ds_recipe_collect_async(PeerSync *p, float *routed, float *shared
                                        size_t count) {
     if (!p || !count || !routed || !shared || !reduced) return int(cudaErrorInvalidValue);
     CHECK(cudaSetDevice(p->peer));
-    CHECK(cudaEventRecord(p->reduced, nullptr));
+    CHECK(cudaEventRecord(p->reduced, ds_stream()));
     CHECK(cudaSetDevice(p->owner));
-    save_owner<<<(count+255)/256,256>>>(routed, shared, count);
+    save_owner<<<(count+255)/256, 256, 0, ds_stream()>>>(routed, shared, count);
     CHECK(cudaGetLastError());
-    CHECK(cudaStreamWaitEvent(nullptr, p->reduced, 0));
-    CHECK(cudaMemcpyPeerAsync(shared, p->owner, reduced, p->peer, count * sizeof(float), nullptr));
-    CHECK(cudaEventRecord(p->pulled, nullptr));
-    finish_dma<<<(count+255)/256,256>>>(routed, shared, count);
+    CHECK(cudaStreamWaitEvent(ds_stream(), p->reduced, 0));
+    CHECK(cudaMemcpyPeerAsync(shared, p->owner, reduced, p->peer, count * sizeof(float), ds_stream()));
+    CHECK(cudaEventRecord(p->pulled, ds_stream()));
+    finish_dma<<<(count+255)/256, 256, 0, ds_stream()>>>(routed, shared, count);
     return int(cudaGetLastError());
 }
 
 extern "C" int ds_recipe_collect_dma(float *routed, float *shared, int owner, const float *reduced,
                                      int peer, size_t count) {
     CHECK(cudaSetDevice(owner));
-    save_owner<<<(count+255)/256,256>>>(routed, shared, count);
+    save_owner<<<(count+255)/256, 256, 0, ds_stream()>>>(routed, shared, count);
     CHECK(cudaGetLastError());
     int status = peer_copy(shared, owner, reduced, peer, count * sizeof(float));
     if (status) return status;
-    finish_dma<<<(count+255)/256,256>>>(routed, shared, count);
+    finish_dma<<<(count+255)/256, 256, 0, ds_stream()>>>(routed, shared, count);
     return int(cudaGetLastError());
 }
 #endif

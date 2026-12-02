@@ -1,4 +1,5 @@
 #include <cuda_bf16.h>
+#include "stream.cuh"
 #include <cuda_runtime.h>
 #include <cmath>
 
@@ -88,12 +89,12 @@ __global__ void attend(const float *q, const __nv_bfloat16 *ring, const float *f
 } // namespace
 
 extern "C" int ds_draft_store(const float *kv, void *ring, int pos, int rows) {
-    store<<<rows, threads>>>(kv, static_cast<__nv_bfloat16 *>(ring), pos);
+    store<<<rows, threads, 0, ds_stream()>>>(kv, static_cast<__nv_bfloat16 *>(ring), pos);
     return int(cudaGetLastError());
 }
 extern "C" int ds_draft_attend(const float *q, const void *ring, const float *fresh,
                                int start, int valid, int width, const float *sink, float *out) {
-    attend<<<dim3(heads,width), threads>>>(q, static_cast<const __nv_bfloat16 *>(ring), fresh,
+    attend<<<dim3(heads,width), threads, 0, ds_stream()>>>(q, static_cast<const __nv_bfloat16 *>(ring), fresh,
                                           start, valid, width, sink, out);
     return int(cudaGetLastError());
 }

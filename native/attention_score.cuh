@@ -247,6 +247,7 @@ __global__ void score_mma_keys(const uint8_t *keys, const float *queries,
 }
 
 #include "attention_mqa.cuh"
+#include "stream.cuh"
 
 cudaError_t launch_index_scores(int mode, const uint8_t *keys, const float *queries,
         const float *weights, const int *ids, int width, int rows, float *scores, IndexFp8Query *packed, bool dense_keys) {
@@ -254,33 +255,33 @@ cudaError_t launch_index_scores(int mode, const uint8_t *keys, const float *quer
         constexpr int slots = mma_warps * mma_tiles * 16;
         dim3 grid((width + slots - 1) / slots, rows);
         if (mode >= 3 && packed) {
-            prepare_index_fp8<<<rows,ih*32>>>(queries,packed);
+            prepare_index_fp8<<<rows, ih*32, 0, ds_stream()>>>(queries,packed);
             auto rc = cudaGetLastError();
             if (rc != cudaSuccess) return rc;
             if (mode == 4 && dense_keys && rows >= 2) {
                 constexpr int key_span = mqa_keys * mqa_key_tiles;
                 dim3 mqa_grid((width+key_span-1)/key_span, (rows+mqa_queries-1)/mqa_queries);
-                score_batched_mqa<<<mqa_grid,mma_warps*32>>>(keys,packed,weights,ids,width,rows,scores);
+                score_batched_mqa<<<mqa_grid, mma_warps*32, 0, ds_stream()>>>(keys,packed,weights,ids,width,rows,scores);
                 rc = cudaGetLastError();
                 if (rc != cudaSuccess) return rc;
-                score_mma_keys<false,true><<<grid,mma_warps*32>>>(keys,queries,weights,ids,width,scores,packed);
+                score_mma_keys<false,true><<<grid, mma_warps*32, 0, ds_stream()>>>(keys,queries,weights,ids,width,scores,packed);
             } else {
-                score_mma_keys<true><<<grid,mma_warps*32>>>(keys,queries,weights,ids,width,scores,packed);
+                score_mma_keys<true><<<grid, mma_warps*32, 0, ds_stream()>>>(keys,queries,weights,ids,width,scores,packed);
             }
         } else {
-            score_mma_keys<false><<<grid,mma_warps*32>>>(keys,queries,weights,ids,width,scores,nullptr);
+            score_mma_keys<false><<<grid, mma_warps*32, 0, ds_stream()>>>(keys,queries,weights,ids,width,scores,nullptr);
         }
     } else if (mode == 1) {
         constexpr int slots = score_threads / 32 * 2 * score_pairs;
         dim3 grid((width + slots - 1) / slots, rows);
         // Long scans amortize the extra query loads in the smaller group.
         if (rows >= 4 && width >= 65536 && int64_t(width) * rows >= 524288)
-            score_packed_keys<8><<<grid, score_threads>>>(keys, queries, weights, ids, width, scores);
+            score_packed_keys<8><<<grid, score_threads, 0, ds_stream()>>>(keys, queries, weights, ids, width, scores);
         else
-            score_packed_keys<16><<<grid, score_threads>>>(keys, queries, weights, ids, width, scores);
+            score_packed_keys<16><<<grid, score_threads, 0, ds_stream()>>>(keys, queries, weights, ids, width, scores);
     } else {
         constexpr int slots = block / 32;
-        score_keys<<<dim3((width + slots - 1) / slots, rows), block>>>(
+        score_keys<<<dim3((width + slots - 1) / slots, rows), block, 0, ds_stream()>>>(
             keys, queries, weights, ids, width, scores);
     }
     return cudaGetLastError();

@@ -1,4 +1,5 @@
 #include <cuda_runtime.h>
+#include "stream.cuh"
 #include <cuda_bf16.h>
 #include <cmath>
 #include <curand_kernel.h>
@@ -56,18 +57,18 @@ __global__ void finish_parts(const Winner *parts,int count,float *ids) {
 extern "C" int ds4_argmax(int device,const float *logits,float *scratch,float *ids,int rows,int cols) {
     auto e=cudaSetDevice(device); if (e!=cudaSuccess) return e;
     int parts=(cols+255)/256;
-    score_parts<false><<<dim3(parts,rows),256>>>(logits,(Winner*)scratch,cols,0,0);
+    score_parts<false><<<dim3(parts,rows), 256, 0, ds_stream()>>>(logits,(Winner*)scratch,cols,0,0);
     e=cudaGetLastError(); if (e!=cudaSuccess) return e;
-    finish_parts<<<rows,256>>>((Winner*)scratch,parts,ids);
+    finish_parts<<<rows, 256, 0, ds_stream()>>>((Winner*)scratch,parts,ids);
     return cudaGetLastError();
 }
 
 extern "C" int ds4_sample(int device,const float *logits,float *scratch,float *ids,int rows,int cols,float temperature,unsigned long long seed) {
     auto e=cudaSetDevice(device); if (e!=cudaSuccess) return e;
     int parts=(cols+255)/256;
-    score_parts<true><<<dim3(parts,rows),256>>>(logits,(Winner*)scratch,cols,temperature,seed);
+    score_parts<true><<<dim3(parts,rows), 256, 0, ds_stream()>>>(logits,(Winner*)scratch,cols,temperature,seed);
     e=cudaGetLastError(); if(e!=cudaSuccess)return e;
-    finish_parts<<<rows,256>>>((Winner*)scratch,parts,ids); return cudaGetLastError();
+    finish_parts<<<rows, 256, 0, ds_stream()>>>((Winner*)scratch,parts,ids); return cudaGetLastError();
 }
 // Each warp computes a rank-256 Markov bias for eight vocabulary entries.
 // Previous predictions and both BF16 Markov tables stay on the device across K.
@@ -177,26 +178,26 @@ extern "C" int ds4_markov_tree(int device,const void *emb,const void *head,const
             float src_host = 0.f;
             if (prev) { e=cudaMemcpy(&src_host,prev,sizeof(float),cudaMemcpyDeviceToHost); if (e!=cudaSuccess) return e; }
             int source = prev ? int(src_host) : seed;
-            markov_parts2<<<parts,256>>>((const __nv_bfloat16*)emb,(const __nv_bfloat16*)head,
+            markov_parts2<<<parts, 256, 0, ds_stream()>>>((const __nv_bfloat16*)emb,(const __nv_bfloat16*)head,
                 base+size_t(i)*vocab,vocab,source,w2);
             e=cudaGetLastError(); if (e!=cudaSuccess) return e;
-            finish_parts2<<<1,256>>>(w2,parts,ids+i,ids+rows);
+            finish_parts2<<<1, 256, 0, ds_stream()>>>(w2,parts,ids+i,ids+rows);
             e=cudaGetLastError(); if (e!=cudaSuccess) return e;
         } else {
-            markov_parts<<<parts,256>>>((const __nv_bfloat16*)emb,(const __nv_bfloat16*)head,
+            markov_parts<<<parts, 256, 0, ds_stream()>>>((const __nv_bfloat16*)emb,(const __nv_bfloat16*)head,
                 base+size_t(i)*vocab,vocab,seed,i ? ids+i-1 : nullptr,(Winner*)scratch);
             e=cudaGetLastError(); if (e!=cudaSuccess) return e;
-            finish_parts<<<1,256>>>((Winner*)scratch,parts,ids+i);
+            finish_parts<<<1, 256, 0, ds_stream()>>>((Winner*)scratch,parts,ids+i);
             e=cudaGetLastError(); if (e!=cudaSuccess) return e;
         }
     }
     // Chain B: greedy continuation from the runner-up with the logits of positions branch_at+1 ...
     for(int j=1;j<branch_rows;++j) {
         int i=branch_at+j;
-        markov_parts<<<parts,256>>>((const __nv_bfloat16*)emb,(const __nv_bfloat16*)head,
+        markov_parts<<<parts, 256, 0, ds_stream()>>>((const __nv_bfloat16*)emb,(const __nv_bfloat16*)head,
             base+size_t(i)*vocab,vocab,seed,ids+rows+j-1,(Winner*)scratch);
         e=cudaGetLastError(); if (e!=cudaSuccess) return e;
-        finish_parts<<<1,256>>>((Winner*)scratch,parts,ids+rows+j);
+        finish_parts<<<1, 256, 0, ds_stream()>>>((Winner*)scratch,parts,ids+rows+j);
         e=cudaGetLastError(); if (e!=cudaSuccess) return e;
     }
     (void)runner;
@@ -208,10 +209,10 @@ extern "C" int ds4_markov(int device,const void *emb,const void *head,const floa
     auto e=cudaSetDevice(device); if (e!=cudaSuccess) return e;
     int parts=(vocab+63)/64;
     for(int i=0;i<rows;++i) {
-        markov_parts<<<parts,256>>>((const __nv_bfloat16*)emb,(const __nv_bfloat16*)head,
+        markov_parts<<<parts, 256, 0, ds_stream()>>>((const __nv_bfloat16*)emb,(const __nv_bfloat16*)head,
             base+size_t(i)*vocab,vocab,seed,i ? ids+i-1 : nullptr,(Winner*)scratch);
         e=cudaGetLastError(); if (e!=cudaSuccess) return e;
-        finish_parts<<<1,256>>>((Winner*)scratch,parts,ids+i);
+        finish_parts<<<1, 256, 0, ds_stream()>>>((Winner*)scratch,parts,ids+i);
         e=cudaGetLastError(); if (e!=cudaSuccess) return e;
     }
     return 0;

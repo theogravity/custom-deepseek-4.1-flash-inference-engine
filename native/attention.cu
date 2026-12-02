@@ -1,4 +1,5 @@
 #include <cuda_runtime.h>
+#include "stream.cuh"
 #include <cub/block/block_radix_sort.cuh>
 #include <cub/device/device_segmented_radix_sort.cuh>
 #include <cub/device/device_radix_sort.cuh>
@@ -413,7 +414,7 @@ extern "C" int ds4_attn_window(int dev, void *handle, int start, int rows,
         if (!n) return cudaSuccess;
         void *r = ring + slot * row_bytes, *c = chunk + offset * row_bytes;
         if (kind == cudaMemcpyDeviceToHost) return cudaMemcpy(c, r, n * row_bytes, kind);
-        if (kind == cudaMemcpyDeviceToDevice) return cudaMemcpyAsync(r, c, n * row_bytes, kind);
+        if (kind == cudaMemcpyDeviceToDevice) return cudaMemcpyAsync(r, c, n * row_bytes, kind, ds_stream());
         return cudaMemcpy(r, c, n * row_bytes, kind);
     };
     TRY(copy(0, slot, first));
@@ -430,21 +431,21 @@ __global__ void window_rows(const unsigned long long *pairs) {
 }
 extern "C" int ds4_attn_window_rows(int dev, const void *pairs, int rows) {
     TRY(cudaSetDevice(dev));
-    if (rows) window_rows<<<rows, 64>>>(static_cast<const unsigned long long *>(pairs));
+    if (rows) window_rows<<<rows, 64, 0, ds_stream()>>>(static_cast<const unsigned long long *>(pairs));
     return (int)cudaGetLastError();
 }
 
 extern "C" int ds4_attn_normalize(int dev, float *x, const float *gamma, int width, int batch) {
     TRY(cudaSetDevice(dev));
     if (width < 1 || width > 5120) return (int)cudaErrorInvalidValue;
-    normalize_rows<true><<<batch,256,width * sizeof(float)>>>(x, gamma, width);
+    normalize_rows<true><<<batch, 256, width * sizeof(float), ds_stream()>>>(x, gamma, width);
     return (int)cudaGetLastError();
 }
 
 extern "C" int ds4_attn_transform(int dev, float *x, uint16_t *window, const float *freqs,
                                    int nheads, int cols, int group, int inverse, int batch) {
     TRY(cudaSetDevice(dev));
-    transform_heads<<<batch * nheads,128>>>(x, reinterpret_cast<__nv_bfloat16 *>(window),
+    transform_heads<<<batch * nheads, 128, 0, ds_stream()>>>(x, reinterpret_cast<__nv_bfloat16 *>(window),
         reinterpret_cast<const float2 *>(freqs), nheads, cols, group, inverse != 0);
     return (int)cudaGetLastError();
 }
@@ -460,10 +461,10 @@ extern "C" int ds4_attn_sparse(int dev, void *scratch, const float *queries, con
         TRY(b->grow(np * dim * sizeof(__nv_bfloat16)));
         selected = at<__nv_bfloat16>(b, 0);
         const auto *kv = static_cast<const uint8_t *>(static_cast<const Buffer *>(cache)->ptr);
-        gather<<<unsigned(np),block>>>(kv, ids, width, selected, int(np));
+        gather<<<unsigned(np), block, 0, ds_stream()>>>(kv, ids, width, selected, int(np));
         TRY(cudaGetLastError());
     }
-    attend<<<dim3(heads,batch),block>>>(queries, reinterpret_cast<const __nv_bfloat16 *>(prior),
+    attend<<<dim3(heads,batch), block, 0, ds_stream()>>>(queries, reinterpret_cast<const __nv_bfloat16 *>(prior),
         reinterpret_cast<const __nv_bfloat16 *>(current), pos, tile, span, decode != 0,
         selected, ids, width, sinks, out);
     return (int)cudaGetLastError();
@@ -498,14 +499,14 @@ extern "C" int ds4_attn_sparse_fast(int dev, void *scratch, const float *queries
     auto *keys = at<__nv_bfloat16>(buf,work.ko), *probs = at<__nv_bfloat16>(buf,work.po);
     auto *scores = at<float>(buf,work.so), *scales = at<float>(buf,work.mo), *norm = at<float>(buf,work.no);
     const auto *kv = width ? static_cast<const uint8_t *>(static_cast<const Buffer *>(cache)->ptr) : nullptr;
-    fast_keys<<<dim3(cols,batch),block>>>(reinterpret_cast<const __nv_bfloat16 *>(prior),
+    fast_keys<<<dim3(cols,batch), block, 0, ds_stream()>>>(reinterpret_cast<const __nv_bfloat16 *>(prior),
         reinterpret_cast<const __nv_bfloat16 *>(current),kv,ids,width,pos,tile,span,decode,keys);
     TRY(cudaGetLastError());
-    fast_qk<<<dim3(tiles,heads/16,batch),block>>>(queries,keys,cols,scores);
+    fast_qk<<<dim3(tiles,heads/16,batch), block, 0, ds_stream()>>>(queries,keys,cols,scores);
     TRY(cudaGetLastError());
-    fast_softmax<<<dim3(heads,batch),block>>>(scores,ids,width,pos,tile,span,decode,cols,sinks,probs,scales,norm,nullptr);
+    fast_softmax<<<dim3(heads,batch), block, 0, ds_stream()>>>(scores,ids,width,pos,tile,span,decode,cols,sinks,probs,scales,norm,nullptr);
     TRY(cudaGetLastError());
-    fast_pv<<<dim3(dim/64,heads/16,batch),block>>>(keys,probs,scales,norm,cols,out);
+    fast_pv<<<dim3(dim/64,heads/16,batch), block, 0, ds_stream()>>>(keys,probs,scales,norm,cols,out);
     return (int)cudaGetLastError();
 }
 
@@ -523,13 +524,13 @@ extern "C" int ds4_attn_sparse_fast_group(int dev, void *scratch, const void *to
     auto *keys = at<__nv_bfloat16>(buf,work.ko), *probs = at<__nv_bfloat16>(buf,work.po);
     auto *scores = at<float>(buf,work.so), *scales = at<float>(buf,work.mo), *norm = at<float>(buf,work.no);
     auto *d = static_cast<const FastTok *>(tok);
-    fast_keys_g<<<dim3(cols,total),block>>>(d, keys);
+    fast_keys_g<<<dim3(cols,total), block, 0, ds_stream()>>>(d, keys);
     TRY(cudaGetLastError());
-    fast_qk_g<<<dim3(tiles,heads/16,total),block>>>(d, keys, cols, scores);
+    fast_qk_g<<<dim3(tiles,heads/16,total), block, 0, ds_stream()>>>(d, keys, cols, scores);
     TRY(cudaGetLastError());
-    fast_softmax_g<<<dim3(heads,total),block>>>(d, scores, cols, probs, scales, norm);
+    fast_softmax_g<<<dim3(heads,total), block, 0, ds_stream()>>>(d, scores, cols, probs, scales, norm);
     TRY(cudaGetLastError());
-    fast_pv_g<<<dim3(dim/64,heads/16,total),block>>>(d, keys, probs, scales, norm, cols);
+    fast_pv_g<<<dim3(dim/64,heads/16,total), block, 0, ds_stream()>>>(d, keys, probs, scales, norm, cols);
     return (int)cudaGetLastError();
 }
 
@@ -548,14 +549,14 @@ extern "C" int ds4_attn_sparse_fast_tree(int dev, void *scratch, const float *qu
     auto *keys = at<__nv_bfloat16>(buf,work.ko), *probs = at<__nv_bfloat16>(buf,work.po);
     auto *scores = at<float>(buf,work.so), *scales = at<float>(buf,work.mo), *norm = at<float>(buf,work.no);
     const auto *kv = width ? static_cast<const uint8_t *>(static_cast<const Buffer *>(cache)->ptr) : nullptr;
-    fast_keys_tree<<<dim3(cols,batch),block>>>(reinterpret_cast<const __nv_bfloat16 *>(prior),
+    fast_keys_tree<<<dim3(cols,batch), block, 0, ds_stream()>>>(reinterpret_cast<const __nv_bfloat16 *>(prior),
         reinterpret_cast<const __nv_bfloat16 *>(current),kv,ids,width,pos,span,n_tent,depth,anc,keys);
     TRY(cudaGetLastError());
-    fast_qk<<<dim3(tiles,heads/16,batch),block>>>(queries,keys,cols,scores);
+    fast_qk<<<dim3(tiles,heads/16,batch), block, 0, ds_stream()>>>(queries,keys,cols,scores);
     TRY(cudaGetLastError());
-    fast_softmax_tree<<<dim3(heads,batch),block>>>(scores,ids,width,pos,span,n_tent,depth,anc,cols,sinks,probs,scales,norm);
+    fast_softmax_tree<<<dim3(heads,batch), block, 0, ds_stream()>>>(scores,ids,width,pos,span,n_tent,depth,anc,cols,sinks,probs,scales,norm);
     TRY(cudaGetLastError());
-    fast_pv<<<dim3(dim/64,heads/16,batch),block>>>(keys,probs,scales,norm,cols,out);
+    fast_pv<<<dim3(dim/64,heads/16,batch), block, 0, ds_stream()>>>(keys,probs,scales,norm,cols,out);
     return (int)cudaGetLastError();
 }
 
@@ -574,14 +575,14 @@ extern "C" int ds4_attn_sparse_fast_partial(int dev, void *scratch, const float 
     auto *keys = at<__nv_bfloat16>(buf,work.ko), *probs = at<__nv_bfloat16>(buf,work.po);
     auto *scores = at<float>(buf,work.so), *scales = at<float>(buf,work.mo);
     const auto *kv = width ? static_cast<const uint8_t *>(static_cast<const Buffer *>(cache)->ptr) : nullptr;
-    fast_keys<<<dim3(cols,batch),block>>>(reinterpret_cast<const __nv_bfloat16 *>(prior),
+    fast_keys<<<dim3(cols,batch), block, 0, ds_stream()>>>(reinterpret_cast<const __nv_bfloat16 *>(prior),
         reinterpret_cast<const __nv_bfloat16 *>(current),kv,ids,width,pos,tile,span,decode,keys);
     TRY(cudaGetLastError());
-    fast_qk<<<dim3(tiles,heads/16,batch),block>>>(queries,keys,cols,scores);
+    fast_qk<<<dim3(tiles,heads/16,batch), block, 0, ds_stream()>>>(queries,keys,cols,scores);
     TRY(cudaGetLastError());
-    fast_softmax<<<dim3(heads,batch),block>>>(scores,ids,width,pos,tile,span,decode,cols,sinks,probs,scales,divisors,maxes);
+    fast_softmax<<<dim3(heads,batch), block, 0, ds_stream()>>>(scores,ids,width,pos,tile,span,decode,cols,sinks,probs,scales,divisors,maxes);
     TRY(cudaGetLastError());
-    fast_pv<<<dim3(dim/64,heads/16,batch),block>>>(keys,probs,scales,nullptr,cols,out);
+    fast_pv<<<dim3(dim/64,heads/16,batch), block, 0, ds_stream()>>>(keys,probs,scales,nullptr,cols,out);
     return (int)cudaGetLastError();
 }
 
@@ -589,7 +590,7 @@ extern "C" int ds4_attn_merge(int dev, const float *m0, const float *l0, const f
         const float *m1, const float *l1, const float *o1, int entries, float *out) {
     TRY(cudaSetDevice(dev));
     const size_t n = size_t(entries) * dim;
-    fast_merge<<<unsigned((n + 255) / 256), 256>>>(m0, l0, o0, m1, l1, o1, entries, out);
+    fast_merge<<<unsigned((n + 255) / 256), 256, 0, ds_stream()>>>(m0, l0, o0, m1, l1, o1, entries, out);
     return (int)cudaGetLastError();
 }
 
@@ -615,12 +616,12 @@ extern "C" int ds4_attn_flash_pages(int dev, void *scratch, const uint16_t *prio
     FlashWorkspace w(pos,batch,compressed_rows,width,nheads);
     TRY(buf->grow(w.layout.used));
     auto swa = at<uint8_t>(buf,w.swa), compressed = at<uint8_t>(buf,w.compressed);
-    flash_window_pages<<<w.history + batch + 1,256>>>(reinterpret_cast<const __nv_bfloat16 *>(prior),
+    flash_window_pages<<<w.history + batch + 1, 256, 0, ds_stream()>>>(reinterpret_cast<const __nv_bfloat16 *>(prior),
         reinterpret_cast<const __nv_bfloat16 *>(current),pos,w.history,swa);
     TRY(cudaGetLastError());
     if (width) {
         auto records = static_cast<const uint8_t *>(static_cast<const Buffer *>(cache)->ptr);
-        flash_compressed_pages<<<compressed_rows+1,128>>>(records,compressed);
+        flash_compressed_pages<<<compressed_rows+1, 128, 0, ds_stream()>>>(records,compressed);
         TRY(cudaGetLastError());
     }
     return 0;
@@ -667,17 +668,17 @@ extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *que
         size_t off = size_t(t) * nheads * dim;
         const auto *f2 = reinterpret_cast<const float2 *>(freqs) + size_t(t) * 32;
         if (freqs && q_b16)
-            rot_cast_q<<<rows * nheads, 128>>>(reinterpret_cast<const __nv_bfloat16 *>(queries) + off, f2, nheads, q);
-        else if (freqs) rot_cast_q<<<rows * nheads, 128>>>(queries+off, f2, nheads, q);
-        else flash_cast<<<(count+255)/256,256>>>(queries+off,q,count);
+            rot_cast_q<<<rows * nheads, 128, 0, ds_stream()>>>(reinterpret_cast<const __nv_bfloat16 *>(queries) + off, f2, nheads, q);
+        else if (freqs) rot_cast_q<<<rows * nheads, 128, 0, ds_stream()>>>(queries+off, f2, nheads, q);
+        else flash_cast<<<(count+255)/256, 256, 0, ds_stream()>>>(queries+off,q,count);
         TRY(cudaGetLastError());
-        flash_indices<<<rows,32>>>(w.history,t,width,w.extra_width,compressed_rows,picks,si,ei,sl,el);
+        flash_indices<<<rows, 32, 0, ds_stream()>>>(w.history,t,width,w.extra_width,compressed_rows,picks,si,ei,sl,el);
         TRY(cudaGetLastError());
         TRY(ds4_flash_launch(q,swa,si,sl,compressed,ei,el,w.extra_width,rows,sink,result,at<float>(buf,w.lse),nheads));
         if (freqs && o_b16)
-            cast_rot_out<<<rows * nheads, 128>>>(result, f2, nheads, reinterpret_cast<__nv_bfloat16 *>(out) + off);
-        else if (freqs) cast_rot_out<<<rows * nheads, 128>>>(result, f2, nheads, out+off);
-        else flash_cast<<<(count+255)/256,256>>>(result,out+off,count);
+            cast_rot_out<<<rows * nheads, 128, 0, ds_stream()>>>(result, f2, nheads, reinterpret_cast<__nv_bfloat16 *>(out) + off);
+        else if (freqs) cast_rot_out<<<rows * nheads, 128, 0, ds_stream()>>>(result, f2, nheads, out+off);
+        else flash_cast<<<(count+255)/256, 256, 0, ds_stream()>>>(result,out+off,count);
         TRY(cudaGetLastError());
     }
     return 0;
@@ -710,26 +711,24 @@ extern "C" int ds4_attn_flash_mirror(int dst_dev, void *dst_scratch, int src_dev
     auto *dst = static_cast<Buffer *>(dst_scratch);
     TRY(dst->grow(w.layout.used));
     TRY(cudaSetDevice(src_dev));
-    if (peer_done) TRY(cudaStreamWaitEvent(nullptr, peer_done, 0));
+    if (peer_done) TRY(cudaStreamWaitEvent(ds_stream(), peer_done, 0));
     auto *src = static_cast<Buffer *>(const_cast<void *>(src_scratch));
     if (store) {
         // Window pages as before; compressed pages from the first page with a
         // row the store does not hold yet (finalized rows never change).
-        TRY(cudaMemcpyPeerAsync(at<uint8_t>(dst,w.swa), dst_dev, at<uint8_t>(src,w.swa), src_dev,
-                                w.compressed - w.swa, nullptr));
+        TRY(cudaMemcpyPeerAsync(at<uint8_t>(dst,w.swa), dst_dev, at<uint8_t>(src,w.swa), src_dev, w.compressed - w.swa, ds_stream()));
         const size_t page_bytes = size_t(flash_page) * flash_record;
         const size_t from = size_t(std::min(mirrored, compressed_rows) + 1) / flash_page * page_bytes;
         const size_t end = ds4_attn_flash_page_bytes(compressed_rows);
         if (end > from)
-            TRY(cudaMemcpyPeerAsync(store + from, dst_dev, at<uint8_t>(src,w.compressed) + from, src_dev,
-                                    end - from, nullptr));
+            TRY(cudaMemcpyPeerAsync(store + from, dst_dev, at<uint8_t>(src,w.compressed) + from, src_dev, end - from, ds_stream()));
         pages_override[dst_dev] = store;
     } else {
         size_t pages = w.q - w.swa; // swa and compressed pages are the leading slices
-        TRY(cudaMemcpyPeerAsync(at<uint8_t>(dst,w.swa), dst_dev, at<uint8_t>(src,w.swa), src_dev, pages, nullptr));
+        TRY(cudaMemcpyPeerAsync(at<uint8_t>(dst,w.swa), dst_dev, at<uint8_t>(src,w.swa), src_dev, pages, ds_stream()));
     }
     if (width && dst_picks && src_picks)
-        TRY(cudaMemcpyPeerAsync(dst_picks, dst_dev, src_picks, src_dev, size_t(batch) * width * sizeof(int), nullptr));
+        TRY(cudaMemcpyPeerAsync(dst_picks, dst_dev, src_picks, src_dev, size_t(batch) * width * sizeof(int), ds_stream()));
     return 0;
 }
 // Peer half of a head-parallel prompt chunk, queued behind the owner's pages.
@@ -756,17 +755,17 @@ extern "C" int ds4_attn_flash_peer_rot(int dev, void *scratch, int peer, void *p
     TRY(cudaSetDevice(peer));
     if (!done[peer]) {
         TRY(cudaEventCreateWithFlags(&done[peer], cudaEventDisableTiming));
-        TRY(cudaEventRecord(done[peer], nullptr));
+        TRY(cudaEventRecord(done[peer], ds_stream()));
     }
     if (int e = ds4_attn_flash_mirror(peer, peer_scratch, dev, scratch, pos, batch, compressed_rows, width,
                                       nheads, done[peer], peer_picks, picks)) return e;
     TRY(cudaSetDevice(dev));
-    TRY(cudaEventRecord(copied[dev], nullptr));
+    TRY(cudaEventRecord(copied[dev], ds_stream()));
     TRY(cudaSetDevice(peer));
-    TRY(cudaStreamWaitEvent(nullptr, copied[dev], 0));
+    TRY(cudaStreamWaitEvent(ds_stream(), copied[dev], 0));
     if (int e = ds4_attn_flash_heads_rot(peer, peer_scratch, queries, pos, batch, compressed_rows,
                                          width ? peer_picks : nullptr, width, sink, out, nheads, freqs)) return e;
-    TRY(cudaEventRecord(done[peer], nullptr));
+    TRY(cudaEventRecord(done[peer], ds_stream()));
     TRY(cudaSetDevice(dev));
     return 0;
 }
@@ -835,7 +834,7 @@ extern "C" int ds4_attn_scan_bytes(int width,int rows,int score_mode,int out_blo
 
 extern "C" int ds4_attn_index_ids(int dev, int *out, int width, int pos, int ratio, int rows) {
     TRY(cudaSetDevice(dev));
-    index_ids<<<dim3((width+block-1)/block,rows),block>>>(nullptr,out,width,pos,ratio);
+    index_ids<<<dim3((width+block-1)/block,rows), block, 0, ds_stream()>>>(nullptr,out,width,pos,ratio);
     return cudaGetLastError();
 }
 
@@ -851,7 +850,7 @@ static int select_index_data(int dev, uint8_t *work, const uint8_t *packed, cons
     auto *sorted=reinterpret_cast<unsigned long long *>(work+s.sorted);
     auto *offsets=reinterpret_cast<int *>(work+s.offsets);
     dim3 grid((width+block-1)/block,rows);
-    index_ids<<<grid,block>>>(candidates,ids,width,pos,ratio);
+    index_ids<<<grid, block, 0, ds_stream()>>>(candidates,ids,width,pos,ratio);
     TRY(cudaGetLastError());
     // The adjacent rank/sorted buffers are idle until scoring has completed.
     // Tiny fixtures without enough storage use the BF16 path.
@@ -864,7 +863,7 @@ static int select_index_data(int dev, uint8_t *work, const uint8_t *packed, cons
             return tiled_selection(rank,sorted,reinterpret_cast<unsigned long long *>(ids),stride,rows,keep);
         }
         if (!wide_index_sort(stride,rows)) {
-            index_bounds<<<(rows+block)/block,block>>>(offsets,stride,rows);
+            index_bounds<<<(rows+block)/block, block, 0, ds_stream()>>>(offsets,stride,rows);
             auto e=cudaGetLastError();
             if (e!=cudaSuccess) return e;
         }
@@ -878,18 +877,18 @@ static int select_index_data(int dev, uint8_t *work, const uint8_t *packed, cons
                               reinterpret_cast<unsigned long long *>(ids),width,rows,
                               reinterpret_cast<unsigned long long *>(work+s.temp),offsets));
     } else {
-        rank_positions<<<grid,block>>>(scores,ids,rank,width);
+        rank_positions<<<grid, block, 0, ds_stream()>>>(scores,ids,rank,width);
         TRY(cudaGetLastError());
         TRY(select(width,top));
     }
-    chronological_ids<top><<<rows,block>>>(sorted,width,picks);
+    chronological_ids<top><<<rows, block, 0, ds_stream()>>>(sorted,width,picks);
     TRY(cudaGetLastError());
     if(out_blocks) {
         int count=(width+index_block-1)/index_block;
-        rank_blocks<<<dim3((count+block-1)/block,rows),block>>>(scores,rank,width,pos,ratio);
+        rank_blocks<<<dim3((count+block-1)/block,rows), block, 0, ds_stream()>>>(scores,rank,width,pos,ratio);
         TRY(cudaGetLastError());
         TRY(select(count,candidate_limit));
-        chronological_ids<candidate_limit><<<rows,block>>>(sorted,count,out_blocks);
+        chronological_ids<candidate_limit><<<rows, block, 0, ds_stream()>>>(sorted,count,out_blocks);
         TRY(cudaGetLastError());
     }
     return 0;
@@ -898,13 +897,13 @@ static int select_index_data(int dev, uint8_t *work, const uint8_t *packed, cons
 extern "C" int ds4_attn_pool_pairs(int dev, const float *kv, const float *gates,
                                    const float *carry, int pairs, float *out) {
     TRY(cudaSetDevice(dev));
-    pool_pair_rows<<<pairs,256>>>(kv,gates,carry,out);
+    pool_pair_rows<<<pairs, 256, 0, ds_stream()>>>(kv,gates,carry,out);
     return cudaGetLastError();
 }
 extern "C" int ds4_attn_pool_pairs_split(int dev, const float *kv, const float *gates,
                                          const float *carry_kv, const float *carry_gate, int pairs, float *out) {
     TRY(cudaSetDevice(dev));
-    pool_pair_rows<<<pairs,256>>>(kv,gates,carry_kv,out,carry_gate);
+    pool_pair_rows<<<pairs, 256, 0, ds_stream()>>>(kv,gates,carry_kv,out,carry_gate);
     return cudaGetLastError();
 }
 extern "C" int ds4_attn_index_select(int dev, uint8_t *work, const void *cache, const float *queries,
@@ -920,7 +919,7 @@ extern "C" int ds4_attn_index_select(int dev, uint8_t *work, const void *cache, 
 
 extern "C" int ds4_attn_normalize_raw(int dev, float *x, const float *g, int n) {
     TRY(cudaSetDevice(dev));
-    normalize_rows<false><<<n,block,dim*sizeof(float)>>>(x,g,dim);
+    normalize_rows<false><<<n, block, dim*sizeof(float), ds_stream()>>>(x,g,dim);
     return cudaGetLastError();
 }
 extern "C" int ds4_attn_prepare_tail(int dev,void *cache,size_t old,size_t bytes) {
@@ -930,11 +929,11 @@ extern "C" int ds4_attn_prepare_tail(int dev,void *cache,size_t old,size_t bytes
 extern "C" int ds4_attn_pack_compressed(int dev,const float *values,const float *keys,
         uint8_t *value_bytes,uint8_t *key_bytes,int n) {
     TRY(cudaSetDevice(dev));
-    pack_compressor<<<n,block>>>(values,keys,value_bytes,key_bytes);
+    pack_compressor<<<n, block, 0, ds_stream()>>>(values,keys,value_bytes,key_bytes);
     return cudaGetLastError();
 }
 
 extern "C" int ds4_attn_zero(int dev,float *dst,size_t len) {
     TRY(cudaSetDevice(dev));
-    return cudaMemsetAsync(dst,0,len*sizeof(float));
+    return cudaMemsetAsync(dst, 0, len*sizeof(float), ds_stream());
 }

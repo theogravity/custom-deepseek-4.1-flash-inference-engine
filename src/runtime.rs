@@ -75,6 +75,13 @@ extern "C" {
         dst_wire: *mut c_void,
         n: usize,
     ) -> c_int;
+    fn ds_copy_peer_f32_async(
+        dst_dev: i32,
+        dst: *mut f32,
+        src_dev: i32,
+        src: *const f32,
+        n: usize,
+    ) -> i32;
     fn ds_copy_peer_f32(
         dst_dev: i32,
         dst: *mut f32,
@@ -413,6 +420,10 @@ pub(crate) static FULL_DENSE_BYTES: std::sync::atomic::AtomicUsize = std::sync::
 pub(crate) fn decode_full_dense() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_DECODE_FULL_DENSE").as_deref() == Ok("1"))
+}
+pub(crate) fn decode_peer_move() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_DECODE_PEER_MOVE").as_deref() == Ok("1"))
 }
 pub(crate) fn reserve_on_fail() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1002,6 +1013,20 @@ impl Runtime {
             let mut out = self.buffer(input.len())?;
             checked(unsafe {
                 ds_copy_peer_f32(
+                    self.device,
+                    out.as_mut_ptr(),
+                    input.device(),
+                    input.as_ptr(),
+                    input.len(),
+                )
+            })?;
+            Ok(out)
+        } else if decode_peer_move() && !self.target_prefill {
+            // `DS4_DECODE_PEER_MOVE=1`: the decode handoff was a synchronous
+            // D2H + H2D round trip through the host.
+            let mut out = self.buffer(input.len())?;
+            checked(unsafe {
+                ds_copy_peer_f32_async(
                     self.device,
                     out.as_mut_ptr(),
                     input.device(),

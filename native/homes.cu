@@ -4,6 +4,7 @@
 // all rows, and the sides exchange the foreign token blocks of their rank-slot
 // buffers. Zero-initialised slots make `own += received` exact.
 #include <cuda_runtime.h>
+#include "stream.cuh"
 #include <new>
 
 namespace {
@@ -58,11 +59,11 @@ extern "C" int ds_homes_pull(void *link, int slot, int dst_dev, void *dst, int s
     // `ready` by the source side, `done` by the consumer side.
     const int s = side_of(l, src_dev), d = side_of(l, dst_dev);
     CHECK(cudaSetDevice(src_dev));
-    CHECK(cudaEventRecord(l->ready[slot][s], nullptr));
+    CHECK(cudaEventRecord(l->ready[slot][s], ds_stream()));
     CHECK(cudaSetDevice(dst_dev));
-    CHECK(cudaStreamWaitEvent(nullptr, l->ready[slot][s], 0));
-    if (bytes) CHECK(cudaMemcpyPeerAsync(dst, dst_dev, src, src_dev, bytes, nullptr));
-    CHECK(cudaEventRecord(l->done[slot][d], nullptr));
+    CHECK(cudaStreamWaitEvent(ds_stream(), l->ready[slot][s], 0));
+    if (bytes) CHECK(cudaMemcpyPeerAsync(dst, dst_dev, src, src_dev, bytes, ds_stream()));
+    CHECK(cudaEventRecord(l->done[slot][d], ds_stream()));
     return 0;
 }
 
@@ -75,7 +76,7 @@ extern "C" int ds_homes_release(void *link, int slot, int src_dev) {
     // The consumer (the other side) recorded `done` after its pull.
     const int s = side_of(l, src_dev);
     CHECK(cudaSetDevice(src_dev));
-    CHECK(cudaStreamWaitEvent(nullptr, l->done[slot][1 - s], 0));
+    CHECK(cudaStreamWaitEvent(ds_stream(), l->done[slot][1 - s], 0));
     return 0;
 }
 
@@ -84,20 +85,20 @@ extern "C" int ds_homes_release(void *link, int slot, int src_dev) {
 extern "C" int ds_homes_copy(int device, float *dst, const float *src, size_t n) {
     Restore restore;
     CHECK(cudaSetDevice(device));
-    CHECK(cudaMemcpyAsync(dst, src, n * sizeof(float), cudaMemcpyDeviceToDevice, nullptr));
+    CHECK(cudaMemcpyAsync(dst, src, n * sizeof(float), cudaMemcpyDeviceToDevice, ds_stream()));
     return 0;
 }
 
 extern "C" int ds_homes_zero(int device, float *p, size_t n) {
     Restore restore;
     CHECK(cudaSetDevice(device));
-    CHECK(cudaMemsetAsync(p, 0, n * sizeof(float), nullptr));
+    CHECK(cudaMemsetAsync(p, 0, n * sizeof(float), ds_stream()));
     return 0;
 }
 
 extern "C" int ds_homes_add(int device, float *dst, const float *src, size_t n) {
     Restore restore;
     CHECK(cudaSetDevice(device));
-    if (n) add_in_place<<<unsigned((n + 255) / 256), 256>>>(dst, src, n);
+    if (n) add_in_place<<<unsigned((n + 255) / 256), 256, 0, ds_stream()>>>(dst, src, n);
     return int(cudaGetLastError());
 }

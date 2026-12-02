@@ -1,6 +1,7 @@
 // Released DSpark confidence logit: linear([unnormalized collapsed hidden,
 // Markov embedding of the previous proposal]). One block per proposal.
 #include <cuda_runtime.h>
+#include "stream.cuh"
 #include <cuda_bf16.h>
 #include <math_constants.h>
 namespace {
@@ -42,6 +43,6 @@ extern "C" int ds4_confidence(int device, const float *h, const float *mix, cons
                               int vocab, float *out, int rows) {
     auto e = cudaSetDevice(device);
     if (e != cudaSuccess) return e;
-    confidence<<<rows,256>>>(h,mix,w,static_cast<const __nv_bfloat16*>(embedding),ids,seed,vocab,out);
+    confidence<<<rows, 256, 0, ds_stream()>>>(h,mix,w,static_cast<const __nv_bfloat16*>(embedding),ids,seed,vocab,out);
     return cudaGetLastError();
 }

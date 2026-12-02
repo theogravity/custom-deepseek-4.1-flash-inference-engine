@@ -158,8 +158,7 @@ extern "C" int ds4_index_peer_begin(PeerIndexCache *p,uint64_t id,const void *ow
         auto *src=static_cast<const uint8_t *>(static_cast<const Buffer *>(owner_keys)->ptr);
         auto status=cudaSetDevice(p->peer);
         if (status==cudaSuccess)
-            status=cudaMemcpyPeerAsync(selected->data+selected->valid,p->peer,src+selected->valid,p->owner,
-                                       keys-selected->valid,nullptr);
+            status=cudaMemcpyPeerAsync(selected->data+selected->valid, p->peer, src+selected->valid, p->owner, keys-selected->valid, ds_stream());
         if (status!=cudaSuccess) {
             selected->valid=0;
             int finish=ds4_index_peer_finish(p);
@@ -178,7 +177,7 @@ extern "C" int ds4_index_peer_tile(PeerIndexCache *p,const float *query,const fl
     TRY(cudaSetDevice(p->peer));
     auto *q=reinterpret_cast<float *>(p->stage+p->query_offset);
     auto *w=reinterpret_cast<float *>(p->stage+p->weights_offset);
-    stage_index_inputs<<<(rows*ih*idim/4+255)/256,256>>>(reinterpret_cast<const uint4 *>(query),
+    stage_index_inputs<<<(rows*ih*idim/4+255)/256, 256, 0, ds_stream()>>>(reinterpret_cast<const uint4 *>(query),
         reinterpret_cast<const uint4 *>(weights),reinterpret_cast<uint4 *>(q),reinterpret_cast<uint4 *>(w),rows);
     TRY(cudaGetLastError());
     int rc=select_index_data(p->peer,p->stage,p->current->data,q,w,nullptr,width,pos,ratio,rows,picks,nullptr,mode);
@@ -200,3 +199,4 @@ extern "C" void ds4_index_peer_free(PeerIndexCache *p) {
     delete p;
     cudaSetDevice(prior);
 }
+#include "stream.cuh"
