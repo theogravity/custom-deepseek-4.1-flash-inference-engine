@@ -801,11 +801,13 @@ impl Model {
                 rows = retain;
             }
             moe::lookahead_route(&mut self.rt, layer, &x, rows)?;
+            moe::prefetch_start(&mut self.rt, layer, &x, rows)?;
             let t = crate::runtime::phase::start();
             let y = {
                 let _r = crate::runtime::phase::range(c"attention");
                 attend(&mut self.rt, items, &mut errors, layer, &x)?
             };
+            moe::prefetch_issue(&mut self.rt, layer)?;
             crate::runtime::phase::add(crate::runtime::phase::ATTENTION, t);
             self.rt
                 .debug_sync(&format!("attention layer {layer} rows {rows}"))?;

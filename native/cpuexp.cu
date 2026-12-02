@@ -466,3 +466,48 @@ extern "C" int ds_cpuexp_misses(int device, unsigned *out, int max) {
     }
     return n;
 }
+
+// Expert prefetch during attention (`DS4_PREFETCH`). The predicted routes are
+// copied to pinned memory after the lookahead router; `ready` marks that point
+// on the device's stream and also orders prefetch copies (a reused evicted
+// slot is read only by work queued before it, not by the attention after it).
+extern "C" int ds_lookahead_start(const float *packed, size_t n, float *host, void **ready) {
+    cudaEvent_t e;
+    if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) return int(cudaGetLastError());
+    cudaMemcpyAsync(host, packed, n * sizeof(float), cudaMemcpyDeviceToHost, ds_stream());
+    cudaEventRecord(e, ds_stream());
+    *ready = e;
+    return int(cudaGetLastError());
+}
+extern "C" int ds_event_mark(void **ev) {
+    cudaEvent_t e;
+    if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) return int(cudaGetLastError());
+    cudaEventRecord(e, ds_stream());
+    *ev = e;
+    return int(cudaGetLastError());
+}
+extern "C" int ds_event_wait_host(void *ev) { return int(cudaEventSynchronize(static_cast<cudaEvent_t>(ev))); }
+extern "C" void ds_event_free(void *ev) { if (ev) cudaEventDestroy(static_cast<cudaEvent_t>(ev)); }
+// The current device's stream waits for `ev` (no host wait); `ev` is destroyed.
+extern "C" int ds_stream_wait_and_free(void *ev) {
+    cudaError_t e = cudaStreamWaitEvent(ds_stream(), static_cast<cudaEvent_t>(ev), 0);
+    cudaEventDestroy(static_cast<cudaEvent_t>(ev));
+    return int(e);
+}
+// Like ds_promote_copy, ordered after `before` instead of everything queued now.
+extern "C" int ds_promote_copy_after(void *dst, const void *src, size_t bytes, void **stream, void **done, void *before) {
+    if (!*stream) {
+        cudaStream_t s;
+        if (cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) != cudaSuccess) return int(cudaGetLastError());
+        *stream = s;
+    }
+    cudaStream_t s = static_cast<cudaStream_t>(*stream);
+    cudaEvent_t after;
+    if (cudaEventCreateWithFlags(&after, cudaEventDisableTiming) != cudaSuccess) return int(cudaGetLastError());
+    cudaStreamWaitEvent(s, static_cast<cudaEvent_t>(before), 0);
+    cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, s);
+    cudaEventRecord(after, s);
+    *done = after;
+    return int(cudaGetLastError());
+}
+extern "C" int ds_host_pinned(size_t bytes, void **out) { return int(cudaHostAlloc(out, bytes, cudaHostAllocPortable)); }

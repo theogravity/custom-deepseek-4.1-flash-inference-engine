@@ -136,6 +136,20 @@ unsafe extern "C" {
         done: *mut *mut c_void,
     ) -> i32;
     fn ds_promote_done(done: *mut c_void) -> i32;
+    fn ds_lookahead_start(packed: *const f32, n: usize, host: *mut f32, ready: *mut *mut c_void) -> i32;
+    fn ds_event_mark(ev: *mut *mut c_void) -> i32;
+    fn ds_event_wait_host(ev: *mut c_void) -> i32;
+    fn ds_event_free(ev: *mut c_void);
+    fn ds_stream_wait_and_free(ev: *mut c_void) -> i32;
+    fn ds_promote_copy_after(
+        dst: *mut c_void,
+        src: *const c_void,
+        bytes: usize,
+        stream: *mut *mut c_void,
+        done: *mut *mut c_void,
+        before: *mut c_void,
+    ) -> i32;
+    fn ds_host_pinned(bytes: usize, out: *mut *mut c_void) -> i32;
     fn ds_moe_copy_h2d_async(dst: *mut c_void, src: *const c_void, bytes: usize) -> i32;
     fn ds_moe_peer_reduce(
         link: *mut c_void,
@@ -864,6 +878,12 @@ struct DeviceCache {
     // stream while the CPU serves them (key, slot, completion event).
     promote_stream: *mut c_void,
     promoting: Vec<(Key, usize, usize)>,
+    // `DS4_PREFETCH`: the lookahead routes of the current layer (pinned host
+    // copy, ready event, the routed buffer kept alive) and the event that
+    // orders this device's prefetch copies (recorded before attention).
+    look_host: usize,
+    look: Option<(usize, usize, usize, Dev)>,
+    look_pre: usize,
     #[cfg(feature = "recipe-prefill")]
     rank_workspace: tp2::Workspace,
     // Prompt rank shards cut from full slots: the layer's source pointers and
@@ -927,6 +947,9 @@ impl DeviceCache {
             cold_stream: ptr::null_mut(),
             promote_stream: ptr::null_mut(),
             promoting: Vec::new(),
+            look_host: 0,
+            look: None,
+            look_pre: 0,
             #[cfg(feature = "recipe-prefill")]
             tp2_peer_dma: switch("DS4_TP2_PEER_DMA", false)?,
             #[cfg(feature = "recipe-prefill")]
@@ -1167,6 +1190,12 @@ impl DeviceCache {
     /// Start copying a CPU-served cold expert into a slot on the promotion
     /// stream (evicting like a miss upload). No-op if resident or in flight.
     fn promote(&mut self, key: Key, capacity: usize, group_start: u64) -> Result<()> {
+        self.promote_after(key, capacity, group_start, ptr::null_mut())
+    }
+
+    /// `promote` with the copy ordered after `before` (prefetch: an event
+    /// recorded before this layer's attention) instead of all queued work.
+    fn promote_after(&mut self, key: Key, capacity: usize, group_start: u64, before: *mut c_void) -> Result<()> {
         if self.slots.contains_key(&key)
             || self.promoting.len() >= promote_limit()
             || self.promoting.iter().any(|p| p.0 == key)
@@ -1202,18 +1231,32 @@ impl DeviceCache {
         };
         let mut done = ptr::null_mut();
         cuda(unsafe {
-            ds_promote_copy(
-                slot,
-                src as *const c_void,
-                SLOT_BYTES,
-                &mut self.promote_stream,
-                &mut done,
-            )
+            if before.is_null() {
+                ds_promote_copy(slot, src as *const c_void, SLOT_BYTES, &mut self.promote_stream, &mut done)
+            } else {
+                ds_promote_copy_after(slot, src as *const c_void, SLOT_BYTES, &mut self.promote_stream, &mut done, before)
+            }
         })?;
         self.resident_bytes += SLOT_BYTES;
         self.uploads += 1;
         self.promoting.push((key, slot as usize, done as usize));
         Ok(())
+    }
+
+    /// A routed expert still being copied: order this device's stream after
+    /// the copy (no host wait) and insert its slot.
+    fn land_wait(&mut self, key: Key) -> Result<bool> {
+        let Some(i) = self.promoting.iter().position(|p| p.0 == key) else {
+            return Ok(false);
+        };
+        let (key, slot, done) = self.promoting.swap_remove(i);
+        cuda(unsafe { ds_stream_wait_and_free(done as *mut c_void) })?;
+        self.clock += 1;
+        let stamp = self.clock;
+        self.record_access(key, None, stamp);
+        self.slots.insert(key, (slot, stamp));
+        self.mirror_slot(key, slot)?;
+        Ok(true)
     }
 
     /// Insert the promoted experts whose copies have landed.
@@ -3001,6 +3044,27 @@ fn forward_resident<const E: usize, const K: usize>(
     let uploads_before =
         rt.moe_cache.device(primary_id)?.uploads + rt.moe_cache.device(peer_id)?.uploads;
     let mut queries = 0;
+    if prefetch() {
+        let swapped = matches!(layer, Layer::Backbone(l) if rt.swapped_roles(l));
+        for r in &routes {
+            let device = if !parallel || (on_primary(r.expert) != swapped) { primary_id } else { peer_id };
+            let key = layer.full(r.expert);
+            if rt.moe_cache.device(device)?.promoting.iter().any(|p| p.0 == key) {
+                cuda(unsafe { cudaSetDevice(device) })?;
+                let landed = rt.moe_cache.device(device)?.land_wait(key);
+                cuda(unsafe { cudaSetDevice(primary_id) })?;
+                landed?;
+            }
+        }
+        for device in [primary_id, peer_id] {
+            if parallel || device == primary_id {
+                cuda(unsafe { cudaSetDevice(device) })?;
+                let landed = rt.moe_cache.device(device)?.land_promoted();
+                cuda(unsafe { cudaSetDevice(primary_id) })?;
+                landed?;
+            }
+        }
+    }
     if lookahead_probe() {
         if let Layer::Backbone(index) = layer {
             let swapped = matches!(layer, Layer::Backbone(l) if rt.swapped_roles(l));
@@ -4400,6 +4464,119 @@ fn lookahead_report(layer: usize, routes: &[Route], missing: &[usize]) {
             g(6), g(0) / g(6), g(2) / g(6), g(1) / g(0).max(1.), g(3) / g(6), g(4) / g(3).max(1.), g(5) / g(3).max(1.)
         );
     }
+}
+
+/// `DS4_PREFETCH=1`: route the attention input with the layer's router before
+/// attention, read the routes back once attention is queued, and start
+/// copying predicted cold experts into slots so they land before the MoE
+/// (probe at 6 x 400k: 42 % of misses predicted). `DS4_PREFETCH_MAX` caps the
+/// copies per device and layer (default 2).
+fn prefetch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_PREFETCH").as_deref() == Ok("1"))
+}
+fn prefetch_max() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("DS4_PREFETCH_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(2))
+}
+pub fn prefetch_start(rt: &mut Runtime, layer: usize, x: &Dev, batch: usize) -> Result<()> {
+    if !prefetch() || rt.target_prefill || batch * TOP_K * 2 > 8192 {
+        return Ok(());
+    }
+    let owner = rt.device;
+    let peer = rt.peer_device();
+    let base = Layer::Backbone(layer).base();
+    let logits = rt.linear_dev(&format!("{base}.gate.weight"), x, batch, 1)?;
+    let bias_dev = rt.vector_ptr(&format!("{base}.gate.bias"), EXPERTS)?;
+    let mut packed = rt.buffer(batch * TOP_K * 2)?;
+    cuda(unsafe {
+        ds_moe_route_topk(logits.as_ptr(), bias_dev, batch as i32, EXPERTS as i32, TOP_K as i32, packed.as_mut_ptr())
+    })?;
+    let cache = rt.moe_cache.device(owner)?;
+    if cache.look_host == 0 {
+        let mut p = ptr::null_mut();
+        cuda(unsafe { ds_host_pinned(8192 * size_of::<f32>(), &mut p) })?;
+        cache.look_host = p as usize;
+    }
+    let mut ready = ptr::null_mut();
+    cuda(unsafe { ds_lookahead_start(packed.as_ptr(), batch * TOP_K * 2, cache.look_host as *mut f32, &mut ready) })?;
+    let mut pre = ptr::null_mut();
+    cuda(unsafe { ds_event_mark(&mut pre) })?;
+    if let Some((_, r, _, _)) = cache.look.take() {
+        unsafe { ds_event_free(r as *mut c_void) };
+    }
+    if cache.look_pre != 0 {
+        unsafe { ds_event_free(cache.look_pre as *mut c_void) };
+    }
+    cache.look = Some((layer, ready as usize, batch * TOP_K * 2, packed));
+    cache.look_pre = pre as usize;
+    cuda(unsafe { cudaSetDevice(peer) })?;
+    let mut ppre = ptr::null_mut();
+    let marked = cuda(unsafe { ds_event_mark(&mut ppre) });
+    cuda(unsafe { cudaSetDevice(owner) })?;
+    marked?;
+    let pc = rt.moe_cache.device(peer)?;
+    if pc.look_pre != 0 {
+        unsafe { ds_event_free(pc.look_pre as *mut c_void) };
+    }
+    pc.look_pre = ppre as usize;
+    Ok(())
+}
+pub fn prefetch_issue(rt: &mut Runtime, layer: usize) -> Result<()> {
+    if !prefetch() || rt.target_prefill {
+        return Ok(());
+    }
+    let owner = rt.device;
+    let peer = rt.peer_device();
+    let Some((l, ready, n, packed)) = rt.moe_cache.device(owner)?.look.take() else {
+        return Ok(());
+    };
+    if l != layer {
+        unsafe { ds_event_free(ready as *mut c_void) };
+        return Ok(());
+    }
+    cuda(unsafe { ds_event_wait_host(ready as *mut c_void) })?;
+    unsafe { ds_event_free(ready as *mut c_void) };
+    drop(packed);
+    let host = rt.moe_cache.device(owner)?.look_host as *const f32;
+    let routes = unsafe { std::slice::from_raw_parts(host, n) };
+    let mut experts: Vec<usize> = routes.chunks(2).map(|p| p[0].to_bits() as usize).filter(|&e| e < EXPERTS).collect();
+    experts.sort_unstable();
+    experts.dedup();
+    let swapped = rt.swapped_roles(layer);
+    let cold = cold_experts();
+    let mut want: [(i32, Vec<Key>); 2] = [(owner, Vec::new()), (peer, Vec::new())];
+    for e in experts {
+        let key = Layer::Backbone(layer).full(e);
+        let d = usize::from(on_primary(e) == swapped);
+        let cache = rt.moe_cache.device(want[d].0)?;
+        if want[d].1.len() < prefetch_max()
+            && cold.contains_key(&key)
+            && !cache.slots.contains_key(&key)
+            && !cache.promoting.iter().any(|p| p.0 == key)
+        {
+            want[d].1.push(key);
+        }
+    }
+    for (device, keys) in want {
+        if keys.is_empty() {
+            continue;
+        }
+        cuda(unsafe { cudaSetDevice(device) })?;
+        let result = (|| -> Result<()> {
+            let cache = rt.moe_cache.device(device)?;
+            let capacity = cache.capacity(SLOT_BYTES)?;
+            let group_start = cache.clock;
+            let before = cache.look_pre as *mut c_void;
+            for key in keys {
+                cache.promote_after(key, capacity, group_start, before)?;
+            }
+            Ok(())
+        })();
+        cuda(unsafe { cudaSetDevice(owner) })?;
+        result?;
+    }
+    Ok(())
 }
 
 pub fn prelaunch_router(rt: &mut Runtime, layer: usize, x: &Dev, batch: usize) -> Result<()> {
