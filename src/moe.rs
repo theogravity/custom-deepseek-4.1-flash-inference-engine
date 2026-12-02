@@ -540,6 +540,12 @@ impl Pressure {
     }
 }
 
+// A concurrent return must not keep a pressure pass cycling through the
+// Rust pools ahead of its bounded expert-slot eviction budget.
+fn reclaim_once<T>(source: &mut Option<T>, reclaim: impl FnOnce(T) -> Result<usize>) -> Result<usize> {
+    source.take().map_or(Ok(0), reclaim)
+}
+
 type IdlePool = std::sync::Weak<std::sync::Mutex<Pool>>;
 pub(crate) fn reclaim_rank_headroom(
     device: i32,
@@ -1215,6 +1221,7 @@ impl DeviceCache {
                     pool.lock().unwrap_or_else(|p| p.into_inner()).reclaim(reclaim);
                 }
             }
+            let mut idle_scratch = idle_pool.clone();
             // The pool may hold fragmented chunks. Re-measure physical bytes
             // after each batch. The initial slot count bounds the whole pass.
             let mut remaining = self.slots.len();
@@ -1236,21 +1243,18 @@ impl DeviceCache {
                 if free >= target {
                     break;
                 }
-                if let Some(pool) = &idle_pool {
-                    let released = pool.lock().unwrap_or_else(|p| p.into_inner()).trim_scratch_checked()?;
-                    if released != 0 {
-                        continue; // Re-measure before relinquishing the idle index.
-                    }
+                if reclaim_once(&mut idle_scratch, |pool| {
+                    pool.lock().unwrap_or_else(|p| p.into_inner()).trim_scratch_checked()
+                })? != 0 {
+                    continue; // Re-measure before relinquishing the idle index.
                 }
-                if let Some(pool) = idle_pool.take() {
+                let released_index = reclaim_once(&mut idle_pool, |pool| {
                     let mut idle = pool.lock().unwrap_or_else(|p| p.into_inner());
-                    if let Some(index) = &mut idle.peer_index {
-                        let released = index.trim_idle()?;
-                        if released != 0 {
-                            eprintln!("scratch recovery device={} peer_index_released_bytes={released}", self.device);
-                            continue; // Measure again before evicting expert slots.
-                        }
-                    }
+                    idle.peer_index.as_mut().map_or(Ok(0), |index| index.trim_idle())
+                })?;
+                if released_index != 0 {
+                    eprintln!("scratch recovery device={} peer_index_released_bytes={released_index}", self.device);
+                    continue;
                 }
                 if remaining == 0 {
                     break;
@@ -6287,6 +6291,29 @@ mod tests {
         assert!(!publication.is::<SlotExhausted>());
         assert!(!upload.is::<SlotExhausted>());
         assert!(publication.is::<MoeCudaError>());
+    }
+
+    #[test]
+    fn pressure_remeasures_without_retrimming_replenished_idle_sources() -> Result<()> {
+        let idle = std::cell::Cell::new(64);
+        let index = std::cell::Cell::new(32);
+        let (mut scratch_pass, mut index_pass) = (Some(&idle), Some(&index));
+        let mut measured = 0;
+        loop {
+            measured += 1;
+            assert!(measured <= 3);
+            if reclaim_once(&mut scratch_pass, |v| Ok(v.replace(0)))? != 0 {
+                idle.set(64); // Another thread returned a buffer before the next measurement.
+                continue;
+            }
+            if reclaim_once(&mut index_pass, |v| Ok(v.replace(0)))? != 0 {
+                index.set(32);
+                continue;
+            }
+            break; // The pass can now evict eligible expert slots or return.
+        }
+        assert_eq!((measured, idle.get(), index.get()), (3, 64, 32));
+        Ok(())
     }
 
     #[test]
