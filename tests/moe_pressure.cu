@@ -16,7 +16,7 @@ extern "C" int ds_moe_peer_mark_compact(PeerEvents *);
 extern "C" int ds_moe_peer_reduce(PeerEvents *, const float *, float *, int, const int *, const int *, int);
 extern "C" int ds_moe_peer_end(PeerEvents *);
 extern "C" int ds_moe_peer_collect_finish(PeerEvents *, const float *, int, float *, const unsigned char *,
-                                           const float *, float *, int);
+                                           const float *, float *, int, void *);
 extern "C" void ds_moe_defer_finish_once(int);
 extern "C" void ds_moe_deferred_cancel(int);
 extern "C" int ds_moe_deferred_take(int, const float *, int *, int *);
@@ -164,7 +164,7 @@ static void pooled_collect_errors() {
         if (fault == 0) fail = allocation + 2;
         fail_copy = fault == 1 ? 2 : -1;
         fail_record = fault == 2 ? 2 : -1;
-        int rc = ds_moe_peer_collect_finish(link, compact, tokens, compact, codes, &x, &x, 6);
+        int rc = ds_moe_peer_collect_finish(link, compact, tokens, compact, codes, &x, &x, 6, nullptr);
         assert(rc == (fault == 0 ? cudaErrorMemoryAllocation : cudaErrorInvalidValue));
         assert(copy_attempt == (fault == 0 ? 0 : 2));
         fail = fail_record = fail_copy = -1;
@@ -307,7 +307,7 @@ int main(int argc, char **) {
         assert(ds_moe_peer_reduce(link, compact, compact, tokens, &ignored, &ignored, 1) == 0);
         assert(ds_moe_peer_end(link) == 0);
         ds_moe_defer_finish_once(0);
-        assert(ds_moe_peer_collect_finish(link, compact, tokens, compact, codes, &x, &x, 6) == 0);
+        assert(ds_moe_peer_collect_finish(link, compact, tokens, compact, codes, &x, &x, 6, nullptr) == 0);
         int slices = 0, per = 0;
         assert(ds_moe_deferred_take(0, &x, &slices, &per) == 1 && slices == 2);
         for (int k = 0; k < completed; ++k) assert(ds_moe_deferred_slice(0, k) == 0);
@@ -335,4 +335,13 @@ int main(int argc, char **) {
     int devs[] = {0, 1};
     assert(ds_slot_pool_release(0, devs, 2, &bytes) == -int(cudaErrorInvalidValue));
     assert(owners.size() == persistent && device == 0);
+
+    int job[] = {0, 0, 1}, token = 0;
+    assert(ds_cpuexp_submit(0, 1, job, 1, &token, &x, 1, &x, 0) == 0);
+    fail = allocation + 1;
+    assert(ds_slot_alloc(0, &rejected, 256) == cudaErrorMemoryAllocation);
+    ds_cpuexp_discard(0, 0);
+    assert(ds_cpuexp_submit(0, 1, job, 1, &token, &x, 1, &x, 0) == 0);
+    assert(ds_cpuexp_combine(0, &token, 1, 6, &x) == 0 && pending_job.slot < 0);
+
 }

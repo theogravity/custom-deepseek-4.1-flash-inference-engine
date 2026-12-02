@@ -1660,11 +1660,6 @@ __global__ void finish_peer(const float *routed, const void *peer, const unsigne
     if (y16) y16[i] = y;
     else shared_out[i] = __bfloat162float(y);
 }
-// One-shot per device: the next collect-finish writes its result as BF16 to `ptr`.
-static __nv_bfloat16 *finish_y16_next[16];
-extern "C" void ds_moe_finish_bf16_once(int dev, void *ptr) {
-    if (dev >= 0 && dev < 16) finish_y16_next[dev] = static_cast<__nv_bfloat16 *>(ptr);
-}
 // `DS4_DEFER_FINISH`: armed once per call by the caller; a sliced collect then
 // leaves its finish slices pending and the fused residual expand that reads
 // `out` runs them interleaved with its own slices (ds_moe_deferred_*).
@@ -1734,15 +1729,13 @@ extern "C" int ds_moe_deferred_flush(int dev) {
 
 extern "C" int ds_moe_peer_collect_finish(PeerEvents *p, const float *peer_sum, int tokens, float *compact,
                                           const unsigned char *codes, const float *weighted,
-                                          float *shared_out, int top_k) {
+                                          float *shared_out, int top_k, __nv_bfloat16 *y16) {
     if (!p || !peer_sum || !compact || tokens <= 0) return int(cudaErrorInvalidValue);
     const size_t ncode = size_t(tokens) * top_k;
     if (p->primary_meta_capacity < (ncode + 3) / 4) return int(cudaErrorInvalidValue);
     CHECK(cudaSetDevice(p->primary));
     const bool h16 = half_collect();
     auto *dcode = reinterpret_cast<unsigned char *>(p->primary_meta);
-    __nv_bfloat16 *y16 = nullptr;
-    if (p->primary >= 0 && p->primary < 16) { y16 = finish_y16_next[p->primary]; finish_y16_next[p->primary] = nullptr; }
     if (p->slices > 1 && h16 && (top_k == 6 || top_k == 3) && p->compact_marked && p->xfer) {
         // Sliced: copy slice k after the peer reduced it; finish it once landed.
         const int n = p->slices, per = p->slice_tokens;
@@ -1899,8 +1892,13 @@ extern "C" int ds_moe_peer_end(PeerEvents *p) {
     if (status == cudaSuccess) status = cudaSetDevice(p->primary);
     if (status == cudaSuccess) status = cudaStreamWaitEvent(ds_stream(), p->done, 0);
     if (status != cudaSuccess) {
-        if (cudaSetDevice(p->peer) == cudaSuccess) cudaStreamSynchronize(nullptr);
-        cudaSetDevice(p->primary);
+        auto drain = cudaSetDevice(p->peer);
+        if (drain == cudaSuccess) drain = cudaDeviceSynchronize();
+        if (drain == cudaSuccess) drain = cudaSetDevice(p->primary);
+        if (drain != cudaSuccess) {
+            std::fprintf(stderr, "Could not retire peer work (%d); terminating worker\n", int(drain));
+            std::_Exit(EXIT_FAILURE);
+        }
     }
     return int(status);
 }

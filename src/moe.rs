@@ -382,7 +382,6 @@ unsafe extern "C" {
     fn ds_moe_shared_swiglu(gate: *mut f32, up: *const f32, count: usize) -> i32;
     fn ds_moe_finish(routed: *const f32, shared_out: *mut f32, count: usize, top_k: i32) -> i32;
     fn ds_moe_defer_finish_once(dev: i32);
-    fn ds_moe_finish_bf16_once(dev: i32, ptr: *mut c_void);
     fn ds_moe_defer_disarm(dev: i32);
     fn ds_moe_deferred_cancel(dev: i32);
     fn ds_moe_deferred_flush(dev: i32) -> i32;
@@ -395,6 +394,7 @@ unsafe extern "C" {
         weighted: *const f32,
         shared_out: *mut f32,
         top_k: i32,
+        y_bf16: *mut c_void,
     ) -> i32;
     fn ds_moe_run_dev(
         scratch: *mut *mut c_void,
@@ -844,13 +844,29 @@ impl Drop for PeerWork {
     }
 }
 
-struct PublishedCpuJob { device: i32, slot: i32 }
-impl PublishedCpuJob {
-    fn complete(mut self) { self.slot = -1; }
+struct PublishedCpuJob<F: FnOnce()> {
+    slot: i32,
+    discard: Option<F>,
 }
-impl Drop for PublishedCpuJob {
+
+fn published_cpu_job(device: i32, slot: i32) -> PublishedCpuJob<impl FnOnce()> {
+    PublishedCpuJob {
+        slot,
+        discard: Some(move || unsafe { ds_cpuexp_discard(device, slot) }),
+    }
+}
+
+impl<F: FnOnce()> PublishedCpuJob<F> {
+    fn complete(mut self) {
+        self.discard = None;
+    }
+}
+
+impl<F: FnOnce()> Drop for PublishedCpuJob<F> {
     fn drop(&mut self) {
-        if self.slot >= 0 { unsafe { ds_cpuexp_discard(self.device, self.slot) }; }
+        if let Some(discard) = self.discard.take() {
+            discard();
+        }
     }
 }
 
@@ -3401,8 +3417,7 @@ fn forward_resident<const E: usize, const K: usize>(
             }
         }
     }
-    let mut published = None;
-    if let (Some(slot), false) = (cpu_slot, cpu_routes.is_empty()) {
+    let published = if let (Some(slot), false) = (cpu_slot, cpu_routes.is_empty()) {
         let mut ordered = cpu_routes.clone();
         ordered.sort_by_key(|r| (r.expert, r.token));
         let mut jobs = Vec::new();
@@ -3430,9 +3445,12 @@ fn forward_resident<const E: usize, const K: usize>(
                 primary_id,
             )
         })?;
-        published = Some(PublishedCpuJob { device: primary_id, slot: slot as i32 });
+        let job = published_cpu_job(primary_id, slot as i32);
         cpu_experts_report();
-    }
+        Some(job)
+    } else {
+        None
+    };
     // Promotions run after this layer's kernels are queued and may only evict
     // slots this layer did not touch (stamps up to these clocks).
     let promote_starts = (
@@ -3614,7 +3632,7 @@ fn forward_resident<const E: usize, const K: usize>(
     let _finish_range = crate::runtime::phase::range(c"res_finish");
     drop(peer_work);
     dispatch_sync(rt, "resident: peer end")?;
-    if let (Some(slot), false) = (cpu_slot, cpu_routes.is_empty()) {
+    if let Some(job) = published {
         let mut seen = vec![false; batch];
         let rows: Vec<i32> = cpu_routes
             .iter()
@@ -3625,14 +3643,14 @@ fn forward_resident<const E: usize, const K: usize>(
             .collect();
         cuda(unsafe {
             ds_cpuexp_combine(
-                slot as i32,
+                job.slot,
                 rows.as_ptr(),
                 rows.len() as i32,
                 K as i32,
                 weighted.as_mut_ptr(),
             )
         })?;
-        published.take().unwrap().complete();
+        job.complete();
         dispatch_sync(rt, "resident: cpu experts")?;
         if promote_limit() > 0 {
             let swapped = matches!(layer, Layer::Backbone(l) if rt.swapped_roles(l));
@@ -3865,7 +3883,7 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
                 peer_id,
             )
         })?;
-        Some(PublishedCpuJob { device: primary_id, slot })
+        Some(published_cpu_job(primary_id, slot))
     } else { None };
     // 2. Expert kernels on both devices at the upper bounds.
     {
@@ -5832,9 +5850,7 @@ fn forward<const E: usize, const K: usize>(
                 let compact = compact.as_mut().unwrap();
                 if fused {
                     if want_y16 {
-                        let mut buf = rt.buffer((shared_out.len()).div_ceil(2))?;
-                        unsafe { ds_moe_finish_bf16_once(rt.device, buf.as_mut_ptr().cast()) };
-                        y16 = Some(buf);
+                        y16 = Some(rt.buffer((shared_out.len()).div_ceil(2))?);
                     }
                     cuda(unsafe {
                         ds_moe_peer_collect_finish(
@@ -5846,6 +5862,8 @@ fn forward<const E: usize, const K: usize>(
                             weighted.as_ptr(),
                             shared_out.as_mut_ptr(),
                             K as i32,
+                            y16.as_mut()
+                                .map_or(ptr::null_mut(), |y| y.as_mut_ptr().cast()),
                         )
                     })?;
                     finished = true;
@@ -6113,6 +6131,24 @@ mod tests {
         cache.land(0, |_, _, _| Ok(())).unwrap();
         assert!(cache.promoting.is_empty() && cache.slots.contains_key(&key));
         assert_eq!(cache.resident_bytes, SLOT_BYTES);
+    }
+
+    #[test]
+    fn published_cpu_job_is_discarded_on_promotion_oom() {
+        let retired = std::cell::Cell::new(0);
+        let run = |promotion: Result<()>| -> Result<()> {
+            let job = PublishedCpuJob {
+                slot: 3,
+                discard: Some(|| retired.set(retired.get() + 1)),
+            };
+            promotion?;
+            job.complete();
+            Ok(())
+        };
+        assert!(run(Err(anyhow::anyhow!("promotion slot OOM"))).is_err());
+        assert_eq!(retired.get(), 1);
+        run(Ok(())).unwrap();
+        assert_eq!(retired.get(), 1);
     }
 
     #[test]
