@@ -309,13 +309,29 @@ extern "C" int ds_alloc_f32(int device, float **out, size_t n) {
     cudaGetLastError();
     ds_free_collect(device, 1);
     rc = cudaMalloc(out, n * sizeof(float));
+    if (rc == cudaErrorMemoryAllocation) {
+      // Expert slots evicted to make room were freed with cudaFreeAsync into
+      // the default pool, which keeps them until the frees complete and the
+      // pool is trimmed (6 x 100k prompts after essay decode failed here).
+      cudaGetLastError();
+      cudaMemPool_t pool;
+      if (cudaDeviceSynchronize() == cudaSuccess &&
+          cudaDeviceGetDefaultMemPool(&pool, device) == cudaSuccess)
+        cudaMemPoolTrimTo(pool, 0);
+      cudaGetLastError();
+      rc = cudaMalloc(out, n * sizeof(float));
+    }
   }
   if (rc != cudaSuccess) {
     // An out-of-memory restore can release its request and keep serving peers.
     if (rc == cudaErrorMemoryAllocation && cudaPeekAtLastError() == rc)
       cudaGetLastError();
-    snprintf(error_message, sizeof(error_message), "cudaMalloc(%zu bytes): %s",
-             n * sizeof(float), cudaGetErrorString(rc));
+    size_t free_b = 0, total_b = 0;
+    cudaMemGetInfo(&free_b, &total_b);
+    cudaGetLastError();
+    snprintf(error_message, sizeof(error_message), "cudaMalloc(%zu bytes): %s (device %d, %zu MiB free)",
+             n * sizeof(float), cudaGetErrorString(rc), device, free_b >> 20);
+    fprintf(stderr, "%s\n", error_message);
     return -1;
   }
   return 0;

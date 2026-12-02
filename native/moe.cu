@@ -637,6 +637,23 @@ static int configure_slot_pool(int device) {
     });
     return status;
 }
+// Return the slot pool's freed bytes to the device: wait for the queued frees,
+// trim the pool, and report what plain cudaMalloc can now use. Returns 1 when
+// slots use the stream-ordered pool (0: nothing to release).
+extern "C" int ds_slot_pool_release(int device, size_t *free_bytes) {
+    if (!slot_async()) return 0;
+    int old;
+    CHECK(cudaGetDevice(&old));
+    CHECK(cudaSetDevice(device));
+    cudaMemPool_t pool;
+    size_t total = 0;
+    cudaError_t e = cudaDeviceSynchronize();
+    if (e == cudaSuccess) e = cudaDeviceGetDefaultMemPool(&pool, device);
+    if (e == cudaSuccess) e = cudaMemPoolTrimTo(pool, 0);
+    if (e == cudaSuccess) e = cudaMemGetInfo(free_bytes, &total);
+    cudaSetDevice(old);
+    return e == cudaSuccess ? 1 : -int(e);
+}
 extern "C" int ds_slot_alloc(int device, void **slot, size_t bytes) {
     if (!slot_async()) return int(cudaMalloc(slot, bytes));
     if (int status = configure_slot_pool(device)) return status;

@@ -88,6 +88,29 @@ unsafe extern "C" {
     fn ds_moe_upload_parts(slot: *mut c_void, parts: *const *const c_void, coalesce: i32) -> i32;
     fn ds_moe_free_full_uploads(device: i32, uploads: *mut c_void);
     fn ds_cold_alloc(bytes: usize, ptr: *mut *mut c_void) -> i32;
+    fn ds_cpuexp_init(path: *const c_char, cpus: *const i32, ncpus: i32, max_t: i32, prec: i32) -> i32;
+    fn ds_cpuexp_register(slot: i32, n_exp: i32, table: *const *const c_void) -> i32;
+    fn ds_cpuexp_submit(
+        slot: i32,
+        t: i32,
+        jobs: *const i32,
+        n_jobs: i32,
+        tok: *const i32,
+        w: *const f32,
+        r: i32,
+        x: *const f32,
+        device: i32,
+    ) -> i32;
+    fn ds_cpuexp_combine(slot: i32, rows: *const i32, n: i32, top_k: i32, weighted: *mut f32) -> i32;
+    fn ds_cpuexp_stats(out: *mut u64, n: i32) -> i32;
+    fn ds_promote_copy(
+        dst: *mut c_void,
+        src: *const c_void,
+        bytes: usize,
+        stream: *mut *mut c_void,
+        done: *mut *mut c_void,
+    ) -> i32;
+    fn ds_promote_done(done: *mut c_void) -> i32;
     fn ds_moe_copy_h2d_async(dst: *mut c_void, src: *const c_void, bytes: usize) -> i32;
     fn ds_moe_peer_reduce(
         link: *mut c_void,
@@ -228,6 +251,7 @@ unsafe extern "C" {
     fn ds_moe_free(device: i32, slot: *mut c_void);
     fn ds_slot_alloc(device: i32, slot: *mut *mut c_void, bytes: usize) -> i32;
     fn ds_slot_free(device: i32, slot: *mut c_void);
+    fn ds_slot_pool_release(device: i32, free: *mut usize) -> i32;
     fn cudaSetDevice(device: i32) -> i32;
     fn cudaDeviceSynchronize() -> i32;
     fn ds_alloc_f32(device: i32, out: *mut *mut f32, len: usize) -> i32;
@@ -550,6 +574,32 @@ impl MoeCache {
             evicted += 1;
             unsafe { ds_slot_free(device, slot as *mut c_void) };
         }
+        // Slots freed into the stream-ordered pool only return to the device
+        // once whole pool chunks are free: after essay decode filled the LFU,
+        // evicting the computed amount left 39 MiB free and 6 x 100k prompts
+        // failed their 240 MiB transients. Trim and evict until it fits.
+        if evicted > 0 {
+            loop {
+                let mut now = 0usize;
+                let status = unsafe { ds_slot_pool_release(device, &mut now) };
+                ensure!(status >= 0, "slot pool release failed ({})", -status);
+                if status == 0 || now >= bytes.saturating_add(64 << 20) || !cache.has_evictable() {
+                    break;
+                }
+                let mut more = 0;
+                while more < 8 && cache.has_evictable() {
+                    let Ok((slot, _)) = cache.evict_slot(u64::MAX) else {
+                        break;
+                    };
+                    unsafe { ds_slot_free(device, slot as *mut c_void) };
+                    more += 1;
+                }
+                if more == 0 {
+                    break;
+                }
+                evicted += more;
+            }
+        }
         if evicted > 0 && reserve_log() {
             eprintln!(
                 "reserve device={device} bytes={bytes} free={free} missing={missing} released={released} evicted={evicted} slots_left={}",
@@ -778,6 +828,10 @@ struct DeviceCache {
     stage_full: bool,
     // Side stream (+ its own scratch) for the pinned cold experts of prompt groups.
     cold_stream: *mut c_void,
+    // `DS4_CPU_EXPERTS`: cold experts being copied into slots on a side
+    // stream while the CPU serves them (key, slot, completion event).
+    promote_stream: *mut c_void,
+    promoting: Vec<(Key, usize, usize)>,
     #[cfg(feature = "recipe-prefill")]
     rank_workspace: tp2::Workspace,
     // Prompt rank shards cut from full slots: the layer's source pointers and
@@ -839,6 +893,8 @@ impl DeviceCache {
             full_uploads: ptr::null_mut(),
             stage_full: false,
             cold_stream: ptr::null_mut(),
+            promote_stream: ptr::null_mut(),
+            promoting: Vec::new(),
             #[cfg(feature = "recipe-prefill")]
             tp2_peer_dma: switch("DS4_TP2_PEER_DMA", false)?,
             #[cfg(feature = "recipe-prefill")]
@@ -1076,6 +1132,82 @@ impl DeviceCache {
     }
 
     /// Whether any slot may still be evicted (the pinned hot set never is).
+    /// Start copying a CPU-served cold expert into a slot on the promotion
+    /// stream (evicting like a miss upload). No-op if resident or in flight.
+    fn promote(&mut self, key: Key, capacity: usize, group_start: u64) -> Result<()> {
+        if self.slots.contains_key(&key)
+            || self.promoting.len() >= promote_limit()
+            || self.promoting.iter().any(|p| p.0 == key)
+        {
+            return Ok(());
+        }
+        let Some(&src) = cold_experts().get(&key) else {
+            return Ok(());
+        };
+        let mut reuse = None;
+        while self.resident_bytes + SLOT_BYTES > capacity * SLOT_BYTES && self.has_evictable() {
+            let Ok((old, bytes)) = self.evict_slot(group_start) else {
+                break;
+            };
+            if bytes == SLOT_BYTES && reuse.is_none() {
+                reuse = Some(old);
+            } else {
+                unsafe { ds_slot_free(self.device, old as *mut c_void) };
+            }
+        }
+        if self.resident_bytes + SLOT_BYTES > capacity * SLOT_BYTES {
+            if let Some(old) = reuse {
+                unsafe { ds_slot_free(self.device, old as *mut c_void) };
+            }
+            return Ok(());
+        }
+        let slot = if let Some(slot) = reuse {
+            slot as *mut c_void
+        } else {
+            let mut slot = ptr::null_mut();
+            cuda(unsafe { ds_slot_alloc(self.device, &mut slot, SLOT_BYTES) })?;
+            slot
+        };
+        let mut done = ptr::null_mut();
+        cuda(unsafe {
+            ds_promote_copy(
+                slot,
+                src as *const c_void,
+                SLOT_BYTES,
+                &mut self.promote_stream,
+                &mut done,
+            )
+        })?;
+        self.resident_bytes += SLOT_BYTES;
+        self.uploads += 1;
+        self.promoting.push((key, slot as usize, done as usize));
+        Ok(())
+    }
+
+    /// Insert the promoted experts whose copies have landed.
+    fn land_promoted(&mut self) -> Result<()> {
+        if self.promoting.is_empty() {
+            return Ok(());
+        }
+        let mut i = 0;
+        while i < self.promoting.len() {
+            let (key, slot, done) = self.promoting[i];
+            let status = unsafe { ds_promote_done(done as *mut c_void) };
+            ensure!(status >= 0, "promotion copy failed ({})", -status);
+            if status == 0 {
+                i += 1;
+                continue;
+            }
+            self.promoting.swap_remove(i);
+            self.clock += 1;
+            let stamp = self.clock;
+            self.record_access(key, None, stamp);
+            self.slots.insert(key, (slot, stamp));
+            self.mirror_slot(key, slot)?;
+        }
+        Ok(())
+    }
+
     fn has_evictable(&self) -> bool {
         self.slots.len() > self.pinned.len()
     }
@@ -2426,6 +2558,138 @@ pub(crate) fn load_cold_plan(weights: &Weights, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// `DS4_CPU_EXPERTS=1`: decode routes whose expert has no VRAM slot but a
+/// pinned cold-plan copy run on a CPU pool (the recipe's expert runtime,
+/// `DS4_CPU_EXPERTS_LIB`, dlopened) instead of being uploaded. Set by
+/// `init_cpu_experts` once the runtime is up.
+static CPU_EXPERTS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+/// `DS4_CPU_PROMOTE`: cold-expert copies in flight per device while the CPU
+/// serves them (0 = never promote; default 4).
+fn promote_limit() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("DS4_CPU_PROMOTE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4)
+    })
+}
+
+/// Tokens per CPU job when the CPU expert runtime is up (0 = off).
+fn cpu_experts_max_t() -> usize {
+    CPU_EXPERTS.get().copied().unwrap_or(0)
+}
+
+fn parse_cpus(text: &str) -> Result<Vec<i32>> {
+    let mut cpus = Vec::new();
+    for part in text.split(',').filter(|p| !p.is_empty()) {
+        if let Some((a, b)) = part.split_once('-') {
+            cpus.extend(a.trim().parse::<i32>()?..=b.trim().parse::<i32>()?);
+        } else {
+            cpus.push(part.trim().parse()?);
+        }
+    }
+    Ok(cpus)
+}
+
+/// Start the CPU expert runtime and register every backbone layer's cold
+/// experts (pointers into the pinned full-slot copies).
+pub(crate) fn init_cpu_experts() -> Result<()> {
+    if std::env::var("DS4_CPU_EXPERTS").as_deref() != Ok("1") {
+        return Ok(());
+    }
+    let lib = std::env::var("DS4_CPU_EXPERTS_LIB")
+        .unwrap_or_else(|_| "/cpuexp/libcpuexp_rt.so".into());
+    let cpus = parse_cpus(
+        &std::env::var("DS4_CPU_EXPERTS_CPUS").unwrap_or_else(|_| "0-4,6-10,12-16,18-22".into()),
+    )?;
+    let max_t: i32 = std::env::var("DS4_CPU_EXPERTS_MAX_T")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(128);
+    let prec: i32 = std::env::var("DS4_CPU_EXPERTS_PREC")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2);
+    let path = std::ffi::CString::new(lib.clone())?;
+    let status =
+        unsafe { ds_cpuexp_init(path.as_ptr(), cpus.as_ptr(), cpus.len() as i32, max_t, prec) };
+    ensure!(status == 0, "cpu experts: init failed ({status}) from {lib}");
+    let cold = cold_experts();
+    const T: usize = HIDDEN * INTER * 3 / 8;
+    let mut layers = 0;
+    let mut experts = 0;
+    for layer in 0..64 {
+        let mut table = vec![ptr::null::<c_void>(); EXPERTS * 9];
+        let mut any = false;
+        for e in 0..EXPERTS {
+            let Some(&base) = cold.get(&Key(Layer::Backbone(layer), e, SlotFormat::Full)) else {
+                continue;
+            };
+            any = true;
+            // Full-slot layout: w1, w2, w3 trellis, then w1.suh (H), w1.svh (I),
+            // w2.suh (I), w2.svh (H), w3.suh (H), w3.svh (I).
+            let o = [
+                0,
+                2 * T,
+                T,
+                3 * T,
+                3 * T + 2 * HIDDEN,
+                3 * T + 2 * HIDDEN + 2 * INTER + 2 * INTER + 2 * HIDDEN,
+                3 * T + 4 * HIDDEN + 4 * INTER + 2 * HIDDEN,
+                3 * T + 2 * HIDDEN + 2 * INTER,
+                3 * T + 2 * HIDDEN + 4 * INTER,
+            ];
+            for (i, off) in o.into_iter().enumerate() {
+                table[e * 9 + i] = (base + off) as *const c_void;
+            }
+        }
+        if !any {
+            continue;
+        }
+        let n = unsafe { ds_cpuexp_register(layer as i32, EXPERTS as i32, table.as_ptr()) };
+        ensure!(n > 0, "cpu experts: registering layer {layer} failed ({n})");
+        layers += 1;
+        experts += n as usize;
+    }
+    eprintln!(
+        "cpu experts: runtime up on {} cpus, prec {prec}, max T {max_t}; {experts} experts in {layers} layers",
+        cpus.len()
+    );
+    CPU_EXPERTS
+        .set(max_t as usize)
+        .map_err(|_| anyhow::anyhow!("cpu experts initialised twice"))?;
+    Ok(())
+}
+
+/// Log the CPU expert runtime counters (jobs, rescues, rows, experts, busy,
+/// max, errors, degraded) at most every 30 s.
+fn cpu_experts_report() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = START.get_or_init(std::time::Instant::now).elapsed().as_secs();
+    let last = LAST.load(Relaxed);
+    if now < last + 30 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let mut s = [0u64; 8];
+    if unsafe { ds_cpuexp_stats(s.as_mut_ptr(), 8) } == 0 {
+        eprintln!(
+            "cpu experts: jobs {} rescues {} rows {} experts {} mean {:.0} us max {:.0} us errors {} degraded {}",
+            s[0],
+            s[1],
+            s[2],
+            s[3],
+            s[4] as f64 / s[0].max(1) as f64 / 1e3,
+            s[5] as f64 / 1e3,
+            s[6],
+            s[7]
+        );
+    }
+}
+
 /// Byte layout of one device's resident decode descriptors.
 struct DescLayout {
     packed: usize,
@@ -2694,9 +2958,77 @@ fn forward_resident<const E: usize, const K: usize>(
     let uploads_before =
         rt.moe_cache.device(primary_id)?.uploads + rt.moe_cache.device(peer_id)?.uploads;
     let mut queries = 0;
+    // `DS4_CPU_EXPERTS`: routes whose expert has no slot on its device but a
+    // pinned cold copy go to the CPU pool; the builders skip them (no slot).
+    let cpu_slot = match layer {
+        Layer::Backbone(index) if batch <= cpu_experts_max_t() => Some(index),
+        _ => None,
+    };
+    let mut cpu_routes: Vec<&Route> = Vec::new();
+    if cpu_slot.is_some() {
+        for device in [primary_id, peer_id] {
+            if parallel || device == primary_id {
+                cuda(unsafe { cudaSetDevice(device) })?;
+                let landed = rt.moe_cache.device(device)?.land_promoted();
+                cuda(unsafe { cudaSetDevice(primary_id) })?;
+                landed?;
+            }
+        }
+        let cold = cold_experts();
+        let swapped = matches!(layer, Layer::Backbone(l) if rt.swapped_roles(l));
+        for r in &routes {
+            let device = if !parallel || (on_primary(r.expert) != swapped) {
+                primary_id
+            } else {
+                peer_id
+            };
+            let key = layer.full(r.expert);
+            if !rt.moe_cache.device(device)?.slots.contains_key(&key) && cold.contains_key(&key) {
+                cpu_routes.push(r);
+            }
+        }
+    }
+    if let (Some(slot), false) = (cpu_slot, cpu_routes.is_empty()) {
+        let mut ordered = cpu_routes.clone();
+        ordered.sort_by_key(|r| (r.expert, r.token));
+        let mut jobs = Vec::new();
+        let mut tok = Vec::with_capacity(ordered.len());
+        let mut w = Vec::with_capacity(ordered.len());
+        for (i, r) in ordered.iter().enumerate() {
+            if i == 0 || ordered[i - 1].expert != r.expert {
+                jobs.extend([r.expert as i32, i as i32, 0]);
+            }
+            let n = jobs.len();
+            jobs[n - 1] += 1;
+            tok.push(r.token as i32);
+            w.push(half::f16::from_f32(r.weight).to_f32());
+        }
+        cuda(unsafe {
+            ds_cpuexp_submit(
+                slot as i32,
+                batch as i32,
+                jobs.as_ptr(),
+                (jobs.len() / 3) as i32,
+                tok.as_ptr(),
+                w.as_ptr(),
+                tok.len() as i32,
+                x.as_ptr(),
+                primary_id,
+            )
+        })?;
+        cpu_experts_report();
+    }
+    // Promotions run after this layer's kernels are queued and may only evict
+    // slots this layer did not touch (stamps up to these clocks).
+    let promote_starts = (
+        rt.moe_cache.device(primary_id)?.clock,
+        if parallel { rt.moe_cache.device(peer_id)?.clock } else { 0 },
+    );
     let (local, remote): (Vec<&Route>, Vec<&Route>) = routes
         .iter()
+        .filter(|r| !cpu_routes.iter().any(|c| std::ptr::eq(*c, *r)))
         .partition(|r| !parallel || primary_has(rt, layer, r.expert));
+    let skip_cold = i32::from(!cpu_routes.is_empty());
     for (device, part, parity, staged, jb, rw, ct) in [(
         primary_id,
         &local,
@@ -2758,7 +3090,7 @@ fn forward_resident<const E: usize, const K: usize>(
             jb,
             rw,
             ct,
-            0,
+            skip_cold,
             ptr::null_mut(),
         )?;
         dispatch_sync(rt, &format!("resident: build on device {device}"))?;
@@ -2856,6 +3188,63 @@ fn forward_resident<const E: usize, const K: usize>(
     let _finish_range = crate::runtime::phase::range(c"res_finish");
     drop(peer_work);
     dispatch_sync(rt, "resident: peer end")?;
+    if let (Some(slot), false) = (cpu_slot, cpu_routes.is_empty()) {
+        let mut seen = vec![false; batch];
+        let rows: Vec<i32> = cpu_routes
+            .iter()
+            .map(|r| {
+                let first = !std::mem::replace(&mut seen[r.token], true);
+                ((r.token * K + r.rank) as i32) | if first { i32::MIN } else { 0 }
+            })
+            .collect();
+        cuda(unsafe {
+            ds_cpuexp_combine(
+                slot as i32,
+                rows.as_ptr(),
+                rows.len() as i32,
+                K as i32,
+                weighted.as_mut_ptr(),
+            )
+        })?;
+        dispatch_sync(rt, "resident: cpu experts")?;
+        if promote_limit() > 0 {
+            let swapped = matches!(layer, Layer::Backbone(l) if rt.swapped_roles(l));
+            for (device, group_start) in [(primary_id, promote_starts.0), (peer_id, promote_starts.1)] {
+                if device == peer_id && !parallel {
+                    continue;
+                }
+                let keys: Vec<Key> = {
+                    let cache = rt.moe_cache.device(device)?;
+                    let mut keys: Vec<Key> = cpu_routes
+                        .iter()
+                        .filter(|r| {
+                            !parallel || (on_primary(r.expert) != swapped) == (device == primary_id)
+                        })
+                        .map(|r| layer.full(r.expert))
+                        .filter(|k| !cache.promoting.iter().any(|p| p.0 == *k))
+                        .collect();
+                    keys.sort_unstable();
+                    keys.dedup();
+                    keys.truncate(promote_limit().saturating_sub(cache.promoting.len()));
+                    keys
+                };
+                if keys.is_empty() {
+                    continue;
+                }
+                cuda(unsafe { cudaSetDevice(device) })?;
+                let result = (|| -> Result<()> {
+                    let cache = rt.moe_cache.device(device)?;
+                    let capacity = cache.capacity(SLOT_BYTES)?;
+                    for key in keys {
+                        cache.promote(key, capacity, group_start)?;
+                    }
+                    Ok(())
+                })();
+                cuda(unsafe { cudaSetDevice(primary_id) })?;
+                result?;
+            }
+        }
+    }
     cuda(unsafe {
         ds_moe_finish(
             weighted.as_ptr(),

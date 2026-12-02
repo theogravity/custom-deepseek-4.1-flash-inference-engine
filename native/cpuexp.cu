@@ -1,0 +1,262 @@
+// CPU execution of decode routes whose expert has no VRAM slot
+// (`DS4_CPU_EXPERTS=1`). The CPU side is the recipe's expert runtime
+// (`cpuexp/build/libcpuexp_rt.so`, MIT, built for this host's CPU), loaded with
+// dlopen. It computes EXL3 MUL1 experts from the pinned cold-plan copies with
+// AVX-512, next to the weights, so only activations and results cross PCIe.
+//
+// Protocol (the recipe's mailbox, cpuexp_mbox.h): the host writes the job
+// header, compact rows and weights; a publish kernel converts the MoE input to
+// fp16 into the mailbox and raises ready[slot] with a system-scope release; the
+// pool computes and raises done[slot]. The owner stream waits on done with a
+// stream memop and a combine kernel writes the per-token result into the
+// first cold route row of each token (zeroing the token's other cold rows).
+#include <cuda.h>
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
+#include <dlfcn.h>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+namespace {
+
+constexpr int H = 5120, I = 2304;
+constexpr int MAX_SLOTS = 128, MAX_JOBS = 512, MAX_ROWS = 768, MAX_T = 128, DONE_STRIDE = 16;
+
+struct CeJobEnt {
+    int32_t e, row0, m, pad;
+};
+struct CeHdr {
+    uint32_t slot, n_jobs, R, T;
+    float limit;
+    uint32_t res_sel, status, t_pub_lo, t_pub_hi, seq;
+    uint32_t pad[6];
+    CeJobEnt jobs[MAX_JOBS];
+};
+struct CeCfg {
+    int32_t H, I, max_T, max_rows, prec, rank, ks_gu, ks_d, log_s, pfd, mwaitx, mwait_hint;
+    int64_t spin_ns, lead_short_ns, lead_long_ns, wd_claim_ns, wd_run_ns, wd_poll_ns;
+    int32_t sched, prof_every, pf_lines, hilo_max_m, g1, g3, kch_kb, barrier;
+    int64_t reserved[4];
+};
+struct CeExpertDesc {
+    const void *g_tr, *u_tr, *d_tr, *g_suh, *g_svh, *u_suh, *u_svh, *d_suh, *d_svh;
+};
+
+using CreateFn = void *(*)(void *, size_t, const CeCfg *, const int *, int);
+using RegisterFn = int (*)(void *, int, int, const CeExpertDesc *, int);
+using SizeFn = int (*)();
+using OffsetFn = size_t (*)(int, int, int);
+using StatsFn = void (*)(void *, uint64_t *, int);
+using DegradedFn = int (*)(void *);
+typedef CUresult (*ValueFn)(CUstream, CUdeviceptr, cuuint32_t, unsigned int);
+
+struct State {
+    void *lib = nullptr, *rt = nullptr;
+    uint8_t *mbox = nullptr;
+    size_t off[9] = {};
+    int max_T = 0;
+    RegisterFn reg = nullptr;
+    StatsFn stats = nullptr;
+    DegradedFn degraded = nullptr;
+    ValueFn wait = nullptr, write = nullptr;
+    uint32_t seq[MAX_SLOTS] = {};
+} g;
+
+enum { O_READY, O_DONE, O_HDR, O_TOK, O_W, O_X, O_RES0, O_RES1, O_TOTAL };
+
+__device__ __forceinline__ void st_release_sys(uint32_t *p, uint32_t v) {
+    asm volatile("st.release.sys.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
+}
+
+// x (f32, T x H, device) -> mailbox fp16; the last CTA raises ready[slot].
+__global__ void publish(const float *x, __half *dst, int n, uint32_t *ready, unsigned *arrive) {
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x)
+        dst[i] = __float2half(x[i]);
+    __threadfence_system();
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        if (atomicAdd(arrive, 1u) == gridDim.x - 1) {
+            *arrive = 0;
+            __threadfence_system();
+            st_release_sys(ready, 1u);
+        }
+    }
+}
+
+// Cold route rows: bit 31 = the token's first cold row (gets the CPU sum),
+// bits 0..30 = destination row (token * K + rank) of `weighted`.
+struct CombineRows {
+    int n;
+    int rows[MAX_ROWS];
+};
+__global__ void combine(const __grid_constant__ CombineRows list, const uint8_t *mbox, size_t res0,
+                        size_t res1, size_t hdr_off, int top_k, float *weighted) {
+    const int r = blockIdx.y;
+    if (r >= list.n) return;
+    const int code = list.rows[r];
+    const int row = code & 0x7fffffff;
+    float *out = weighted + size_t(row) * H;
+    const int i = 4 * (blockIdx.x * blockDim.x + threadIdx.x);
+    if (i >= H) return;
+    if (code >= 0) {
+        *reinterpret_cast<float4 *>(out + i) = make_float4(0.f, 0.f, 0.f, 0.f);
+        return;
+    }
+    const CeHdr *hdr = reinterpret_cast<const CeHdr *>(mbox + hdr_off);
+    const uint32_t sel = *reinterpret_cast<const volatile uint32_t *>(&hdr->res_sel);
+    const float *res = reinterpret_cast<const float *>(mbox + (sel ? res1 : res0)) + size_t(row / top_k) * H;
+    *reinterpret_cast<float4 *>(out + i) = __ldcv(reinterpret_cast<const float4 *>(res + i));
+}
+
+unsigned *g_arrive[8] = {};
+
+}  // namespace
+
+extern "C" int ds_cpuexp_init(const char *path, const int *cpus, int ncpus, int max_T, int prec) {
+    if (g.rt) return 0;
+    g.lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!g.lib) {
+        fprintf(stderr, "cpuexp: dlopen %s: %s\n", path, dlerror());
+        return -1;
+    }
+    auto sym = [](const char *n) { return dlsym(g.lib, n); };
+    auto cfg_size = (SizeFn)sym("cert_cfg_size");
+    auto desc_size = (SizeFn)sym("cert_desc_size");
+    auto hdr_size = (SizeFn)sym("cert_hdr_size");
+    auto version = (SizeFn)sym("cert_version");
+    auto offset = (OffsetFn)sym("cert_mbox_offset");
+    auto create = (CreateFn)sym("cert_create");
+    g.reg = (RegisterFn)sym("cert_register_slot");
+    g.stats = (StatsFn)sym("cert_stats");
+    g.degraded = (DegradedFn)sym("cert_degraded");
+    if (!cfg_size || !desc_size || !hdr_size || !version || !offset || !create || !g.reg || !g.stats || !g.degraded) {
+        fprintf(stderr, "cpuexp: missing symbols in %s\n", path);
+        return -2;
+    }
+    if (version() != 2 || cfg_size() != int(sizeof(CeCfg)) || desc_size() != int(sizeof(CeExpertDesc)) ||
+        hdr_size() != int(sizeof(CeHdr))) {
+        fprintf(stderr, "cpuexp: ABI mismatch (version %d cfg %d desc %d hdr %d)\n", version(), cfg_size(),
+                desc_size(), hdr_size());
+        return -3;
+    }
+    if (max_T < 1 || max_T > MAX_T) return -4;
+    g.max_T = max_T;
+    for (int i = 0; i < 9; ++i) g.off[i] = offset(H, max_T, i);
+    void *mbox = nullptr;
+    if (cudaHostAlloc(&mbox, g.off[O_TOTAL], cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) return -5;
+    memset(mbox, 0, g.off[O_TOTAL]);
+    g.mbox = static_cast<uint8_t *>(mbox);
+    cudaDriverEntryPointQueryResult q;
+    void *fw = nullptr, *fr = nullptr;
+    if (cudaGetDriverEntryPointByVersion("cuStreamWaitValue32", &fw, 12000, cudaEnableDefault, &q) != cudaSuccess ||
+        !fw ||
+        cudaGetDriverEntryPointByVersion("cuStreamWriteValue32", &fr, 12000, cudaEnableDefault, &q) != cudaSuccess ||
+        !fr)
+        return -6;
+    g.wait = (ValueFn)fw;
+    g.write = (ValueFn)fr;
+    CeCfg c{};
+    c.H = H; c.I = I; c.max_T = max_T; c.max_rows = MAX_ROWS; c.prec = prec; c.rank = 0;
+    c.pfd = 8; c.mwaitx = 1; c.mwait_hint = 0xF0;
+    c.spin_ns = 50'000'000; c.lead_short_ns = 1'000; c.lead_long_ns = 50'000;
+    c.wd_claim_ns = 50'000'000; c.wd_run_ns = 250'000'000; c.wd_poll_ns = 1'000'000;
+    c.sched = 1; c.prof_every = 0; c.pf_lines = 2048; c.hilo_max_m = 2; c.g1 = 1; c.g3 = 0; c.kch_kb = 24; c.barrier = 2;
+    g.rt = create(mbox, g.off[O_TOTAL], &c, cpus, ncpus);
+    return g.rt ? 0 : -7;
+}
+
+// table: n_exp entries of 9 pointers (NULL trellis = not host-resident).
+extern "C" int ds_cpuexp_register(int slot, int n_exp, const void *const *table) {
+    if (!g.rt) return -1;
+    return g.reg(g.rt, slot, n_exp, reinterpret_cast<const CeExpertDesc *>(table), 0);
+}
+
+// Host part of a job: header, compact rows (expert-major) and weights. jobs:
+// n_jobs x (expert, first row, rows). Must be called only after the previous
+// job's done flag was consumed on the GPU (stream order guarantees it here).
+extern "C" int ds_cpuexp_submit(int slot, int T, const int *jobs, int n_jobs, const int *tok, const float *w,
+                                int R, const float *x, int device) {
+    if (!g.rt || slot < 0 || slot >= MAX_SLOTS || T < 1 || T > g.max_T || n_jobs < 1 || n_jobs > MAX_JOBS || R < 1 ||
+        R > MAX_ROWS || device < 0 || device >= 8)
+        return int(cudaErrorInvalidValue);
+    CeHdr *hdr = reinterpret_cast<CeHdr *>(g.mbox + g.off[O_HDR]);
+    for (int j = 0; j < n_jobs; ++j) hdr->jobs[j] = CeJobEnt{jobs[3 * j], jobs[3 * j + 1], jobs[3 * j + 2], 0};
+    memcpy(g.mbox + g.off[O_TOK], tok, sizeof(int) * R);
+    memcpy(g.mbox + g.off[O_W], w, sizeof(float) * R);
+    hdr->slot = uint32_t(slot);
+    hdr->n_jobs = uint32_t(n_jobs);
+    hdr->R = uint32_t(R);
+    hdr->T = uint32_t(T);
+    hdr->limit = 10.f;
+    hdr->seq = ++g.seq[slot];
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (!g_arrive[device]) {
+        if (cudaMalloc(&g_arrive[device], sizeof(unsigned)) != cudaSuccess) return int(cudaErrorMemoryAllocation);
+        if (cudaMemset(g_arrive[device], 0, sizeof(unsigned)) != cudaSuccess) return int(cudaGetLastError());
+    }
+    const int n = T * H;
+    const int blocks = (n + 4095) / 4096 < 16 ? (n + 4095) / 4096 : 16;
+    publish<<<blocks, 256>>>(x, reinterpret_cast<__half *>(g.mbox + g.off[O_X]), n,
+                             reinterpret_cast<uint32_t *>(g.mbox + g.off[O_READY]) + slot, g_arrive[device]);
+    return int(cudaGetLastError());
+}
+
+// Wait for the pool on the current device's legacy stream, reset the flag,
+// then write the results into `weighted` (rows as in CombineRows).
+extern "C" int ds_cpuexp_combine(int slot, const int *rows, int n, int top_k, float *weighted) {
+    if (!g.rt || n < 1 || n > MAX_ROWS) return int(cudaErrorInvalidValue);
+    const CUdeviceptr done = CUdeviceptr(g.mbox + g.off[O_DONE] + size_t(slot) * DONE_STRIDE * 4);
+    if (g.wait(CU_STREAM_LEGACY, done, 1u, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return 9001;
+    if (g.write(CU_STREAM_LEGACY, done, 0u, CU_STREAM_WRITE_VALUE_DEFAULT) != CUDA_SUCCESS) return 9002;
+    CombineRows list;
+    list.n = n;
+    memcpy(list.rows, rows, sizeof(int) * n);
+    combine<<<dim3(H / 4 / 256, n), 256>>>(list, g.mbox, g.off[O_RES0], g.off[O_RES1], g.off[O_HDR], top_k,
+                                           weighted);
+    return int(cudaGetLastError());
+}
+
+// stats: jobs, rescues, rows, experts, busy_ns, max_ns, errors, degraded (first 8 of the runtime's).
+extern "C" int ds_cpuexp_stats(uint64_t *out, int n) {
+    if (!g.rt) return -1;
+    uint64_t all[32] = {};
+    g.stats(g.rt, all, 27);
+    for (int i = 0; i < n && i < 27; ++i) out[i] = all[i];
+    return 0;
+}
+
+// Promotion of a CPU-served cold expert into a VRAM slot off the critical
+// path: the copy runs on a side stream after everything already queued on the
+// device's legacy stream (the slot may be a just-evicted one that queued
+// kernels still read), and `*done` completes when the slot holds the expert.
+extern "C" int ds_promote_copy(void *dst, const void *src, size_t bytes, void **stream, void **done) {
+    if (!*stream) {
+        cudaStream_t s;
+        if (cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) != cudaSuccess) return int(cudaGetLastError());
+        *stream = s;
+    }
+    cudaStream_t s = static_cast<cudaStream_t>(*stream);
+    cudaEvent_t before, after;
+    if (cudaEventCreateWithFlags(&before, cudaEventDisableTiming) != cudaSuccess) return int(cudaGetLastError());
+    if (cudaEventCreateWithFlags(&after, cudaEventDisableTiming) != cudaSuccess) return int(cudaGetLastError());
+    cudaEventRecord(before, cudaStreamLegacy);
+    cudaStreamWaitEvent(s, before, 0);
+    cudaEventDestroy(before);
+    cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, s);
+    cudaEventRecord(after, s);
+    *done = after;
+    return int(cudaGetLastError());
+}
+
+// 1 = finished (the event is destroyed), 0 = still running, < 0 = error.
+extern "C" int ds_promote_done(void *done) {
+    const cudaError_t e = cudaEventQuery(static_cast<cudaEvent_t>(done));
+    if (e == cudaErrorNotReady) {
+        cudaGetLastError();
+        return 0;
+    }
+    if (e != cudaSuccess) return -int(e);
+    cudaEventDestroy(static_cast<cudaEvent_t>(done));
+    return 1;
+}

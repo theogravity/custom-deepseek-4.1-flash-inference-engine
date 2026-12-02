@@ -637,6 +637,7 @@ impl Runtime {
             if !path.is_empty() {
                 crate::moe::load_cold_plan(&rt.weights, &path)?;
                 crate::moe::load_hot_set(&mut rt)?;
+                crate::moe::init_cpu_experts()?;
             }
         }
         for dev in devices {
