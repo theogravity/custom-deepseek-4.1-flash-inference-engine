@@ -2368,7 +2368,6 @@ mod tests {
             Some(&Arc::downgrade(&pool)),
             510 << 20,
             8 << 20,
-            true,
         )?;
         assert!(available > 10 << 20);
         assert_eq!(pool.lock().unwrap().elements, 0);

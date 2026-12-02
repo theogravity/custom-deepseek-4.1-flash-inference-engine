@@ -81,7 +81,7 @@ struct RoutedRow {
 
 unsafe extern "C" {
     fn ds_moe_error(error: i32) -> *const c_char;
-    fn ds_moe_cache_phase_bytes(device: i32, bytes: *mut usize, cache_budget: bool) -> i32;
+    fn ds_moe_cache_bytes(device: i32, bytes: *mut usize) -> i32;
     fn ds_moe_free_bytes(device: i32, bytes: *mut usize) -> i32;
     fn ds_moe_transient_bytes(device: i32, bytes: *mut usize) -> i32;
     fn cudaGetDevice(device: *mut i32) -> i32;
@@ -561,7 +561,6 @@ pub(crate) fn reclaim_rank_headroom(
     pool: Option<&IdlePool>,
     free: usize,
     slot: usize,
-    cache_budget: bool,
 ) -> Result<usize> {
     let missing = (expert_headroom() + slot).saturating_sub(free);
     if missing > 0 {
@@ -573,7 +572,7 @@ pub(crate) fn reclaim_rank_headroom(
                 > 0
             {
                 let mut measured = 0;
-                cuda(unsafe { ds_moe_cache_phase_bytes(device, &mut measured, cache_budget) })?;
+                cuda(unsafe { ds_moe_cache_bytes(device, &mut measured) })?;
                 return Ok(measured);
             }
         }
@@ -1490,8 +1489,7 @@ impl DeviceCache {
     fn capacity(&mut self, slot_bytes: usize) -> Result<usize> {
         let mut free = 0;
         let t = crate::runtime::phase::start();
-        let cache_budget = crate::runtime::scratch_mode() != crate::runtime::ScratchMode::Hybrid || self.scratch_phase.warm();
-        cuda(unsafe { ds_moe_cache_phase_bytes(self.device, &mut free, cache_budget) })?;
+        cuda(unsafe { ds_moe_cache_bytes(self.device, &mut free) })?;
         crate::runtime::phase::add(crate::runtime::phase::CAP_FREE, t);
         let t = crate::runtime::phase::start();
         let before = free;
@@ -1509,7 +1507,7 @@ impl DeviceCache {
         #[cfg(not(feature = "recipe-prefill"))]
         let reclaim = true;
         if reclaim {
-            free = reclaim_rank_headroom(self.device, self.idle_pool.as_ref(), free, slot_bytes, cache_budget)?;
+            free = reclaim_rank_headroom(self.device, self.idle_pool.as_ref(), free, slot_bytes)?;
         }
         if free != before {
             crate::runtime::phase::count(crate::runtime::phase::CAP_RECLAIMED);
