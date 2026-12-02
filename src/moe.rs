@@ -617,6 +617,9 @@ impl MoeCache {
             }
         })
     }
+    pub(crate) fn recover_plain(&mut self, device: i32, bytes: usize, resource: &'static str) -> Result<()> {
+        self.device(device)?.recover_allocation(resource, bytes, u64::MAX)
+    }
     /// Make room before an uncached dense projection uploads its resident
     /// weight and conversion buffers. Freeing a slot waits for pending uses.
     pub fn reserve(&mut self, device: i32, bytes: usize) -> Result<()> {
@@ -628,6 +631,13 @@ impl MoeCache {
         let mut free = 0;
         cuda(unsafe { ds_moe_free_bytes(device, &mut free) })?;
         let missing = bytes.saturating_add(64 << 20).saturating_sub(free);
+        if missing > 0 && crate::runtime::async_transients() {
+            // Slot frees can remain in the CUDA pool. Only measured physical
+            // bytes can satisfy a caller that subsequently uses cudaMalloc.
+            return self.device(device)?.release_pressure(
+                "plain-reservation", bytes.saturating_add(64 << 20), missing, u64::MAX,
+            );
+        }
         let mut released = 0;
         if missing > 0 {
             if let Some(pool) = pool {
@@ -1116,6 +1126,16 @@ impl DeviceCache {
         bytes: usize,
         group_start: u64,
     ) -> Result<()> {
+        self.release_pressure(resource, bytes, bytes, group_start)
+    }
+
+    fn release_pressure(
+        &mut self,
+        resource: &'static str,
+        bytes: usize,
+        reclaim_bytes: usize,
+        group_start: u64,
+    ) -> Result<()> {
         let before = self.slots.len();
         let mut original = 0;
         cuda(unsafe { cudaGetDevice(&mut original) })?;
@@ -1124,7 +1144,7 @@ impl DeviceCache {
             if let Some(pool) = self.idle_pool.as_ref().and_then(|p| p.upgrade()) {
                 pool.lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .reclaim(bytes);
+                    .reclaim(reclaim_bytes);
             }
             // The pool may hold fragmented chunks. Re-measure physical bytes
             // after each batch. The initial slot count bounds the whole pass.
@@ -1164,7 +1184,8 @@ impl DeviceCache {
         })();
         let restore = cuda(unsafe { cudaSetDevice(original) });
         let result = result.and(restore);
-        eprintln!("MoE allocation OOM resource={resource} device={} requested_bytes={bytes} evicted_slots={} recovery={}",
+        let trigger = if resource == "plain-reservation" { "reservation" } else { "OOM" };
+        eprintln!("MoE allocation {trigger} resource={resource} device={} requested_bytes={bytes} evicted_slots={} recovery={}",
             self.device, before - self.slots.len(), if result.is_ok() { "retry" } else { "failed" });
         result
     }

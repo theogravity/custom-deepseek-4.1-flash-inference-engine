@@ -37,6 +37,8 @@ const INDEX_BYTES: usize = INDEX_DIM + 4;
 unsafe extern "C" {
     fn ds4_attn_zero(dev: i32, dst: *mut f32, len: usize) -> i32;
     #[cfg(feature = "flashinfer-prefill")]
+    fn ds4_attn_flash_bytes_heads(pos: i32, batch: i32, compressed_rows: i32, width: i32, heads: i32) -> usize;
+    #[cfg(all(test, feature = "flashinfer-prefill"))]
     fn ds4_attn_flash_bytes(pos: i32, batch: i32, compressed_rows: i32, width: i32) -> usize;
     #[cfg(feature = "flashinfer-prefill")]
     fn ds4_attn_flash(
@@ -159,6 +161,7 @@ unsafe extern "C" {
     fn ds4_attn_sparse_bytes(fast: i32, span: i32, width: i32, batch: i32) -> usize;
     fn ds4_attn_capacity(buf: *mut c_void) -> usize;
     fn ds4_attn_growth(buf: *mut c_void, bytes: usize) -> usize;
+    fn ds4_attn_prepare_buffer(dev: i32, cache: *mut c_void, capacity: usize, preserve: usize, malloc_oom: *mut i32) -> i32;
     fn ds4_attn_prepare_tail(dev: i32, cache: *mut c_void, old: usize, bytes: usize) -> i32;
     fn ds4_attn_pool_pairs(
         dev: i32,
@@ -391,21 +394,20 @@ impl GpuBuffer {
         unsafe { ds4_attn_data(self.ptr.as_ptr()).cast() }
     }
 
-    fn reserve_growth(&self, cache: &mut crate::moe::MoeCache, bytes: usize) -> Result<()> {
-        let growth = unsafe { ds4_attn_growth(self.ptr.as_ptr(), bytes) };
-        if growth != 0 {
-            cache.reserve(self.device, growth)?;
-        }
-        Ok(())
+    fn prepare(&self, cache: &mut crate::moe::MoeCache, capacity: usize, preserve: usize, op: &'static str) -> Result<()> {
+        cache.reserve(self.device, capacity)?;
+        prepare_buffer(
+            |oom| unsafe {
+                ds4_attn_prepare_buffer(self.device, self.ptr.as_ptr(), capacity, preserve, oom)
+            },
+            || cache.recover_plain(self.device, capacity, op),
+            op,
+        )
     }
-    fn writable(&self, cache: &mut crate::moe::MoeCache, bytes: usize) -> Result<()> {
-        let growth = unsafe { ds4_attn_growth(self.ptr.as_ptr(), bytes) };
-        if growth != 0 {
-            cache.reserve(self.device, growth)?;
-            state_allocation(
-                unsafe { ds4_attn_prepare_tail(self.device, self.ptr.as_ptr(), 0, growth) },
-                "allocating session index workspace",
-            )?;
+    fn writable(&self, cache: &mut crate::moe::MoeCache, bytes: usize, op: &'static str) -> Result<()> {
+        let capacity = unsafe { ds4_attn_growth(self.ptr.as_ptr(), bytes) };
+        if capacity != 0 {
+            self.prepare(cache, capacity, 0, op)?;
         }
         Ok(())
     }
@@ -427,6 +429,22 @@ impl GpuBuffer {
         Ok(())
     }
 }
+// Only a failed cudaMalloc leaves all work unsubmitted. A copy failure may
+// report the same CUDA status; propagate it without replaying the copy.
+fn prepare_buffer(
+    mut allocate: impl FnMut(&mut i32) -> i32,
+    recover: impl FnOnce() -> Result<()>,
+    op: &'static str,
+) -> Result<()> {
+    let mut malloc_oom = 0;
+    let mut rc = allocate(&mut malloc_oom);
+    if malloc_oom != 0 {
+        recover()?;
+        rc = allocate(&mut malloc_oom);
+    }
+    state_allocation(rc, op)
+}
+
 impl Drop for GpuBuffer {
     fn drop(&mut self) {
         unsafe { ds4_attn_buffer_free(self.device, self.ptr.as_ptr()) }
@@ -646,11 +664,7 @@ impl Rows {
         let capacity = unsafe { ds4_attn_capacity(buf.ptr.as_ptr()) };
         if capacity < len {
             let target = len.max(self.max_bytes.min(len + len / 2)).max(len);
-            cache.reserve(peer, target - capacity)?;
-            state_allocation(
-                unsafe { ds4_attn_prepare_tail(peer, buf.ptr.as_ptr(), *synced, target - *synced) },
-                "growing peer compressed rows",
-            )?;
+            buf.prepare(cache, target, *synced, "growing peer compressed rows")?;
         }
         if *synced < len {
             let dst = unsafe { ds4_attn_data(buf.ptr.as_ptr()).cast::<u8>().add(*synced) };
@@ -690,12 +704,13 @@ impl Rows {
         // allocation. Reserve the complete new buffer while the old one lives.
         if capacity > current {
             if let Some(cache) = cache {
-                cache.reserve(dev, capacity)?;
+                buf.prepare(cache, capacity, *old, "growing compressed GPU rows")?;
+            } else {
+                state_allocation(
+                    unsafe { ds4_attn_prepare_tail(dev, buf.ptr.as_ptr(), *old, capacity - *old) },
+                    "growing compressed GPU rows",
+                )?;
             }
-            state_allocation(
-                unsafe { ds4_attn_prepare_tail(dev, buf.ptr.as_ptr(), *old, capacity - *old) },
-                "growing compressed GPU rows",
-            )?;
         }
         if self.writer.is_none() && *old < self.packed.len() {
             let extra = &self.packed[*old..];
@@ -826,7 +841,7 @@ impl Window {
             }
             let ring = GpuBuffer::new(dev)?;
             if let Some(cache) = cache {
-                ring.reserve_growth(cache, 2 * WINDOW * DIM * size_of::<u16>())?;
+                ring.writable(cache, 2 * WINDOW * DIM * size_of::<u16>(), "attention-window")?;
             }
             let rows = self.next_pos.min(WINDOW - 1);
             require_state!(
@@ -1354,7 +1369,7 @@ fn device_freqs(
         let host: Vec<_> = (pos..pos + n)
             .map(|i| rotary_freqs(i, compressed))
             .collect();
-        freqs.reserve_growth(&mut rt.moe_cache, std::mem::size_of_val(host.as_slice()))?;
+        freqs.writable(&mut rt.moe_cache, std::mem::size_of_val(host.as_slice()), "rotary-frequencies")?;
         freqs.write(&host)?;
         (*p, *len) = (pos, n);
     }
@@ -1737,7 +1752,7 @@ fn scratch(rt: &mut Runtime, bytes: usize) -> Result<*mut c_void> {
         Entry::Occupied(e) => e.into_mut(),
         Entry::Vacant(e) => e.insert(GpuBuffer::new(rt.device)?),
     };
-    buf.reserve_growth(&mut rt.moe_cache, bytes)?;
+    buf.writable(&mut rt.moe_cache, bytes, "attention-workspace")?;
     Ok(buf.ptr.as_ptr())
 }
 
@@ -1766,7 +1781,7 @@ fn select(
                 Entry::Occupied(e) => e.into_mut(),
                 Entry::Vacant(e) => e.insert(GpuBuffer::new(rt.device)?),
             };
-            ids.writable(&mut rt.moe_cache, n * state.width * size_of::<i32>())?;
+            ids.writable(&mut rt.moe_cache, n * state.width * size_of::<i32>(), "index-candidates")?;
         }
     }
     if layer == CANDIDATE_LAYER {
@@ -1778,7 +1793,7 @@ fn select(
                 .device_blocks
                 .as_ref()
                 .unwrap()
-                .writable(&mut rt.moe_cache, n * TOP_BLOCKS * size_of::<i32>())?;
+                .writable(&mut rt.moe_cache, n * TOP_BLOCKS * size_of::<i32>(), "index-blocks")?;
         } else {
             state.device_blocks = None;
         }
@@ -2715,7 +2730,7 @@ fn forward_group_tp(
         if stale {
             if window.tp_ring.as_ref().is_none_or(|(b, _)| b.device != peer) {
                 let buf = GpuBuffer::new(peer)?;
-                buf.reserve_growth(&mut rt.moe_cache, ring_bytes)?;
+                buf.writable(&mut rt.moe_cache, ring_bytes, "peer-window")?;
                 cuda_ok(
                     unsafe { ds4_attn_window(peer, buf.ptr.as_ptr(), 0, 0, ptr::null_mut(), DEVICE_TO_DEVICE) },
                     "sizing peer attention window",
@@ -3311,7 +3326,7 @@ fn apply_span(
                         Entry::Occupied(e) => e.into_mut(),
                         Entry::Vacant(e) => e.insert(GpuBuffer::new(rt.device)?),
                     };
-                    picks.reserve_growth(&mut rt.moe_cache, flat.len() * size_of::<i32>())?;
+                    picks.writable(&mut rt.moe_cache, flat.len() * size_of::<i32>(), "attention-picks")?;
                     picks.write(&flat)?;
                 }
             }
@@ -3364,11 +3379,12 @@ fn apply_span(
             );
         }
         let needed = unsafe {
-            ds4_attn_flash_bytes(
+            ds4_attn_flash_bytes_heads(
                 window_pos as i32,
                 batch as i32,
                 compressed as i32,
                 width as i32,
+                local_heads as i32,
             )
         };
         let ring_data = ring.data();
@@ -3713,6 +3729,23 @@ mod tests {
     #[cfg(feature = "flashinfer-prefill")]
     include!("attention_flash_tests.rs");
     use super::*;
+
+    #[test]
+    fn attention_growth_retries_only_failed_malloc() {
+        for (first, malloc_oom, second, attempts, success) in [
+            (0, 0, 0, 1, true), (2, 0, 0, 1, false),
+            (2, 1, 0, 2, true), (2, 1, 2, 2, false),
+        ] {
+            let mut calls = 0;
+            let mut drains = 0;
+            let result = prepare_buffer(|oom| {
+                calls += 1;
+                *oom = malloc_oom;
+                if calls == 1 { first } else { second }
+            }, || { drains += 1; Ok(()) }, "test");
+            assert_eq!((calls, drains, result.is_ok()), (attempts, attempts - 1, success));
+        }
+    }
 
     #[test]
     fn only_state_continuity_and_session_memory_errors_are_request_local() {

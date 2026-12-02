@@ -10,6 +10,7 @@
 #include <cuda_fp8.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
@@ -24,14 +25,19 @@ constexpr int ring_rows = 2 * win;
 constexpr int block = 256;
 constexpr int align = 256;
 
-#define TRY(call) do { cudaError_t rc_ = (call); if (rc_ != cudaSuccess) return (int)rc_; } while (0)
+inline int attention_error(cudaError_t status, const char *call, int line) {
+    if (status == cudaErrorMemoryAllocation)
+        std::fprintf(stderr, "attention OOM at line %d: %s\n", line, call);
+    return int(status);
+}
+#define TRY(call) do { cudaError_t rc_ = (call); if (rc_ != cudaSuccess) return attention_error(rc_, #call, __LINE__); } while (0)
 
 struct Buffer {
     void *ptr = nullptr;
     size_t capacity = 0;
     ~Buffer() { if (ptr) cudaFree(ptr); }
 
-    cudaError_t grow(size_t bytes, size_t preserve = 0, bool exact = false) {
+    cudaError_t grow(size_t bytes, size_t preserve = 0, bool exact = false, int *malloc_oom = nullptr) {
         if (bytes <= capacity) return cudaSuccess;
         size_t n = exact ? bytes : std::max(bytes, capacity + capacity / 2);
         void *next = nullptr;
@@ -39,6 +45,7 @@ struct Buffer {
         if (rc != cudaSuccess) {
             // An allocation failure is recoverable for another live session.
             // Consume only the matching last error to keep later launches clean.
+            if (malloc_oom) *malloc_oom = rc == cudaErrorMemoryAllocation;
             if (rc == cudaErrorMemoryAllocation && cudaPeekAtLastError() == rc) cudaGetLastError();
             return rc;
         }
@@ -944,6 +951,11 @@ extern "C" int ds4_attn_normalize_raw(int dev, float *x, const float *g, int n) 
     TRY(cudaSetDevice(dev));
     normalize_rows<false><<<n, block, dim*sizeof(float), ds_stream()>>>(x,g,dim);
     return cudaGetLastError();
+}
+extern "C" int ds4_attn_prepare_buffer(int dev, void *cache, size_t capacity, size_t preserve, int *malloc_oom) {
+    *malloc_oom = 0;
+    TRY(cudaSetDevice(dev));
+    return static_cast<Buffer *>(cache)->grow(capacity, preserve, true, malloc_oom);
 }
 extern "C" int ds4_attn_prepare_tail(int dev,void *cache,size_t old,size_t bytes) {
     TRY(cudaSetDevice(dev));

@@ -268,6 +268,9 @@ fn cuda_flash_mla_matches_cpu_mean_and_scalar_attention() -> Result<()> {
 #[test]
 fn flash_prefill_workspace_bounds_query_tiles_and_repacked_history() {
     let bytes = |pos, rows, keys, width| unsafe { ds4_attn_flash_bytes(pos, rows, keys, width) };
+    // Each removed head saves its BF16 query/output tiles and one FP32 LSE per row.
+    let half = unsafe { ds4_attn_flash_bytes_heads(9000, 8192, 524288, 512, 32) };
+    assert_eq!(bytes(9000, 8192, 524288, 512) - half, 256 * 32 * (2 * 2 * DIM + 4));
     // Beyond the query tile, each additional 64 rows requires one SWA page.
     assert_eq!(
         bytes(9000, 8192, 524288, 512) - bytes(9000, 4096, 524288, 512),

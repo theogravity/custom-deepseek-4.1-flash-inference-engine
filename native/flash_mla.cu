@@ -1,10 +1,12 @@
 // Framework-independent adapter for FlashInfer's two DSV4 BF16 launchers.
 #include <cuda_runtime.h>
 #include <mutex>
-static void check_cuda(cudaError_t status) {
+#include <cstdio>
+static void check_cuda(cudaError_t status, const char *call, int line) {
+    if (status == cudaErrorMemoryAllocation) std::fprintf(stderr, "FlashInfer OOM at launcher line %d: %s\n", line, call);
     if (status != cudaSuccess) throw status;
 }
-#define CUDA_CHECK(call) check_cuda(call)
+#define CUDA_CHECK(call) check_cuda(call, #call, __LINE__)
 #include "flashinfer_launchers.cuh"
 
 template <int NUM_HEADS>
