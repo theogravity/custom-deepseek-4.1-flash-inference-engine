@@ -10,3 +10,13 @@ static inline cudaStream_t ds_stream() {
     cudaGetDevice(&d);
     return (d >= 0 && d < 16) ? ds_capture_streams[d] : nullptr;
 }
+
+// Streams which may consume transient or slot pointers participate in the
+// lifetime fence. Registration is a passthrough with async transients off.
+#include <mutex>
+bool ds_async_transients();
+std::mutex &ds_lifetime_mutex();
+cudaError_t ds_create_stream(cudaStream_t *stream, unsigned flags = cudaStreamDefault);
+cudaError_t ds_destroy_stream(cudaStream_t stream);
+cudaError_t ds_pool_alloc(int device, void **ptr, size_t bytes);
+void ds_pool_free(int device, void *ptr);

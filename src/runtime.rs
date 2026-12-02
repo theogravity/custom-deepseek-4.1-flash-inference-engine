@@ -425,6 +425,10 @@ pub(crate) fn decode_peer_move() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_DECODE_PEER_MOVE").as_deref() == Ok("1"))
 }
+pub(crate) fn async_transients() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_ASYNC_TRANSIENTS").as_deref() == Ok("1"))
+}
 pub(crate) fn reserve_on_fail() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_RESERVE_ON_FAIL").as_deref() == Ok("1"))
@@ -563,6 +567,11 @@ impl Drop for Dev {
         let Some(a) = self.allocation.take() else {
             return;
         };
+        // Reissuing a raw pointer here would bypass CUDA retirement and
+        // allocation ordering between the old and the new consumers.
+        if async_transients() {
+            return;
+        }
         let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
         if (pool_classes() || pool_evict()) && a.capacity <= pool.limit {
             // A full pool keeps the most recent working set: drop the largest
@@ -936,18 +945,25 @@ impl Runtime {
             // `DS4_RESERVE_ON_FAIL=1`: with stream-ordered transients, try
             // the pool first and only make room (cudaMemGetInfo + evictions)
             // when it cannot serve the bytes.
-            let optimistic = reserve_on_fail()
-                && checked(unsafe { ds_alloc_f32(self.device, &mut raw, capacity) }).is_ok();
+            let optimistic = if reserve_on_fail() {
+                let status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
+                if status != 2 {
+                    checked(status)?;
+                }
+                status == 0
+            } else {
+                false
+            };
             if !optimistic {
                 self.moe_cache.reserve(self.device, capacity * 4)?;
-            }
-            if optimistic {
-            } else if let Err(first) = checked(unsafe { ds_alloc_f32(self.device, &mut raw, capacity) }) {
-                let devices: Vec<i32> = self.pools.keys().copied().collect();
-                self.moe_cache
-                    .force_release(self.device, capacity * 4, &devices)?;
-                checked(unsafe { ds_alloc_f32(self.device, &mut raw, capacity) })
-                    .map_err(|e| e.context(format!("after release; first attempt: {first:#}")))?;
+                let status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
+                if status == 2 {
+                    let devices: Vec<i32> = self.pools.keys().copied().collect();
+                    self.moe_cache.force_release(self.device, capacity * 4, &devices)?;
+                    checked(unsafe { ds_alloc_f32(self.device, &mut raw, capacity) })?;
+                } else {
+                    checked(status)?;
+                }
             }
             Allocation {
                 device: self.device,

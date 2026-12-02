@@ -19,7 +19,7 @@ struct Fence {
   ~Fence() {
     if (device < 0) return;
     cudaSetDevice(device);
-    if (transfer) cudaStreamDestroy(transfer);
+    if (transfer) ds_destroy_stream(transfer);
     if (done) cudaEventDestroy(done);
   }
   cudaError_t init(int d) {
@@ -28,7 +28,7 @@ struct Fence {
     if (e == cudaSuccess)
       e = cudaEventCreateWithFlags(&done, cudaEventDisableTiming);
     if (e == cudaSuccess)
-      e = cudaStreamCreateWithFlags(&transfer, cudaStreamNonBlocking);
+      e = ds_create_stream(&transfer, cudaStreamNonBlocking);
     return e;
   }
 };

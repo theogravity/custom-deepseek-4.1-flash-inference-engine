@@ -291,8 +291,8 @@ extern "C" int ds_cold_stream_create(int device, ColdStream **out) {
     auto *c = new (std::nothrow) ColdStream;
     if (!c) return int(cudaErrorMemoryAllocation);
     c->device = device;
-    auto rc = cudaStreamCreateWithFlags(&c->stream, cudaStreamNonBlocking);
-    if (rc == cudaSuccess) rc = cudaStreamCreateWithFlags(&c->copy, cudaStreamNonBlocking);
+    auto rc = ds_create_stream(&c->stream, cudaStreamNonBlocking);
+    if (rc == cudaSuccess) rc = ds_create_stream(&c->copy, cudaStreamNonBlocking);
     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&c->ready, cudaEventDisableTiming);
     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&c->done, cudaEventDisableTiming);
     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&c->copied, cudaEventDisableTiming);
@@ -308,14 +308,14 @@ extern "C" void ds_cold_stream_destroy(ColdStream *c) {
     if (cudaGetDevice(&old) != cudaSuccess) return;
     if (cudaSetDevice(c->device) == cudaSuccess) {
         cudaStreamSynchronize(c->stream);
-        if (c->copy) { cudaStreamSynchronize(c->copy); cudaStreamDestroy(c->copy); }
+        if (c->copy) { cudaStreamSynchronize(c->copy); ds_destroy_stream(c->copy); }
         for (auto e : c->slot_free) if (e) cudaEventDestroy(e);
         if (c->copied) cudaEventDestroy(c->copied);
         if (c->ring) cudaFree(c->ring);
         if (c->scratch) cudaFree(c->scratch);
         if (c->done) cudaEventDestroy(c->done);
         if (c->ready) cudaEventDestroy(c->ready);
-        if (c->stream) cudaStreamDestroy(c->stream);
+        if (c->stream) ds_destroy_stream(c->stream);
     }
     cudaSetDevice(old);
     delete c;
@@ -455,7 +455,7 @@ extern "C" int ds_shard_builder_create(int device, ShardBuilder **out) {
     auto *b = new (std::nothrow) ShardBuilder;
     if (!b) return int(cudaErrorMemoryAllocation);
     b->device = device;
-    auto rc = cudaStreamCreate(&b->stream);
+    auto rc = ds_create_stream(&b->stream);
     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&b->ready, cudaEventDisableTiming);
     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&b->done, cudaEventDisableTiming);
     if (rc == cudaSuccess) rc = cudaMalloc(&b->temp, ds_recipe_rank_slot_bytes());
@@ -474,7 +474,7 @@ extern "C" void ds_shard_builder_destroy(ShardBuilder *b) {
         if (b->temp) cudaFree(b->temp);
         if (b->ready) cudaEventDestroy(b->ready);
         if (b->done) cudaEventDestroy(b->done);
-        if (b->stream) cudaStreamDestroy(b->stream);
+        if (b->stream) ds_destroy_stream(b->stream);
     }
     cudaSetDevice(old);
     delete b;

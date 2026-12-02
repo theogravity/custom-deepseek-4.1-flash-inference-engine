@@ -235,7 +235,7 @@ extern "C" int ds_cpuexp_stats(uint64_t *out, int n) {
 extern "C" int ds_promote_copy(void *dst, const void *src, size_t bytes, void **stream, void **done) {
     if (!*stream) {
         cudaStream_t s;
-        if (cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) != cudaSuccess) return int(cudaGetLastError());
+        if (ds_create_stream(&s, cudaStreamNonBlocking) != cudaSuccess) return int(cudaGetLastError());
         *stream = s;
     }
     cudaStream_t s = static_cast<cudaStream_t>(*stream);
@@ -408,7 +408,7 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
         if (cudaMemset(g_ring_ctr[device], 0, sizeof(unsigned long long)) != cudaSuccess) return int(cudaGetLastError());
     }
     if (!g_side[device]) {
-        if (cudaStreamCreateWithFlags(&g_side[device], cudaStreamNonBlocking) != cudaSuccess ||
+        if (ds_create_stream(&g_side[device], cudaStreamNonBlocking) != cudaSuccess ||
             cudaEventCreateWithFlags(&g_fork[device], cudaEventDisableTiming) != cudaSuccess ||
             cudaEventCreateWithFlags(&g_join[device], cudaEventDisableTiming) != cudaSuccess)
             return int(cudaGetLastError());
@@ -498,7 +498,7 @@ extern "C" int ds_stream_wait_and_free(void *ev) {
 extern "C" int ds_promote_copy_after(void *dst, const void *src, size_t bytes, void **stream, void **done, void *before) {
     if (!*stream) {
         cudaStream_t s;
-        if (cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) != cudaSuccess) return int(cudaGetLastError());
+        if (ds_create_stream(&s, cudaStreamNonBlocking) != cudaSuccess) return int(cudaGetLastError());
         *stream = s;
     }
     cudaStream_t s = static_cast<cudaStream_t>(*stream);

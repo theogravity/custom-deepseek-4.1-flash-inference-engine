@@ -427,7 +427,7 @@ struct GraphContext {
         graphs.clear();
         if (before) cudaEventDestroy(before);
         if (done) cudaEventDestroy(done);
-        if (stream) cudaStreamDestroy(stream);
+        if (stream) ds_destroy_stream(stream);
         if (old >= 0) cudaSetDevice(old);
     }
 };
@@ -448,7 +448,7 @@ static GraphContext *graph_context(void *scratch, int device) {
     if (!entry) {
         entry = std::make_unique<GraphContext>();
         entry->device = device;
-        entry->status = int(cudaStreamCreateWithFlags(&entry->stream, cudaStreamNonBlocking));
+        entry->status = int(ds_create_stream(&entry->stream, cudaStreamNonBlocking));
         if (entry->status == 0)
             entry->status = int(cudaEventCreateWithFlags(&entry->before, cudaEventDisableTiming));
         if (entry->status == 0)
@@ -502,6 +502,9 @@ static int graph_run(void *scratch, int device, const Job *jobs, int n_jobs,
     if (rc != cudaSuccess) return graph_error("wait-before", rc);
 
     if (!entry.exec) {
+        // Retirement must never record an event into an in-progress capture.
+        std::unique_lock<std::mutex> capture_lock(ds_lifetime_mutex(), std::defer_lock);
+        if (ds_async_transients()) capture_lock.lock();
         rc = cudaStreamBeginCapture(ctx->stream, cudaStreamCaptureModeThreadLocal);
         if (rc != cudaSuccess) return graph_error("begin-capture", rc);
         auto abort_capture = [&]() {
@@ -569,7 +572,7 @@ extern "C" const char *ds_moe_error(int e) { return cudaGetErrorString(cudaError
 // capacity() then reclaims pooled transients every layer (device syncs) and
 // decode slows down after any prompt that touched many experts.
 static bool slot_async();
-extern "C" int ds_moe_free_bytes(int device, size_t *free_bytes) {
+static int available_bytes(int device, size_t *free_bytes, bool cache_budget) {
     auto status = cudaSetDevice(device);
     if (status != cudaSuccess) return int(status);
     size_t total;
@@ -582,7 +585,7 @@ extern "C" int ds_moe_free_bytes(int device, size_t *free_bytes) {
         const char *v = std::getenv("DS4_POOL_SLACK_FREE");
         return v && v[0] == '1';
     }();
-    if (slot_async() && count_slack) {
+    if (ds_async_transients() ? cache_budget : (slot_async() && count_slack)) {
         cudaMemPool_t pool;
         unsigned long long reserved = 0, used = 0;
         if (cudaDeviceGetDefaultMemPool(&pool, device) == cudaSuccess &&
@@ -594,6 +597,12 @@ extern "C" int ds_moe_free_bytes(int device, size_t *free_bytes) {
             cudaGetLastError();
     }
     return 0;
+}
+extern "C" int ds_moe_free_bytes(int device, size_t *free_bytes) {
+    return available_bytes(device, free_bytes, false);
+}
+extern "C" int ds_moe_cache_bytes(int device, size_t *free_bytes) {
+    return available_bytes(device, free_bytes, true);
 }
 extern "C" int ds_moe_alloc(void **allocation) { return int(cudaMalloc(allocation, EXPERT)); }
 extern "C" void ds_free(int device, void *ptr);
@@ -616,7 +625,7 @@ static bool slot_async() {
 }
 static int configure_slot_pool(int device) {
     static std::once_flag once[16];
-    int status = 0;
+    static int status[16] = {};
     if (device < 0 || device >= 16) return int(cudaErrorInvalidDevice);
     std::call_once(once[device], [&] {
         cudaMemPool_t pool;
@@ -627,23 +636,29 @@ static int configure_slot_pool(int device) {
         if (e == cudaSuccess) e = cudaGetDeviceCount(&count);
         for (int peer = 0; e == cudaSuccess && peer < count; ++peer) {
             int can = 0;
-            if (peer == device || cudaDeviceCanAccessPeer(&can, peer, device) != cudaSuccess || !can) continue;
+            if (peer == device) continue;
+            e = cudaDeviceCanAccessPeer(&can, peer, device);
+            if (e != cudaSuccess) break;
+            if (!can) {
+                if (ds_async_transients()) e = cudaErrorPeerAccessUnsupported;
+                continue;
+            }
             cudaMemAccessDesc access{};
             access.location.type = cudaMemLocationTypeDevice;
             access.location.id = peer;
             access.flags = cudaMemAccessFlagsProtReadWrite;
             e = cudaMemPoolSetAccess(pool, &access, 1);
         }
-        status = int(e);
+        status[device] = int(e);
     });
-    return status;
+    return status[device];
 }
 // Return the slot pool's freed bytes to the device: wait for every listed
 // device (a peer may still read an evicted slot), trim the pool and report
 // what plain cudaMalloc can now use. Returns 1 when slots use the
 // stream-ordered pool (0: nothing to release).
 extern "C" int ds_slot_pool_release(int device, const int *devices, int n, size_t *free_bytes) {
-    if (!slot_async()) return 0;
+    if (!slot_async() && !ds_async_transients()) return 0;
     int old;
     CHECK(cudaGetDevice(&old));
     cudaError_t e = cudaSuccess;
@@ -662,14 +677,17 @@ extern "C" int ds_slot_pool_release(int device, const int *devices, int n, size_
 }
 extern "C" int ds_slot_pool_configure(int device) { return configure_slot_pool(device); }
 extern "C" int ds_slot_alloc(int device, void **slot, size_t bytes) {
-    if (!slot_async()) return int(cudaMalloc(slot, bytes));
-    if (int status = configure_slot_pool(device)) return status;
+    if (slot_async()) {
+        if (int status = configure_slot_pool(device)) return status;
+    }
     int old;
     CHECK(cudaGetDevice(&old));
     CHECK(cudaSetDevice(device));
-    auto status = cudaMallocAsync(slot, bytes, ds_stream());
-    cudaSetDevice(old);
-    return int(status);
+    auto status = !slot_async() ? cudaMalloc(slot, bytes)
+        : ds_async_transients() ? ds_pool_alloc(device, slot, bytes)
+        : cudaMallocAsync(slot, bytes, ds_stream());
+    auto restore = cudaSetDevice(old);
+    return int(status == cudaSuccess ? restore : status);
 }
 // `DS4_SLOT_FREE_ALL=1`: an evicted slot may still be read by the other GPU
 // (peer copies, shard building) or a side stream joined only to its own
@@ -686,6 +704,7 @@ static bool slot_free_all() {
 extern "C" void ds_slot_free(int device, void *slot) {
     if (!slot) return;
     if (!slot_async()) return ds_moe_free(device, slot);
+    if (ds_async_transients()) return ds_pool_free(device, slot);
     int old;
     if (cudaGetDevice(&old) != cudaSuccess) return;
     if (cudaSetDevice(device) != cudaSuccess) { cudaSetDevice(old); return; }
@@ -693,7 +712,7 @@ extern "C" void ds_slot_free(int device, void *slot) {
     int count = 0;
     if (slot_free_all() && cudaGetDeviceCount(&count) == cudaSuccess && count >= 2 && device < 16) {
         static cudaStream_t side[16] = {};
-        if (!side[device]) cudaStreamCreateWithFlags(&side[device], cudaStreamNonBlocking);
+        if (!side[device]) ds_create_stream(&side[device], cudaStreamNonBlocking);
         cudaEvent_t e;
         if (side[device] && cudaEventCreateWithFlags(&e, cudaEventDisableTiming) == cudaSuccess) {
             cudaEventRecord(e, ds_stream());
@@ -1432,7 +1451,7 @@ extern "C" int ds_moe_peer_mark_compact(PeerEvents *p) {
     static const bool on = [] { const char *v = std::getenv("DS4_XFER_COLLECT"); return !v || v[0] != '0'; }();
     if (!on) return 0;
     CHECK(cudaSetDevice(p->primary));
-    if (!p->xfer) CHECK(cudaStreamCreateWithFlags(&p->xfer, cudaStreamNonBlocking));
+    if (!p->xfer) CHECK(ds_create_stream(&p->xfer, cudaStreamNonBlocking));
     if (!p->compact_ready) CHECK(cudaEventCreateWithFlags(&p->compact_ready, cudaEventDisableTiming));
     if (!p->copied) CHECK(cudaEventCreateWithFlags(&p->copied, cudaEventDisableTiming));
     CHECK(cudaEventRecord(p->compact_ready, ds_stream()));
@@ -1721,7 +1740,7 @@ extern "C" void ds_moe_peer_free(PeerEvents *p) {
     if (cudaGetDevice(&old) == cudaSuccess) {
         cudaSetDevice(p->primary);
         if (p->staging) cudaStreamSynchronize(nullptr); // retire the return DMA
-        if (p->xfer) { cudaStreamSynchronize(p->xfer); cudaStreamDestroy(p->xfer); }
+        if (p->xfer) { cudaStreamSynchronize(p->xfer); ds_destroy_stream(p->xfer); }
         if (p->compact_ready) cudaEventDestroy(p->compact_ready);
         if (p->copied) cudaEventDestroy(p->copied);
         for (auto &e : p->landed) if (e) cudaEventDestroy(e);
@@ -1729,7 +1748,7 @@ extern "C" void ds_moe_peer_free(PeerEvents *p) {
         if (p->x_src_ready) cudaEventDestroy(p->x_src_ready);
         cudaSetDevice(p->peer);
         if (p->done) cudaEventDestroy(p->done);
-        if (p->x_stream) { cudaStreamSynchronize(p->x_stream); cudaStreamDestroy(p->x_stream); }
+        if (p->x_stream) { cudaStreamSynchronize(p->x_stream); ds_destroy_stream(p->x_stream); }
         for (auto &e : p->reduced) if (e) cudaEventDestroy(e);
         if (p->x_free) cudaEventDestroy(p->x_free);
         if (p->x_staged) cudaEventDestroy(p->x_staged);
@@ -1836,7 +1855,7 @@ extern "C" int ds_moe_peer_stage_early(PeerEvents *p, const void *input, size_t 
     static const bool own_stream = [] { const char *v = std::getenv("DS4_STAGE_STREAM"); return v && v[0] == '1'; }();
     if (own_stream) {
         if (!p->x_stream) {
-            CHECK(cudaStreamCreateWithFlags(&p->x_stream, cudaStreamNonBlocking));
+            CHECK(ds_create_stream(&p->x_stream, cudaStreamNonBlocking));
             CHECK(cudaEventCreateWithFlags(&p->x_free, cudaEventDisableTiming));
             CHECK(cudaEventCreateWithFlags(&p->x_staged, cudaEventDisableTiming));
             CHECK(cudaSetDevice(p->primary));

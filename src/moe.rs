@@ -81,6 +81,7 @@ struct RoutedRow {
 
 unsafe extern "C" {
     fn ds_moe_error(error: i32) -> *const c_char;
+    fn ds_moe_cache_bytes(device: i32, bytes: *mut usize) -> i32;
     fn ds_moe_free_bytes(device: i32, bytes: *mut usize) -> i32;
     fn cudaPeekAtLastError() -> i32;
     fn cudaGetLastError() -> i32;
@@ -472,7 +473,7 @@ pub(crate) fn reclaim_rank_headroom(
                 > 0
             {
                 let mut measured = 0;
-                cuda(unsafe { ds_moe_free_bytes(device, &mut measured) })?;
+                cuda(unsafe { ds_moe_cache_bytes(device, &mut measured) })?;
                 return Ok(measured);
             }
         }
@@ -1102,7 +1103,7 @@ impl DeviceCache {
     fn capacity(&mut self, slot_bytes: usize) -> Result<usize> {
         let mut free = 0;
         let t = crate::runtime::phase::start();
-        cuda(unsafe { ds_moe_free_bytes(self.device, &mut free) })?;
+        cuda(unsafe { ds_moe_cache_bytes(self.device, &mut free) })?;
         crate::runtime::phase::add(crate::runtime::phase::CAP_FREE, t);
         let t = crate::runtime::phase::start();
         let before = free;
@@ -1210,7 +1211,7 @@ impl DeviceCache {
             let Ok((old, bytes)) = self.evict_slot(group_start) else {
                 break;
             };
-            if bytes == SLOT_BYTES && reuse.is_none() {
+            if bytes == SLOT_BYTES && reuse.is_none() && !crate::runtime::async_transients() {
                 reuse = Some(old);
             } else {
                 unsafe { ds_slot_free(self.device, old as *mut c_void) };
@@ -1417,7 +1418,7 @@ impl DeviceCache {
             let Ok((old, bytes)) = self.evict_slot(group_start) else {
                 break;
             };
-            if bytes == slot_bytes && reuse.is_none() {
+            if bytes == slot_bytes && reuse.is_none() && !crate::runtime::async_transients() {
                 reuse = Some(old);
             } else {
                 unsafe { ds_slot_free(self.device, old as *mut c_void) };
