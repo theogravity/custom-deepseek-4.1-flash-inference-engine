@@ -81,7 +81,7 @@ struct RoutedRow {
 
 unsafe extern "C" {
     fn ds_moe_error(error: i32) -> *const c_char;
-    fn ds_moe_cache_bytes(device: i32, bytes: *mut usize) -> i32;
+    fn ds_moe_cache_phase_bytes(device: i32, bytes: *mut usize, cache_budget: bool) -> i32;
     fn ds_moe_free_bytes(device: i32, bytes: *mut usize) -> i32;
     fn ds_moe_transient_bytes(device: i32, bytes: *mut usize) -> i32;
     fn cudaGetDevice(device: *mut i32) -> i32;
@@ -311,7 +311,7 @@ unsafe extern "C" {
     fn ds_slot_pool_release(device: i32, devices: *const i32, n: i32, free: *mut usize) -> i32;
     fn cudaSetDevice(device: i32) -> i32;
     fn cudaDeviceSynchronize() -> i32;
-    fn ds_alloc_f32(device: i32, out: *mut *mut f32, len: usize) -> i32;
+    fn ds_alloc_f32_mode(device: i32, out: *mut *mut f32, len: usize, pooled: bool) -> i32;
     fn ds_free(device: i32, ptr: *mut c_void);
     fn ds_moe_peer_begin(link: *mut *mut c_void, primary: i32, peer: i32) -> i32;
     fn ds_prompt_desc_prepare(device: i32, batch: i32, bytes: *mut usize) -> i32;
@@ -552,6 +552,7 @@ pub(crate) fn reclaim_rank_headroom(
     pool: Option<&IdlePool>,
     free: usize,
     slot: usize,
+    cache_budget: bool,
 ) -> Result<usize> {
     let missing = (expert_headroom() + slot).saturating_sub(free);
     if missing > 0 {
@@ -563,7 +564,7 @@ pub(crate) fn reclaim_rank_headroom(
                 > 0
             {
                 let mut measured = 0;
-                cuda(unsafe { ds_moe_cache_bytes(device, &mut measured) })?;
+                cuda(unsafe { ds_moe_cache_phase_bytes(device, &mut measured, cache_budget) })?;
                 return Ok(measured);
             }
         }
@@ -573,6 +574,7 @@ pub(crate) fn reclaim_rank_headroom(
 
 #[derive(Default)]
 pub struct MoeCache {
+    hybrid_warm: bool,
     pub(crate) execution_devices: Vec<i32>,
     pub(crate) reclaimable: HashMap<i32, IdlePool>,
     devices: HashMap<i32, DeviceCache>,
@@ -588,6 +590,16 @@ struct Metrics {
 }
 
 impl MoeCache {
+    pub(crate) fn set_hybrid_warm(&mut self, warm: bool) {
+        if warm != self.hybrid_warm {
+            self.hybrid_warm = warm;
+            for cache in self.devices.values_mut() { cache.hybrid_warm = warm; }
+        }
+    }
+    pub(crate) fn pooled_scratch(&self) -> bool {
+        crate::runtime::scratch_mode().pooled(self.hybrid_warm)
+    }
+
     /// Called once per scheduler step: whether any resident request decodes.
     pub(crate) fn set_decoders_active(&mut self, active: bool) {
         for cache in self.devices.values_mut() {
@@ -666,6 +678,7 @@ impl MoeCache {
             std::collections::hash_map::Entry::Occupied(v) => v.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => {
                 let mut cache = DeviceCache::new(device)?;
+                cache.hybrid_warm = self.hybrid_warm;
                 if !self.execution_devices.is_empty() {
                     cache.execution_devices.clone_from(&self.execution_devices);
                 }
@@ -697,7 +710,7 @@ impl MoeCache {
 
     /// ds_alloc_f32 uses the default CUDA pool when async transients are enabled.
     pub(crate) fn reserve_transient(&mut self, device: i32, bytes: usize) -> Result<()> {
-        self.reserve_storage(device, bytes, crate::runtime::async_transients())
+        self.reserve_storage(device, bytes, self.pooled_scratch())
     }
 
     fn reserve_storage(&mut self, device: i32, bytes: usize, pooled: bool) -> Result<()> {
@@ -954,6 +967,7 @@ impl Drop for PendingSlot {
 unsafe impl Send for DeviceCache {}
 
 struct DeviceCache {
+    hybrid_warm: bool,
     execution_devices: Vec<i32>,
     idle_pool: Option<IdlePool>,
     device: i32,
@@ -1079,6 +1093,7 @@ impl DeviceCache {
         };
         let recipe_prefill = recipe_prefill_enabled()?;
         Ok(Self {
+            hybrid_warm: false,
             execution_devices: vec![device],
             idle_pool: None,
             recipe_prefill,
@@ -1473,7 +1488,8 @@ impl DeviceCache {
     fn capacity(&mut self, slot_bytes: usize) -> Result<usize> {
         let mut free = 0;
         let t = crate::runtime::phase::start();
-        cuda(unsafe { ds_moe_cache_bytes(self.device, &mut free) })?;
+        let cache_budget = crate::runtime::scratch_mode() != crate::runtime::ScratchMode::Hybrid || self.hybrid_warm;
+        cuda(unsafe { ds_moe_cache_phase_bytes(self.device, &mut free, cache_budget) })?;
         crate::runtime::phase::add(crate::runtime::phase::CAP_FREE, t);
         let t = crate::runtime::phase::start();
         let before = free;
@@ -1491,7 +1507,7 @@ impl DeviceCache {
         #[cfg(not(feature = "recipe-prefill"))]
         let reclaim = true;
         if reclaim {
-            free = reclaim_rank_headroom(self.device, self.idle_pool.as_ref(), free, slot_bytes)?;
+            free = reclaim_rank_headroom(self.device, self.idle_pool.as_ref(), free, slot_bytes, cache_budget)?;
         }
         if free != before {
             crate::runtime::phase::count(crate::runtime::phase::CAP_RECLAIMED);
@@ -1551,8 +1567,9 @@ impl DeviceCache {
             }
             let mut raw: *mut f32 = ptr::null_mut();
             let device = self.device;
+            let pooled = crate::runtime::scratch_mode().pooled(self.hybrid_warm);
             self.allocation("decode-descriptors", bytes, self.clock, || unsafe {
-                ds_alloc_f32(device, &mut raw, bytes.div_ceil(4))
+                ds_alloc_f32_mode(device, &mut raw, bytes.div_ceil(4), pooled)
             })?;
             self.desc = raw as *mut c_void;
             self.desc_bytes = bytes;
@@ -2158,7 +2175,7 @@ fn wide_stage() -> bool {
 /// `DS4_FULL_TAIL_ROWS` (default 8192): prompts with fewer new tokens run
 /// their expert layers on full-format slots (see `set_prompt_full_path`).
 /// 0 disables the full-slot prompt path.
-fn full_tail_rows() -> usize {
+pub(crate) fn full_tail_rows() -> usize {
     static ROWS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *ROWS.get_or_init(|| {
         std::env::var("DS4_FULL_TAIL_ROWS")

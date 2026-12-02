@@ -199,13 +199,19 @@ extern "C" int ds_slot_pool_configure(int device);
 #include "pool_lifetime.cuh"
 static std::mutex async_mutex;
 static std::unordered_set<void *> async_ptrs;
+static std::unordered_set<void *> hybrid_plain_ptrs;
 // All entries come from ds_alloc_f32 on the owner device. A batch leaving
 // the Rust cache shares a single last-use snapshot, including peer readers.
 extern "C" int ds_free_scratch_batch(int device, void **ptrs, size_t count) {
+  std::vector<void *> plain;
   {
     std::lock_guard<std::mutex> lock(async_mutex);
     for (size_t i = 0; i < count; ++i) {
-      if (!async_ptrs.erase(ptrs[i])) {
+      if (async_ptrs.erase(ptrs[i])) continue;
+      if (scratch_allocator_mode() == 2 && hybrid_plain_ptrs.erase(ptrs[i])) {
+        plain.push_back(ptrs[i]);
+        ptrs[i] = nullptr;
+      } else {
         CUDA(remember_failure(cudaErrorInvalidDevicePointer, "unknown scratch pointer"));
       }
     }
@@ -217,7 +223,20 @@ extern "C" int ds_free_scratch_batch(int device, void **ptrs, size_t count) {
   cudaStream_t retire = nullptr;
   rc = join_readers(device, &retire);
   for (size_t i = 0; rc == cudaSuccess && i < count; ++i)
-    rc = cudaFreeAsync(ptrs[i], retire);
+    if (ptrs[i]) rc = cudaFreeAsync(ptrs[i], retire);
+  if (!plain.empty() && rc == cudaSuccess) {
+    std::lock_guard<std::mutex> lock(deferred_mutex);
+    for (auto ptr : plain) {
+      cudaEvent_t done = nullptr;
+      rc = cudaEventCreateWithFlags(&done, cudaEventDisableTiming);
+      if (rc == cudaSuccess) rc = cudaEventRecord(done, retire);
+      if (rc != cudaSuccess) {
+        if (done) cudaEventDestroy(done);
+        break;
+      }
+      deferred[device].push_back({ptr, done});
+    }
+  }
   auto restore = cudaSetDevice(old);
   if (rc == cudaSuccess) rc = restore;
   CUDA(remember_failure(rc, "retire scratch batch and restore device"));
@@ -235,6 +254,7 @@ extern "C" void ds_free(int device, void *ptr) {
     {
       std::lock_guard<std::mutex> lock(async_mutex);
       mine = async_ptrs.erase(ptr) > 0;
+      if (!mine && scratch_allocator_mode() == 2) hybrid_plain_ptrs.erase(ptr);
     }
     if (mine) {
       ds_pool_free(device, ptr);
@@ -393,9 +413,17 @@ extern "C" int ds_fill_bytes(int device, void *ptr, size_t bytes, int value) {
   CUDA(cudaMemsetAsync(ptr, value, bytes, ds_stream()));
   return 0;
 }
-extern "C" int ds_alloc_f32(int device, float **out, size_t n) {
+static void report_hybrid_allocation(bool pooled, int device, size_t elements) {
+  if (scratch_allocator_mode() != 2) return;
+  static std::atomic<uint64_t> counts[2]{};
+  auto count = counts[pooled].fetch_add(1, std::memory_order_relaxed) + 1;
+  if ((count & (count - 1)) == 0)
+    std::fprintf(stderr, "hybrid-scratch malloc=%s device=%d bytes=%zu count=%llu\n",
+                 pooled ? "pooled" : "plain", device, elements * sizeof(float), (unsigned long long)count);
+}
+extern "C" int ds_alloc_f32_mode(int device, float **out, size_t n, bool pooled) {
   CUDA(cudaSetDevice(device));
-  if (ds_async_transients()) {
+  if (pooled) {
     CUDA(cudaError_t(ds_slot_pool_configure(device)));
     bool malloc_oom = false;
     auto rc = ds_pool_alloc(device, reinterpret_cast<void **>(out), n * sizeof(float), &malloc_oom);
@@ -423,8 +451,10 @@ extern "C" int ds_alloc_f32(int device, float **out, size_t n) {
     CUDA(rc);
     std::lock_guard<std::mutex> lock(async_mutex);
     async_ptrs.insert(*out);
+    report_hybrid_allocation(true, device, n);
     return 0;
   }
+  if (scratch_allocator_mode() == 2) CUDA(lifetime().failure.load());
   ds_free_collect(device, 0);
   auto rc = cudaMalloc(out, n * sizeof(float));
   if (rc == cudaErrorMemoryAllocation) {
@@ -444,7 +474,15 @@ extern "C" int ds_alloc_f32(int device, float **out, size_t n) {
              n * sizeof(float), cudaGetErrorString(rc), device, free_b >> 20);
     return int(rc);
   }
+  if (scratch_allocator_mode() == 2) {
+    std::lock_guard<std::mutex> lock(async_mutex);
+    hybrid_plain_ptrs.insert(*out);
+    report_hybrid_allocation(false, device, n);
+  }
   return 0;
+}
+extern "C" int ds_alloc_f32(int device, float **out, size_t n) {
+  return ds_alloc_f32_mode(device, out, n, scratch_allocator_mode() == 1);
 }
 // `DS4_PINNED_H2D` (default 1): small host-to-device uploads go through a
 // per-device pinned ring and a stream-ordered copy instead of a synchronous

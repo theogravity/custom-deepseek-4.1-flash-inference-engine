@@ -7,13 +7,16 @@
 #include <cstdio>
 #include <cstdlib>
 
-bool ds_async_transients() {
-    static const bool on = [] {
+static int scratch_allocator_mode() {
+    static const int mode = [] {
         const char *v = std::getenv("DS4_ASYNC_TRANSIENTS");
-        return v && std::strcmp(v, "1") == 0;
+        if (v && std::strcmp(v, "2") == 0) return 2;
+        return v && std::strcmp(v, "1") == 0 ? 1 : 0;
     }();
-    return on;
+    return mode;
 }
+// Lifetime protection is process-wide even when hybrid execution selects plain scratch.
+bool ds_async_transients() { return scratch_allocator_mode() != 0; }
 
 namespace {
 struct Reader {

@@ -599,6 +599,9 @@ extern "C" int ds_moe_free_bytes(int device, size_t *free_bytes) {
 extern "C" int ds_moe_transient_bytes(int device, size_t *free_bytes) {
     return available_bytes(device, free_bytes, false, true);
 }
+extern "C" int ds_moe_cache_phase_bytes(int device, size_t *free_bytes, bool cache_budget) {
+    return available_bytes(device, free_bytes, cache_budget);
+}
 extern "C" int ds_moe_cache_bytes(int device, size_t *free_bytes) {
     return available_bytes(device, free_bytes, true);
 }

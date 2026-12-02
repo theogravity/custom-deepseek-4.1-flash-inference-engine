@@ -1,6 +1,6 @@
 //! Output-row tensor parallelism. Each direction owns independent, growing
 //! staging buffers; DEFAULT streams own the input and joined output lifetimes.
-use super::{checked, ds_alloc_f32, finish_transient_allocation, ds_dense_growth, ds_free, ds_set_device, ds_upload, Matrix};
+use super::{checked, ds_alloc_f32_mode, finish_transient_allocation, ds_dense_growth, ds_free, ds_set_device, ds_upload, Matrix};
 use crate::moe::MoeCache;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
@@ -189,7 +189,7 @@ impl Staging {
             checked(unsafe { ds_set_device(device) })?;
             cache.reserve_transient(device, bytes)?;
             let mut ptr = ptr::null_mut();
-            let status = unsafe { ds_alloc_f32(device, &mut ptr, len) };
+            let status = unsafe { ds_alloc_f32_mode(device, &mut ptr, len, cache.pooled_scratch()) };
             finish_transient_allocation(cache, device, len, &mut ptr, status, "tp-staging")
                 .with_context(|| format!("growing TP staging on device {device} ({bytes} bytes)"))?;
             Ok(ptr)

@@ -115,6 +115,12 @@ fn idle_checkpoints(start: usize, last: usize) -> Vec<usize> {
         .collect()
 }
 
+// Long restored prefixes with a short extension are the observed warm regime.
+// Base this on admission, never on progress through a fresh long prompt.
+fn warm_scratch(restored: usize, new_rows: usize, short_tail: usize) -> bool {
+    restored >= 256 * 1024 && new_rows < short_tail
+}
+
 fn prefill_rows(pos: usize, prompt: usize, chunk: usize, next_checkpoint: Option<usize>) -> usize {
     let rows = chunk.min(prompt - pos);
     next_checkpoint
@@ -940,6 +946,20 @@ impl Model {
                 ));
             }
         }
+        if !decoding.is_empty() {
+            if crate::runtime::scratch_mode() == crate::runtime::ScratchMode::Hybrid {
+                let restored = decoding.iter().map(|(_, s, _)| s.reused).min().unwrap();
+                let new_rows = decoding.iter().map(|(_, s, _)| s.prompt_len - s.reused).max().unwrap();
+                self.scratch_phase(true, restored, new_rows);
+            }
+            self.advance_decoding(decoding, &mut results);
+            self.rt.moe_cache.set_hybrid_warm(false);
+        }
+        results.into_iter().map(Option::unwrap).collect()
+    }
+
+    fn advance_decoding(&mut self, mut decoding: Vec<(usize, &mut Session, Proposal)>,
+        results: &mut [Option<Result<Step>>]) {
         let mut inputs = Vec::new();
         let mut slots = Vec::new();
         let concurrent_sessions = decoding.len();
@@ -1012,7 +1032,7 @@ impl Model {
             match Self::plan_decode(session, proposal) {
                 Ok(plan) => {
                     if rows + plan.rows > 512 {
-                        self.decode_group(&mut work, &mut results);
+                        self.decode_group(&mut work, results);
                         work.clear();
                         rows = 0;
                     }
@@ -1027,12 +1047,23 @@ impl Model {
             }
         }
         if !work.is_empty() {
-            self.decode_group(&mut work, &mut results);
+            self.decode_group(&mut work, results);
         }
         if concurrent_sessions > 0 {
             step_timing::step(concurrent_sessions, base_rows, draft_tokens);
         }
-        results.into_iter().map(Option::unwrap).collect()
+    }
+
+    fn scratch_phase(&mut self, decode: bool, restored: usize, new_rows: usize) {
+        if crate::runtime::scratch_mode() != crate::runtime::ScratchMode::Hybrid { return; }
+        let warm = warm_scratch(restored, new_rows, crate::moe::full_tail_rows());
+        self.rt.moe_cache.set_hybrid_warm(warm);
+        static COUNTS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+        let n = COUNTS[usize::from(decode) * 2 + usize::from(warm)].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            eprintln!("hybrid-scratch phase={} pooled={} restored={restored} new_rows={new_rows} count={n}",
+                if decode { "decode" } else { "prefill" }, u8::from(warm));
+        }
     }
 
     fn store_prefill(&mut self, session: &Session, ram_only: bool) -> Result<()> {
@@ -1068,6 +1099,13 @@ impl Model {
     }
 
     fn prefill_step(&mut self, session: &mut Session, interruptible: bool) -> Result<Step> {
+        self.scratch_phase(false, session.reused, session.prompt_len - session.reused);
+        let result = self.prefill_step_inner(session, interruptible);
+        self.rt.moe_cache.set_hybrid_warm(false);
+        result
+    }
+
+    fn prefill_step_inner(&mut self, session: &mut Session, interruptible: bool) -> Result<Step> {
         self.rt.set_home(session.home);
         let pos = session.pos;
         let prompt = &session.ids[..session.prompt_len];
@@ -1351,6 +1389,17 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hybrid_scratch_uses_the_restored_prefix_and_initial_suffix() {
+        assert!(!warm_scratch(0, 401_088, 8192));
+        assert!(!warm_scratch(101_000, 1, 8192));
+        assert!(!warm_scratch(262_143, 1, 8192));
+        assert!(warm_scratch(262_144, 8191, 8192));
+        assert!(!warm_scratch(401_088, 8192, 8192));
+        assert!(warm_scratch(401_088, 7891, 8192));
+        assert!(!warm_scratch(401_088, 0, 0));
+    }
 
     #[test]
     fn replay_preserves_encoder_chunks_and_short_final_dependencies() {

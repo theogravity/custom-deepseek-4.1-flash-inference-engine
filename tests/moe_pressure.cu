@@ -11,6 +11,9 @@
 
 extern "C" void ds_free(int device, void *ptr);
 extern "C" int ds_slot_pool_release(int device, const int *devices, int count, size_t *free);
+extern "C" int ds_alloc_f32_mode(int, float **, size_t, bool);
+extern "C" int ds_free_scratch_batch(int, void **, size_t);
+extern "C" int ds_collect_plain_pressure(int);
 extern "C" int ds_alloc_f32(int, float **, size_t);
 extern "C" int ds_slot_alloc(int, void **, size_t);
 extern "C" int ds_slot_try_alloc(int, void **, size_t, bool *);
@@ -196,6 +199,33 @@ static void pooled_collect_errors() {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && std::strcmp(argv[1], "hybrid-scratch") == 0) {
+        using namespace mock;
+        assert(ds_async_transients());
+        float *plain = nullptr, *pooled = nullptr;
+        for (int owner : {0, 1}) {
+            assert(ds_alloc_f32_mode(owner, &plain, 64, false) == 0);
+            assert(ds_alloc_f32_mode(owner, &pooled, 64, true) == 0);
+            assert(plain && pooled && plain != pooled);
+            device = 1 - owner; // drop from the other GPU while both origins are live
+            void *mixed[] = {plain, pooled};
+            assert(ds_free_scratch_batch(owner, mixed, 2) == 0 && device == 1 - owner);
+            assert(pool_idle == pooled && owners.count(plain));
+            device = owner;
+            assert(ds_collect_plain_pressure(owner) == 0 && !owners.count(plain));
+            assert(release(pool_idle) == cudaSuccess); pool_idle = nullptr;
+            assert(ds_alloc_f32_mode(owner, &pooled, 64, true) == 0);
+            assert(ds_alloc_f32_mode(owner, &plain, 64, false) == 0);
+            device = 1 - owner;
+            ds_free(owner, pooled);
+            assert(pool_idle == pooled && device == 1 - owner);
+            ds_free(owner, plain);
+            assert(!owners.count(plain) && device == 1 - owner);
+            device = owner;
+            assert(release(pool_idle) == cudaSuccess); pool_idle = nullptr;
+        }
+        return 0;
+    }
     if (argc > 1 && std::strcmp(argv[1], "slot-pressure") == 0) {
         using namespace mock;
         // Stream initialization is cached by call_once. A setup OOM must

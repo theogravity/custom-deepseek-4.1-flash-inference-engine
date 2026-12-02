@@ -63,6 +63,8 @@ extern "C" {
         cols: c_int,
         mode: c_int,
     ) -> c_int;
+    fn ds_alloc_f32_mode(dev: c_int, out: *mut *mut f32, len: usize, pooled: bool) -> c_int;
+    #[cfg(test)]
     fn ds_alloc_f32(dev: c_int, out: *mut *mut f32, len: usize) -> c_int;
     fn ds_fill_bytes(dev: c_int, ptr: *mut c_void, bytes: usize, value: c_int) -> c_int;
     fn ds_copy_f32(dev: c_int, dst: *mut f32, src: *const f32, len: usize, to_host: c_int)
@@ -191,8 +193,8 @@ fn finish_f32_allocation(
 fn finish_transient_allocation(
     cache: &mut MoeCache, device: i32, len: usize, raw: &mut *mut f32, status: i32, resource: &'static str,
 ) -> Result<()> {
-    let pooled = async_transients();
-    finish_f32_allocation(status, pooled, || unsafe { ds_alloc_f32(device, raw, len) },
+    let pooled = cache.pooled_scratch();
+    finish_f32_allocation(status, pooled, || unsafe { ds_alloc_f32_mode(device, raw, len, pooled) },
         |retry_failed| cache.recover_transient_allocation(device, len * size_of::<f32>(), resource, pooled, retry_failed))
 }
 pub fn packed_dense() -> bool {
@@ -392,6 +394,7 @@ impl ScratchFence {
     }
 }
 struct Allocation {
+    pooled: bool,
     generation: u64,
     device: i32,
     ptr: *mut f32,
@@ -482,9 +485,9 @@ impl Pool {
     }
     // A real OOM justifies waiting for a retired allocation and accepting a
     // larger size class. Keep the mutex across the reader fence and removal.
-    fn reuse_after_oom(&mut self, len: usize, wait: impl FnOnce() -> Result<()>) -> Result<Option<Allocation>> {
+    fn reuse_after_oom(&mut self, len: usize, pooled: bool, wait: impl FnOnce() -> Result<()>) -> Result<Option<Allocation>> {
         let candidate = self.idle.iter().enumerate()
-            .filter(|(_, a)| a.capacity >= len)
+            .filter(|(_, a)| a.pooled == pooled && a.capacity >= len)
             .min_by_key(|(_, a)| (a.generation > self.epoch.completed(), a.capacity))
             .map(|(index, _)| index);
         let Some(index) = candidate else { return Ok(None) };
@@ -525,16 +528,17 @@ impl Pool {
     fn checkout(
         &mut self,
         len: usize,
+        pooled: bool,
         advance: impl FnOnce(&mut scratch_epoch::Epoch<ScratchFence>) -> Result<()>,
     ) -> Result<Option<Allocation>> {
-        let mut index = self.best_ready(len);
+        let mut index = self.best_ready(len, pooled);
         if index.is_none() && self.epoch.has_retirements() && self.idle.iter().any(|a| {
-            a.generation > self.epoch.completed() && self.fits(a.capacity, len)
+            a.pooled == pooled && a.generation > self.epoch.completed() && self.fits(a.capacity, len)
         }) {
             let completed = self.epoch.completed();
             advance(&mut self.epoch)?;
             if completed != self.epoch.completed() {
-                index = self.best_ready(len);
+                index = self.best_ready(len, pooled);
             }
         }
         Ok(index.map(|i| {
@@ -544,9 +548,9 @@ impl Pool {
         }))
     }
 
-    fn best_ready(&self, len: usize) -> Option<usize> {
+    fn best_ready(&self, len: usize, pooled: bool) -> Option<usize> {
         self.idle.iter().enumerate()
-            .filter(|(_, a)| a.generation <= self.epoch.completed() && self.fits(a.capacity, len))
+            .filter(|(_, a)| a.pooled == pooled && a.generation <= self.epoch.completed() && self.fits(a.capacity, len))
             .min_by_key(|(_, a)| a.capacity)
             .map(|(i, _)| i)
     }
@@ -578,10 +582,25 @@ pub(crate) fn decode_peer_move() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_DECODE_PEER_MOVE").as_deref() == Ok("1"))
 }
-pub(crate) fn async_transients() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("DS4_ASYNC_TRANSIENTS").as_deref() == Ok("1"))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScratchMode { Plain, Pooled, Hybrid }
+
+impl ScratchMode {
+    fn parse(value: Option<&str>) -> Self {
+        match value { Some("1") => Self::Pooled, Some("2") => Self::Hybrid, _ => Self::Plain }
+    }
+    pub(crate) fn pooled(self, warm: bool) -> bool {
+        self == Self::Pooled || (self == Self::Hybrid && warm)
+    }
 }
+
+pub(crate) fn scratch_mode() -> ScratchMode {
+    static MODE: std::sync::OnceLock<ScratchMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| ScratchMode::parse(std::env::var("DS4_ASYNC_TRANSIENTS").ok().as_deref()))
+}
+
+// Stream registration, reader protection, and slot ownership span all work.
+pub(crate) fn async_transients() -> bool { scratch_mode() != ScratchMode::Plain }
 pub(crate) fn reserve_on_fail() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_RESERVE_ON_FAIL").as_deref() == Ok("1"))
@@ -1073,9 +1092,10 @@ impl Runtime {
             "invalid device buffer size"
         );
         let pool = self.pools[&self.device].clone();
+        let pooled = self.moe_cache.pooled_scratch();
         let cached = {
             let mut p = pool.lock().unwrap_or_else(|e| e.into_inner());
-            p.checkout(len, |epoch| {
+            p.checkout(len, pooled, |epoch| {
                 epoch.advance(|| ScratchFence::record(self.device), ScratchFence::ready)
             })?
         };
@@ -1094,12 +1114,12 @@ impl Runtime {
             if !optimistic {
                 self.moe_cache.reserve_transient(self.device, bytes)?;
             }
-            let mut status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
+            let mut status = unsafe { ds_alloc_f32_mode(self.device, &mut raw, capacity, pooled) };
             let mut recovered = None;
-            if status == 2 && async_transients() {
+            if status == 2 && pooled {
                 let mut pool = pool.lock().unwrap_or_else(|e| e.into_inner());
                 let idle = pool.elements * size_of::<f32>();
-                recovered = pool.reuse_after_oom(len, || {
+                recovered = pool.reuse_after_oom(len, pooled, || {
                     ScratchFence::wait(self.device)
                 })?;
                 if let Some(a) = &recovered {
@@ -1117,13 +1137,13 @@ impl Runtime {
                 }
             } else if status == 2 && optimistic {
                 self.moe_cache.reserve_transient(self.device, bytes)?;
-                status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
+                status = unsafe { ds_alloc_f32_mode(self.device, &mut raw, capacity, pooled) };
             }
             if let Some(allocation) = recovered {
                 allocation
             } else {
                 finish_transient_allocation(&mut self.moe_cache, self.device, capacity, &mut raw, status, "pooled-scratch")?;
-                Allocation { generation: 0, device: self.device, ptr: raw, capacity }
+                Allocation { pooled, generation: 0, device: self.device, ptr: raw, capacity }
             }
         };
         // `DS4_BUFFER_FILL=zero|nan` (diagnostic): overwrite every handed-out
@@ -2159,20 +2179,40 @@ mod tests {
     }
 
     #[test]
+    fn hybrid_scratch_switches_owner_without_reusing_the_other_backing() -> Result<()> {
+        for (setting, cold, warm) in [(None, false, false), (Some("0"), false, false),
+            (Some("1"), true, true), (Some("2"), false, true)] {
+            let mode = ScratchMode::parse(setting);
+            assert_eq!((mode.pooled(false), mode.pooled(true)), (cold, warm));
+        }
+        let mut pool = Pool::default();
+        for pooled in [false, true] {
+            pool.idle.push(Allocation { pooled, generation: 0, device: 0, ptr: ptr::null_mut(), capacity: 8 });
+            pool.elements += 8;
+        }
+        let plain = pool.checkout(8, false, |_| panic!())?.unwrap();
+        assert!(!plain.pooled);
+        assert!(pool.reuse_after_oom(8, false, || panic!())?.is_none());
+        assert!(pool.checkout(8, true, |_| panic!())?.unwrap().pooled);
+        assert_eq!(pool.elements, 0);
+        Ok(())
+    }
+
+    #[test]
     fn scratch_oom_reuses_retired_and_oversize_only_after_successful_fence() -> Result<()> {
         let mut pool = Pool { limit: usize::MAX, ..Default::default() };
         let generation = pool.epoch.retire();
-        pool.idle.push(Allocation { generation, device: 0, ptr: ptr::null_mut(), capacity: 100_000 });
+        pool.idle.push(Allocation { pooled: true, generation, device: 0, ptr: ptr::null_mut(), capacity: 100_000 });
         pool.elements = 100_000;
-        assert!(pool.checkout(40_000, |_| panic!("oversize fits normal checkout"))?.is_none());
-        assert!(pool.reuse_after_oom(40_000, || anyhow::bail!("reader failed")).is_err());
+        assert!(pool.checkout(40_000, true, |_| panic!("oversize fits normal checkout"))?.is_none());
+        assert!(pool.reuse_after_oom(40_000, true, || anyhow::bail!("reader failed")).is_err());
         assert_eq!(pool.elements, 100_000);
         let mut waits = 0;
-        let reused = pool.reuse_after_oom(40_000, || { waits += 1; Ok(()) })?.unwrap();
+        let reused = pool.reuse_after_oom(40_000, true, || { waits += 1; Ok(()) })?.unwrap();
         assert_eq!((waits, reused.capacity, pool.elements), (1, 100_000, 0));
         pool.idle.push(reused);
         pool.elements = 100_000;
-        assert!(pool.reuse_after_oom(100_001, || panic!("unusable size"))?.is_none());
+        assert!(pool.reuse_after_oom(100_001, true, || panic!("unusable size"))?.is_none());
         assert_eq!(pool.trim_after_oom(|_, pointers| { assert_eq!(pointers.len(), 1); Ok(()) })?, 400_000);
         assert!(pool.idle.is_empty());
         Ok(())
@@ -2183,18 +2223,18 @@ mod tests {
         let mut pool = Pool::default();
         let add = |pool: &mut Pool, capacity| {
             let generation = pool.epoch.retire();
-            pool.idle.push(Allocation { generation, device: 0, ptr: ptr::null_mut(), capacity });
+            pool.idle.push(Allocation { pooled: true, generation, device: 0, ptr: ptr::null_mut(), capacity });
             pool.elements += capacity;
         };
         add(&mut pool, 4);
         add(&mut pool, 8);
-        assert!(pool.reuse_after_oom(4, || anyhow::bail!("failed wait")).is_err());
+        assert!(pool.reuse_after_oom(4, true, || anyhow::bail!("failed wait")).is_err());
         assert!(pool.idle.iter().all(|a| a.generation > pool.epoch.completed()));
         let mut waits = 0;
-        assert!(pool.reuse_after_oom(4, || { waits += 1; Ok(()) })?.is_some());
+        assert!(pool.reuse_after_oom(4, true, || { waits += 1; Ok(()) })?.is_some());
         add(&mut pool, 16);
-        assert!(pool.reuse_after_oom(8, || panic!("covered sibling waited twice"))?.is_some());
-        assert!(pool.reuse_after_oom(16, || { waits += 1; Ok(()) })?.is_some());
+        assert!(pool.reuse_after_oom(8, true, || panic!("covered sibling waited twice"))?.is_some());
+        assert!(pool.reuse_after_oom(16, true, || { waits += 1; Ok(()) })?.is_some());
         assert_eq!(waits, 2);
         Ok(())
     }
@@ -2202,7 +2242,7 @@ mod tests {
     #[test]
     fn scratch_oom_preserves_singleton_retirement_error_and_transfers_ownership_once() {
         let mut pool = Pool::default();
-        pool.idle.push(Allocation { generation: 0, device: 1, ptr: ptr::null_mut(), capacity: 8 });
+        pool.idle.push(Allocation { pooled: true, generation: 0, device: 1, ptr: ptr::null_mut(), capacity: 8 });
         pool.elements = 8;
         let result = pool.trim_after_oom(|device, pointers| {
             assert_eq!((device, pointers.len()), (1, 1));
@@ -2234,7 +2274,7 @@ mod tests {
         checked(unsafe { ds_alloc_f32(owner, &mut raw, capacity) })?;
         let mut pool = Pool { limit: capacity, ..Default::default() };
         let generation = pool.epoch.retire();
-        pool.idle.push(Allocation { generation, device: owner, ptr: raw, capacity });
+        pool.idle.push(Allocation { pooled: true, generation, device: owner, ptr: raw, capacity });
         pool.elements = capacity;
         checked(unsafe { ds_set_device(peer) })?;
         let finished = Arc::new(AtomicBool::new(false));
@@ -2244,7 +2284,7 @@ mod tests {
             drop(unsafe { Arc::from_raw(ticket) });
             anyhow::bail!("could not enqueue delayed peer reader ({rc})");
         }
-        let reused = pool.reuse_after_oom(capacity, || ScratchFence::wait(owner))?.unwrap();
+        let reused = pool.reuse_after_oom(capacity, true, || ScratchFence::wait(owner))?.unwrap();
         assert!(finished.load(Ordering::SeqCst));
         assert_eq!(reused.ptr, raw);
         assert_eq!(pool.elements, 0);
@@ -2258,17 +2298,17 @@ mod tests {
         for _ in 0..10 {
             for _ in 0..32 {
                 let generation = pool.epoch.retire();
-                pool.idle.push(Allocation { ptr: ptr::null_mut(), device: 0, capacity: 8, generation });
+                pool.idle.push(Allocation { pooled: true, ptr: ptr::null_mut(), device: 0, capacity: 8, generation });
                 pool.elements += 8;
             }
-            let first = pool.checkout(8, |epoch| {
+            let first = pool.checkout(8, true, |epoch| {
                 epoch.advance(|| { fences += 1; Ok(ScratchFence::default()) }, |_| Ok(false))
             })?;
             assert!(first.is_none());
             assert_eq!(pool.elements, 256);
-            assert!(pool.checkout(8, |epoch| epoch.advance(|| panic!(), |_| Ok(true)))?.is_some());
+            assert!(pool.checkout(8, true, |epoch| epoch.advance(|| panic!(), |_| Ok(true)))?.is_some());
             for _ in 1..32 {
-                assert!(pool.checkout(8, |_| panic!("completed scratch triggered a fence"))?.is_some());
+                assert!(pool.checkout(8, true, |_| panic!("completed scratch triggered a fence"))?.is_some());
             }
             assert_eq!(pool.elements, 0);
         }
@@ -2290,6 +2330,7 @@ mod tests {
             checked(unsafe { ds_alloc_f32(dev, &mut ptr, n) })?;
             drop(Dev {
                 allocation: Some(Allocation {
+                    pooled: scratch_mode().pooled(false),
                     generation: 0,
                     device: dev,
                     ptr,
@@ -2307,6 +2348,7 @@ mod tests {
             Some(&Arc::downgrade(&pool)),
             510 << 20,
             8 << 20,
+            true,
         )?;
         assert!(available > 10 << 20);
         assert_eq!(pool.lock().unwrap().elements, 0);
@@ -2422,6 +2464,7 @@ mod tests {
                 let mut raw = ptr::null_mut();
                 checked(unsafe { ds_alloc_f32(device, &mut raw, n) })?;
                 Ok(Allocation {
+                    pooled: scratch_mode().pooled(false),
                     generation: 0,
                     device,
                     ptr: raw,
