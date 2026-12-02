@@ -394,7 +394,7 @@ impl Pool {
         allocation >= requested
             && (self.limit <= (64 << 20)
                 || allocation <= requested.saturating_add((requested / 4).max(16384))
-                || (pool_classes() && allocation == class_capacity(requested)))
+                || ((pool_classes() || pool_classes_decode()) && allocation == class_capacity(requested)))
     }
 }
 /// `DS4_POOL_CLASSES` (default 1): transient buffers are allocated with a
@@ -408,6 +408,12 @@ impl Pool {
 pub(crate) fn pool_classes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_POOL_CLASSES").as_deref() == Ok("1"))
+}
+/// `DS4_POOL_CLASSES=2`: size classes for decode allocations only (prompt
+/// buffers keep exact sizes; classes everywhere cost fresh 196k prompts 6 %).
+pub(crate) fn pool_classes_decode() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_POOL_CLASSES").as_deref() == Ok("2"))
 }
 pub(crate) fn reclaim_min_elements() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -885,7 +891,7 @@ impl Runtime {
         let allocation = if let Some(a) = cached {
             a
         } else {
-            let capacity = if pool_classes() {
+            let capacity = if pool_classes() || (pool_classes_decode() && !self.target_prefill) {
                 class_capacity(len)
             } else {
                 len

@@ -373,6 +373,10 @@ __global__ void combine_dev(const int *scratch, const uint8_t *mbox, size_t res0
 }
 
 int *g_scratch[8] = {};
+// Publish side stream per device: the job build and the input copy run next
+// to the resident expert kernels instead of in front of them.
+cudaStream_t g_side[8] = {};
+cudaEvent_t g_fork[8] = {}, g_join[8] = {};
 unsigned long long *g_ring[8] = {}, *g_ring_ctr[8] = {};
 unsigned long long g_ring_read[8] = {};
 }  // namespace
@@ -402,16 +406,27 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
         if (cudaMalloc(&g_ring_ctr[device], sizeof(unsigned long long)) != cudaSuccess) return int(cudaErrorMemoryAllocation);
         if (cudaMemset(g_ring_ctr[device], 0, sizeof(unsigned long long)) != cudaSuccess) return int(cudaGetLastError());
     }
-    dev_jobs<384, 6><<<1, 384>>>(packed, batch, static_cast<const unsigned long long *>(table_p),
+    if (!g_side[device]) {
+        if (cudaStreamCreateWithFlags(&g_side[device], cudaStreamNonBlocking) != cudaSuccess ||
+            cudaEventCreateWithFlags(&g_fork[device], cudaEventDisableTiming) != cudaSuccess ||
+            cudaEventCreateWithFlags(&g_join[device], cudaEventDisableTiming) != cudaSuccess)
+            return int(cudaGetLastError());
+    }
+    cudaStream_t side = g_side[device];
+    if (cudaEventRecord(g_fork[device], cudaStreamLegacy) != cudaSuccess ||
+        cudaStreamWaitEvent(side, g_fork[device], 0) != cudaSuccess)
+        return int(cudaGetLastError());
+    dev_jobs<384, 6><<<1, 384, 0, side>>>(packed, batch, static_cast<const unsigned long long *>(table_p),
                                  static_cast<const unsigned long long *>(table_q), parity, div, g.mbox,
                                  g.off[O_HDR], g.off[O_TOK], g.off[O_W], slot, g_scratch[device], g_ring[device],
                                  g_ring_ctr[device], device, peer_device);
     const int n = batch * H;
     const int blocks = (n + 4095) / 4096 < 16 ? (n + 4095) / 4096 : 16;
-    dev_publish_x<<<blocks, 256>>>(x, reinterpret_cast<__half *>(g.mbox + g.off[O_X]), n,
+    dev_publish_x<<<blocks, 256, 0, side>>>(x, reinterpret_cast<__half *>(g.mbox + g.off[O_X]), n,
                                    reinterpret_cast<uint32_t *>(g.mbox + g.off[O_READY]) + slot,
                                    reinterpret_cast<uint32_t *>(g.mbox + g.off[O_DONE]) + size_t(slot) * DONE_STRIDE,
                                    g_scratch[device], g_arrive[device]);
+    if (cudaEventRecord(g_join[device], side) != cudaSuccess) return int(cudaGetLastError());
     return int(cudaGetLastError());
 }
 
@@ -420,6 +435,8 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
 extern "C" int ds_cpuexp_combine_dev(int slot, int max_rows, int top_k, float *weighted, int device) {
     if (!g.rt || max_rows < 1 || max_rows > MAX_ROWS || !g_scratch[device]) return int(cudaErrorInvalidValue);
     const CUdeviceptr done = CUdeviceptr(g.mbox + g.off[O_DONE] + size_t(slot) * DONE_STRIDE * 4);
+    if (g_join[device] && cudaStreamWaitEvent(cudaStreamLegacy, g_join[device], 0) != cudaSuccess)
+        return int(cudaGetLastError());
     if (g.wait(CU_STREAM_LEGACY, done, 1u, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return 9001;
     if (g.write(CU_STREAM_LEGACY, done, 0u, CU_STREAM_WRITE_VALUE_DEFAULT) != CUDA_SUCCESS) return 9002;
     combine_dev<<<dim3(H / 4 / 256, max_rows), 256>>>(g_scratch[device], g.mbox, g.off[O_RES0], g.off[O_RES1],
