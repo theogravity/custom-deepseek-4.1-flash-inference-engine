@@ -149,9 +149,8 @@ extern "C" {
     fn ds_dense_reuse_input_once(ctx: *mut c_void);
     fn ds_dense_reuse_input_clear(ctx: *mut c_void);
     fn ds_dense_x_bf16_once(ctx: *mut c_void);
-    fn ds_free_scratch_batch(device: i32, ptrs: *mut *mut c_void, count: usize);
-    fn ds_scratch_retire_status() -> i32;
-    fn ds_wait_scratch_readers(device: i32) -> i32;
+    fn ds_free_scratch_batch(device: i32, ptrs: *mut *mut c_void, count: usize) -> i32;
+    fn ds_scratch_wait(event: *mut c_void) -> i32;
     fn ds_scratch_snapshot(device: i32, event: *mut *mut c_void) -> c_int;
     fn ds_scratch_query(event: *mut c_void, ready: *mut bool) -> c_int;
     fn ds_scratch_destroy(event: *mut c_void);
@@ -353,6 +352,10 @@ impl ScratchFence {
         checked(unsafe { ds_scratch_snapshot(device, &mut fence.0) })?;
         Ok(fence)
     }
+    fn wait(device: i32) -> Result<()> {
+        let fence = Self::record(device)?;
+        checked(unsafe { ds_scratch_wait(fence.0) })
+    }
     fn ready(&self) -> Result<bool> {
         let mut ready = false;
         checked(unsafe { ds_scratch_query(self.0, &mut ready) })?;
@@ -458,19 +461,32 @@ impl Pool {
         let Some(index) = candidate else { return Ok(None) };
         if self.idle[index].generation > self.epoch.completed() {
             wait()?;
+            // Every current idle entry predates the snapshot. Returns after
+            // releasing this mutex still receive a later epoch.
+            for a in &mut self.idle {
+                a.generation = self.epoch.completed();
+            }
         }
         let allocation = self.idle.swap_remove(index);
         self.elements -= allocation.capacity;
         Ok(Some(allocation))
     }
 
-    fn trim_after_oom(&mut self) -> usize {
-        let mut freed = self.trim();
-        if let Some(cache) = self.peer_index.take() {
-            freed += cache.bytes();
-        }
-        freed
+    // Retire all scratch, including singletons, through the checked batch
+    // path. Ownership transfers once, even if CUDA stops mid-batch.
+    fn trim_after_oom(&mut self, retire: impl FnOnce(i32, &mut [*mut c_void]) -> Result<()>) -> Result<usize> {
+        let Some(first) = self.idle.first() else { return Ok(0) };
+        let device = first.device;
+        let mut pointers: Vec<_> = self.idle.iter_mut().map(|a| {
+            debug_assert_eq!(device, a.device);
+            std::mem::replace(&mut a.ptr, ptr::null_mut()).cast()
+        }).collect();
+        let bytes = std::mem::take(&mut self.elements) * size_of::<f32>();
+        self.idle.clear();
+        retire(device, &mut pointers)?;
+        Ok(bytes)
     }
+
     fn checkout(
         &mut self,
         len: usize,
@@ -1050,16 +1066,17 @@ impl Runtime {
                 let idle = pool.elements * size_of::<f32>();
                 let initial = unsafe { CStr::from_ptr(ds_dense_error()) }.to_string_lossy().into_owned();
                 recovered = pool.reuse_after_oom(len, || {
-                    checked(unsafe { ds_wait_scratch_readers(self.device) })
+                    ScratchFence::wait(self.device)
                 })?;
                 if let Some(a) = &recovered {
                     eprintln!("scratch recovery: {initial}; idle_bytes={idle} reused_bytes={}", a.capacity * size_of::<f32>());
                 } else {
-                    let released = pool.trim_after_oom();
+                    let released = pool.trim_after_oom(|dev, pointers| checked(unsafe {
+                        ds_free_scratch_batch(dev, pointers.as_mut_ptr(), pointers.len())
+                    }))?;
                     drop(pool);
-                    checked(unsafe { ds_scratch_retire_status() })?;
                     eprintln!("scratch recovery: {initial}; idle_bytes={idle} released_bytes={released}");
-                    self.moe_cache.recover_plain(self.device, bytes, "pooled-scratch")?;
+                    self.moe_cache.recover_trimmed_scratch(self.device, bytes)?;
                     status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
                 }
             } else if status == 2 {
@@ -2127,9 +2144,44 @@ mod tests {
         pool.idle.push(reused);
         pool.elements = 100_000;
         assert!(pool.reuse_after_oom(100_001, || panic!("unusable size"))?.is_none());
-        assert_eq!(pool.trim_after_oom(), 400_000);
+        assert_eq!(pool.trim_after_oom(|_, pointers| { assert_eq!(pointers.len(), 1); Ok(()) })?, 400_000);
         assert!(pool.idle.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn scratch_oom_wait_covers_siblings_but_excludes_new_returns() -> Result<()> {
+        let mut pool = Pool::default();
+        let add = |pool: &mut Pool, capacity| {
+            let generation = pool.epoch.retire();
+            pool.idle.push(Allocation { generation, device: 0, ptr: ptr::null_mut(), capacity });
+            pool.elements += capacity;
+        };
+        add(&mut pool, 4);
+        add(&mut pool, 8);
+        assert!(pool.reuse_after_oom(4, || anyhow::bail!("failed wait")).is_err());
+        assert!(pool.idle.iter().all(|a| a.generation > pool.epoch.completed()));
+        let mut waits = 0;
+        assert!(pool.reuse_after_oom(4, || { waits += 1; Ok(()) })?.is_some());
+        add(&mut pool, 16);
+        assert!(pool.reuse_after_oom(8, || panic!("covered sibling waited twice"))?.is_some());
+        assert!(pool.reuse_after_oom(16, || { waits += 1; Ok(()) })?.is_some());
+        assert_eq!(waits, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn scratch_oom_preserves_singleton_retirement_error_and_transfers_ownership_once() {
+        let mut pool = Pool::default();
+        pool.idle.push(Allocation { generation: 0, device: 1, ptr: ptr::null_mut(), capacity: 8 });
+        pool.elements = 8;
+        let result = pool.trim_after_oom(|device, pointers| {
+            assert_eq!((device, pointers.len()), (1, 1));
+            anyhow::bail!("injected singleton retirement failure")
+        }).map(|_| panic!("allocation retried after failed retirement"));
+        assert_eq!(result.unwrap_err().to_string(), "injected singleton retirement failure");
+        assert_eq!(pool.elements, 0);
+        assert_eq!(pool.trim_after_oom(|_, _| panic!("double retirement")).unwrap(), 0);
     }
 
     #[test]
@@ -2163,7 +2215,7 @@ mod tests {
             drop(unsafe { Arc::from_raw(ticket) });
             anyhow::bail!("could not enqueue delayed peer reader ({rc})");
         }
-        let reused = pool.reuse_after_oom(capacity, || checked(unsafe { ds_wait_scratch_readers(owner) }))?.unwrap();
+        let reused = pool.reuse_after_oom(capacity, || ScratchFence::wait(owner))?.unwrap();
         assert!(finished.load(Ordering::SeqCst));
         assert_eq!(reused.ptr, raw);
         assert_eq!(pool.elements, 0);

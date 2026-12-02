@@ -631,6 +631,11 @@ impl MoeCache {
     pub(crate) fn recover_plain(&mut self, device: i32, bytes: usize, resource: &'static str) -> Result<()> {
         self.device(device)?.recover_allocation(resource, bytes, u64::MAX)
     }
+    pub(crate) fn recover_trimmed_scratch(&mut self, device: i32, bytes: usize) -> Result<()> {
+        // Runtime has already retired its scratch through the checked path.
+        // Keep the separately owned peer index cache out of this recovery.
+        self.device(device)?.release_pressure("pooled-scratch", bytes, 0, u64::MAX)
+    }
     /// Make room before an uncached dense projection uploads its resident
     /// weight and conversion buffers. Freeing a slot waits for pending uses.
     pub fn reserve(&mut self, device: i32, bytes: usize) -> Result<()> {
@@ -1164,10 +1169,10 @@ impl DeviceCache {
         cuda(unsafe { cudaGetDevice(&mut original) })?;
         let result = (|| {
             cuda(unsafe { cudaSetDevice(self.device) })?;
-            if let Some(pool) = self.idle_pool.as_ref().and_then(|p| p.upgrade()) {
-                pool.lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .reclaim(reclaim_bytes);
+            if reclaim_bytes != 0 {
+                if let Some(pool) = self.idle_pool.as_ref().and_then(|p| p.upgrade()) {
+                    pool.lock().unwrap_or_else(|p| p.into_inner()).reclaim(reclaim_bytes);
+                }
             }
             // The pool may hold fragmented chunks. Re-measure physical bytes
             // after each batch. The initial slot count bounds the whole pass.

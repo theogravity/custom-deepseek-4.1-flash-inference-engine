@@ -148,24 +148,6 @@ void ds_pool_free(int device, void *ptr) {
     remember_failure(cudaSetDevice(old), "restore device");
 }
 
-extern "C" int ds_scratch_retire_status() {
-    CUDA(lifetime().failure.load());
-    return 0;
-}
-// Slow path after an allocation OOM. The Rust pool mutex excludes new
-// returns while we wait for every registered reader of its retired buffers.
-extern "C" int ds_wait_scratch_readers(int device) {
-    int old;
-    CUDA(cudaGetDevice(&old));
-    std::lock_guard<std::mutex> guard(ds_lifetime_mutex());
-    cudaStream_t retire = nullptr;
-    auto rc = join_readers(device, &retire);
-    if (rc == cudaSuccess) rc = cudaStreamSynchronize(retire);
-    auto restore = cudaSetDevice(old);
-    if (rc == cudaSuccess) rc = restore;
-    CUDA(remember_failure(rc, "drain scratch readers"));
-    return 0;
-}
 extern "C" int ds_scratch_snapshot(int device, void **out) {
     int old;
     CUDA(cudaGetDevice(&old));
@@ -183,6 +165,10 @@ extern "C" int ds_scratch_snapshot(int device, void **out) {
         CUDA(remember_failure(rc, "scratch snapshot"));
     }
     *out = done;
+    return 0;
+}
+extern "C" int ds_scratch_wait(void *event) {
+    CUDA(remember_failure(cudaEventSynchronize(static_cast<cudaEvent_t>(event)), "wait for scratch readers"));
     return 0;
 }
 extern "C" int ds_scratch_query(void *event, bool *ready) {
