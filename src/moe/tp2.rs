@@ -1247,8 +1247,8 @@ mod tests {
         // memory belonging to another GPU client.
         let error = cache.grow_rank_io(total + 1).unwrap_err();
         ensure!(
-            error.to_string().contains("CUDA MoE error 2:"),
-            "expected CUDA OOM, received {error}"
+            error.downcast_ref::<MoeCudaError>().is_some_and(|e| e.0 == 2),
+            "expected CUDA OOM, received {error:#}"
         );
         assert_eq!(
             (cache.rank_workspace.io, cache.rank_workspace.io_bytes),
