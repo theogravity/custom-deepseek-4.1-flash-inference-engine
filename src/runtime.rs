@@ -1116,7 +1116,9 @@ impl Runtime {
             }
             let mut status = unsafe { ds_alloc_f32_mode(self.device, &mut raw, capacity, pooled) };
             let mut recovered = None;
-            if status == 2 && pooled {
+            // Hybrid plain buffers are quarantined by the same reader fences.
+            // A real raw malloc OOM can also be served by a retired matching buffer.
+            if status == 2 && async_transients() {
                 let mut pool = pool.lock().unwrap_or_else(|e| e.into_inner());
                 let idle = pool.elements * size_of::<f32>();
                 recovered = pool.reuse_after_oom(len, pooled, || {
