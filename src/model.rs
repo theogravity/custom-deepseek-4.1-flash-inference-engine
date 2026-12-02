@@ -556,6 +556,13 @@ impl Model {
             started.elapsed().as_secs_f64(),
             freed as f64 / (1u64 << 30) as f64
         );
+        if crate::runtime::decode_full_dense() {
+            eprintln!(
+                "decode full dense: {:.2} GiB of owner-side copies so far",
+                crate::runtime::FULL_DENSE_BYTES.load(std::sync::atomic::Ordering::Relaxed) as f64
+                    / (1u64 << 30) as f64
+            );
+        }
         Ok(())
     }
     pub fn generate(

@@ -532,6 +532,7 @@ mod tests {
             )
         })?;
         Ok(Matrix {
+            full: std::ptr::null_mut(),
             peer: other,
             device: owner,
             ptr: raw,

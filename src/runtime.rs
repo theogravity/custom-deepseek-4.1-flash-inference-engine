@@ -409,6 +409,11 @@ pub(crate) fn pool_classes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_POOL_CLASSES").as_deref() == Ok("1"))
 }
+pub(crate) static FULL_DENSE_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) fn decode_full_dense() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_DECODE_FULL_DENSE").as_deref() == Ok("1"))
+}
 pub(crate) fn reserve_on_fail() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_RESERVE_ON_FAIL").as_deref() == Ok("1"))
@@ -575,6 +580,10 @@ impl Drop for Dev {
 }
 struct Matrix {
     peer: Option<parallel_dense::PeerWeight>,
+    /// `DS4_DECODE_FULL_DENSE=1`: an owner-side copy of all rows of a
+    /// tensor-parallel weight, used by decode so a projection needs no
+    /// cross-GPU handoff.
+    full: *mut c_void,
     device: i32,
     ptr: *mut c_void,
     rows: usize,
@@ -584,6 +593,9 @@ struct Matrix {
 }
 impl Drop for Matrix {
     fn drop(&mut self) {
+        if !self.full.is_null() {
+            unsafe { ds_free(self.device, self.full) }
+        }
         unsafe { ds_free(self.device, self.ptr) }
     }
 }
@@ -1091,6 +1103,7 @@ impl Runtime {
             self.matrices.insert(
                 key.clone(),
                 Matrix {
+                    full: std::ptr::null_mut(),
                     peer: None,
                     device: self.device,
                     ptr: raw,
@@ -1361,6 +1374,24 @@ impl Runtime {
             } else {
                 None
             };
+            let mut full = ptr::null_mut();
+            if split && decode_full_dense() {
+                let full_transient = transient * 2;
+                self.moe_cache.reserve(self.device, full_transient)?;
+                checked(unsafe {
+                    ds_upload(
+                        self.device,
+                        &mut full,
+                        w.data.as_ptr().cast(),
+                        scales.cast(),
+                        rows.try_into()?,
+                        cols.try_into()?,
+                        mode,
+                    )
+                })
+                .with_context(|| format!("upload full {name}"))?;
+                FULL_DENSE_BYTES.fetch_add(rows * cols, std::sync::atomic::Ordering::Relaxed);
+            }
             self.moe_cache.reserve(self.device, transient)?;
             let mut buf = ptr::null_mut();
             checked(unsafe {
@@ -1379,6 +1410,7 @@ impl Runtime {
                 key.clone(),
                 Matrix {
                     peer,
+                    full,
                     device: self.device,
                     ptr: buf,
                     rows,
@@ -1428,7 +1460,8 @@ impl Runtime {
         } else {
             1
         };
-        if w.peer.is_some() {
+        let full_decode = w.peer.is_some() && !w.full.is_null() && !self.target_prefill;
+        if w.peer.is_some() && !full_decode {
             ensure!(groups == 1, "grouped call on tensor-parallel weight {name}");
             let peer_device = self.peer_device();
             self.parallel
@@ -1466,7 +1499,7 @@ impl Runtime {
         checked(unsafe {
             ds_project(
                 self.contexts[&self.device],
-                w.ptr,
+                if full_decode { w.full } else { w.ptr },
                 x.as_ptr(),
                 out.as_mut_ptr(),
                 w.rows.try_into()?,
@@ -1956,6 +1989,7 @@ mod tests {
                 )
             })?;
             let w = Matrix {
+                full: std::ptr::null_mut(),
                 peer: None,
                 device,
                 ptr: data,
@@ -2064,6 +2098,7 @@ mod tests {
                 )
             })?;
             let weight = Matrix {
+                full: std::ptr::null_mut(),
                 peer: None,
                 device,
                 ptr: data,
@@ -2083,6 +2118,7 @@ mod tests {
                 let mut p = ptr::null_mut();
                 checked(unsafe { ds_alloc_f32(device, &mut p, n) })?;
                 Ok(Matrix {
+                    full: std::ptr::null_mut(),
                     peer: None,
                     device,
                     ptr: p.cast(),
@@ -2174,6 +2210,7 @@ mod tests {
             )
         })?;
         let w = Matrix {
+            full: std::ptr::null_mut(),
             peer: None,
             device,
             ptr: data,
@@ -2232,6 +2269,7 @@ mod tests {
                     )
                 })?;
                 Ok(Matrix {
+                    full: std::ptr::null_mut(),
                     peer: None,
                     device: dev,
                     ptr: p,
@@ -2397,6 +2435,7 @@ mod tests {
                 )
             })?;
             let w = Matrix {
+                full: std::ptr::null_mut(),
                 peer: None,
                 device: dev,
                 ptr: raw,
@@ -2464,6 +2503,7 @@ mod tests {
                 )
             })?;
             let w = Matrix {
+                full: std::ptr::null_mut(),
                 peer: None,
                 device: dev,
                 ptr: raw,
