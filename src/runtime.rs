@@ -166,6 +166,35 @@ fn checked(code: c_int) -> Result<()> {
     );
     Ok(())
 }
+// ds_alloc_f32 returns 2 only for an actual malloc refusal. In particular,
+// pool setup and publication failures cannot repeat an allocation.
+fn finish_f32_allocation(
+    mut status: i32,
+    pooled: bool,
+    mut allocate: impl FnMut() -> i32,
+    mut recover: impl FnMut(bool) -> Result<bool>,
+) -> Result<()> {
+    if status == 2 {
+        recover(false)?;
+        status = allocate();
+        if pooled && status == 2 {
+            let failure = checked(status).unwrap_err();
+            if !recover(true)? {
+                return Err(failure);
+            }
+            status = allocate();
+        }
+    }
+    checked(status)
+}
+
+fn finish_transient_allocation(
+    cache: &mut MoeCache, device: i32, len: usize, raw: &mut *mut f32, status: i32, resource: &'static str,
+) -> Result<()> {
+    let pooled = async_transients();
+    finish_f32_allocation(status, pooled, || unsafe { ds_alloc_f32(device, raw, len) },
+        |retry_failed| cache.recover_transient_allocation(device, len * size_of::<f32>(), resource, pooled, retry_failed))
+}
 pub fn packed_dense() -> bool {
     std::env::var_os("DS4_PACKED_DENSE").is_some_and(|v| v == "1")
 }
@@ -1085,32 +1114,15 @@ impl Runtime {
                     let released = pool.trim_scratch_checked()?;
                     drop(pool);
                     eprintln!("scratch recovery: {initial}; idle_bytes={idle} released_bytes={released}");
-                    self.moe_cache.recover_trimmed_scratch(self.device, bytes, false)?;
-                    status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
-                    if status == 2 {
-                        // Preserve the allocator's diagnostic if no more eligible memory exists.
-                        let failure = checked(status).unwrap_err();
-                        if !self.moe_cache.recover_trimmed_scratch(self.device, bytes, true)? {
-                            return Err(failure);
-                        }
-                        status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
-                    }
                 }
-            } else if status == 2 {
-                if optimistic {
-                    self.moe_cache.reserve_transient(self.device, bytes)?;
-                    status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
-                }
-                if status == 2 {
-                    let devices: Vec<i32> = self.pools.keys().copied().collect();
-                    self.moe_cache.force_release(self.device, bytes, &devices)?;
-                    status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
-                }
+            } else if status == 2 && optimistic {
+                self.moe_cache.reserve_transient(self.device, bytes)?;
+                status = unsafe { ds_alloc_f32(self.device, &mut raw, capacity) };
             }
             if let Some(allocation) = recovered {
                 allocation
             } else {
-                checked(status)?;
+                finish_transient_allocation(&mut self.moe_cache, self.device, capacity, &mut raw, status, "pooled-scratch")?;
                 Allocation { generation: 0, device: self.device, ptr: raw, capacity }
             }
         };

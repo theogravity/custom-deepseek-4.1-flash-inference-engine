@@ -1,6 +1,6 @@
 //! Output-row tensor parallelism. Each direction owns independent, growing
 //! staging buffers; DEFAULT streams own the input and joined output lifetimes.
-use super::{checked, ds_alloc_f32, ds_dense_growth, ds_free, ds_set_device, ds_upload, Matrix};
+use super::{checked, ds_alloc_f32, finish_transient_allocation, ds_dense_growth, ds_free, ds_set_device, ds_upload, Matrix};
 use crate::moe::MoeCache;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
@@ -184,16 +184,23 @@ impl Staging {
         }
     }
     fn grow(&mut self, len: usize, cache: &mut MoeCache) -> Result<()> {
+        self.grow_with(len, |device, len| {
+            let bytes = len.checked_mul(size_of::<f32>()).context("TP staging size overflow")?;
+            checked(unsafe { ds_set_device(device) })?;
+            cache.reserve_transient(device, bytes)?;
+            let mut ptr = ptr::null_mut();
+            let status = unsafe { ds_alloc_f32(device, &mut ptr, len) };
+            finish_transient_allocation(cache, device, len, &mut ptr, status, "tp-staging")
+                .with_context(|| format!("growing TP staging on device {device} ({bytes} bytes)"))?;
+            Ok(ptr)
+        })
+    }
+
+    fn grow_with(&mut self, len: usize, allocate: impl FnOnce(i32, usize) -> Result<*mut f32>) -> Result<()> {
         if self.capacity >= len {
             return Ok(());
         }
-        checked(unsafe { ds_set_device(self.device) })?;
-        cache.reserve_transient(
-            self.device,
-            len.checked_mul(4).context("TP staging size overflow")?,
-        )?;
-        let mut ptr = ptr::null_mut();
-        checked(unsafe { ds_alloc_f32(self.device, &mut ptr, len) })?;
+        let ptr = allocate(self.device, len)?;
         let old = std::mem::replace(
             self,
             Self {
@@ -492,6 +499,49 @@ mod tests {
     use super::*;
     use crate::runtime::{ds_project, Runtime};
     use std::path::Path;
+
+    #[test]
+    fn tp_staging_growth_recovers_only_malloc_failure_before_replacing_storage() {
+        use super::super::finish_f32_allocation;
+        use std::mem::ManuallyDrop;
+        const LEN: usize = 12_669_440 / size_of::<f32>();
+        for (pooled, first, retry, progress, expected_retries, success) in [
+            (true, 0, 0, false, 0, true),
+            (true, -1, 0, true, 0, false), // setup/publication error
+            (true, 2, 0, false, 1, true),
+            (true, 2, -1, true, 1, false),
+            (true, 2, 2, false, 1, false), // exhausted eligible victims
+            (true, 2, 2, true, 2, true),
+            (false, 2, 2, true, 1, false),
+        ] {
+            let mut retries = 0;
+            let mut pressure = Vec::new();
+            // Sentinels are not CUDA allocations. Never hand one to a destructor.
+            let mut old = 0.;
+            let mut new = 0.;
+            let old_ptr = if success { ptr::null_mut() } else { &mut old };
+            let mut staging = ManuallyDrop::new(Staging { device: 1, ptr: old_ptr, capacity: LEN / 2 });
+            let result = staging.grow_with(LEN, |device, len| {
+                assert_eq!((device, len * size_of::<f32>()), (1, 12_669_440));
+                finish_f32_allocation(first, pooled, || {
+                    retries += 1;
+                    if retries == 1 { retry } else { 0 }
+                }, |again| {
+                    pressure.push(again);
+                    Ok(!again || progress)
+                })?;
+                Ok(&mut new)
+            });
+            assert_eq!((retries, result.is_ok()), (expected_retries, success));
+            assert_eq!(pressure.len(), usize::from(first == 2) + usize::from(pooled && first == 2 && retry == 2));
+            if success {
+                assert_eq!((staging.ptr, staging.capacity), (&mut new as *mut _, LEN));
+                staging.grow_with(LEN, |_, _| panic!("capacity hit retried")).unwrap();
+            } else {
+                assert_eq!((staging.ptr, staging.capacity), (old_ptr, LEN / 2));
+            }
+        }
+    }
 
     #[allow(clippy::too_many_arguments)]
     fn upload_matrix(

@@ -677,8 +677,17 @@ impl MoeCache {
     pub(crate) fn recover_plain(&mut self, device: i32, bytes: usize, resource: &'static str) -> Result<()> {
         self.device(device)?.recover_allocation(resource, bytes, u64::MAX)
     }
-    pub(crate) fn recover_trimmed_scratch(&mut self, device: i32, bytes: usize, retry_failed: bool) -> Result<bool> {
-        self.device(device)?.release_pressure("pooled-scratch", bytes, Pressure::Pool { retry_failed }, u64::MAX)
+    pub(crate) fn recover_transient_allocation(
+        &mut self, device: i32, bytes: usize, resource: &'static str, pooled: bool, retry_failed: bool,
+    ) -> Result<bool> {
+        let cache = self.device(device)?;
+        if pooled {
+            cache.release_pressure(resource, bytes, Pressure::Pool { retry_failed }, u64::MAX)
+        } else {
+            // Ordinary malloc needs physical bytes. The preflight has already
+            // reclaimed idle buffers; drain all execution devices before eviction.
+            cache.release_pressure(resource, bytes.saturating_add(64 << 20), Pressure::Plain { reclaim: 0 }, u64::MAX)
+        }
     }
     /// Make room before an uncached dense projection uploads its resident
     /// weight and conversion buffers. Freeing a slot waits for pending uses.
@@ -742,38 +751,7 @@ impl MoeCache {
         Ok(())
     }
 
-    /// Last resort after a failed transient allocation: expert slots freed
-    /// into the stream-ordered pool only return to the device once whole pool
-    /// chunks are free. After essay decode filled the LFU, `reserve` evicted
-    /// the computed amount but left 39 MiB free and 6 x 100k prompts failed
-    /// their 240 MiB transients. Wait for both devices (a peer may still read
-    /// an evicted slot), trim the pool and keep evicting until `bytes` fit.
-    pub fn force_release(&mut self, device: i32, bytes: usize, devices: &[i32]) -> Result<()> {
-        let Some(cache) = self.devices.get_mut(&device) else {
-            return Ok(());
-        };
-        loop {
-            let mut free = 0usize;
-            let status = unsafe {
-                ds_slot_pool_release(device, devices.as_ptr(), devices.len() as i32, &mut free)
-            };
-            ensure!(status >= 0, "slot pool release failed ({})", -status);
-            if free >= bytes.saturating_add(64 << 20) || !cache.has_evictable() {
-                return Ok(());
-            }
-            let mut evicted = 0;
-            while evicted < 8 && cache.has_evictable() {
-                let Ok((slot, _)) = cache.evict_slot(u64::MAX) else {
-                    break;
-                };
-                unsafe { ds_slot_free(device, slot as *mut c_void) };
-                evicted += 1;
-            }
-            if evicted == 0 {
-                return Ok(());
-            }
-        }
-    }
+
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
