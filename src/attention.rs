@@ -5117,6 +5117,7 @@ mod tests {
                     pos,
                     batch: n,
                     pending: HashMap::new(),
+                    pending_dev: HashMap::new(),
                 };
                 let (mut cp, mut gp) = (mark(), mark());
                 append_source(
@@ -5189,6 +5190,7 @@ mod tests {
                 pos,
                 batch: n,
                 pending: HashMap::new(),
+                pending_dev: HashMap::new(),
             };
             append_source(
                 &mut rt,
