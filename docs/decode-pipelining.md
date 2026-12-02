@@ -80,7 +80,7 @@ as today (hashes=4/6 per prompt set), plus the fresh-process 196k reproducer
 
 C4/C6 `edit_scaling` (7 waves, means of 3 alternating pairs), mixed
 prefill+decode (`tools/mixed_prefill_decode.py`) for the agent pattern, and the
-decode NVTX profile (`/tmp/c46/prof-c6nvtx.sh`) to confirm GPU busy rises.
+decode NVTX profile (`benchmarks/harness/profile.sh`) to confirm GPU busy rises.
 
 ## Risks
 

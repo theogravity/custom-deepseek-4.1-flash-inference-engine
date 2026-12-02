@@ -1,3 +1,5 @@
+# compare_outputs.py <a.jsonl> <b.jsonl>: per-(wave, function) output hashes of two decode.sh runs (non-warm-up waves).
+# Equal hashes = identical greedy outputs; use after any change that should not alter arithmetic.
 import json,sys
 def hashes(f):
     out={}

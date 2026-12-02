@@ -1,0 +1,9 @@
+# Compose override for profile.sh: run the engine under `nsys launch` so a capture session can be
+# started and stopped from outside (CUDA API + kernels + NVTX, backtraces for memory/sync calls).
+services:
+  dsv41-flash-exl3:
+    entrypoint: ["/opt/nsys/target-linux-x64/nsys", "launch", "--session-new=ds4", "-t", "cuda,osrt,nvtx", "--cuda-graph-trace=node", "--cudabacktrace=memory:1000,sync:1000", "/usr/local/bin/ds4-flash-rs"]
+    volumes:
+      - ${NSYS_DIR:-/opt/nvidia/nsight-systems/2026.5.2}:/opt/nsys:ro
+      - ${DS4_BENCH_OUT}:/out
+    cap_add: [SYS_ADMIN]

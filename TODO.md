@@ -40,7 +40,7 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
   then `docker build -t ds4-flash-rs:<tag> .`. `cargo check` without those features fails with
   spurious errors — always pass them. Unit tests: `cargo test --release --locked --features ...`
   with `CUDA_VISIBLE_DEVICES=<GPU 0 uuid> DS4_TEST_DEVICE=0` (GPU 0 is the spare RTX 5080, sm_120 too).
-- Measured today (stock clocks, idle host, equal state, `benchmarks/scripts/run.sh`):
+- Measured today (stock clocks, idle host, equal state, `benchmarks/harness/decode.sh`):
 
   | config | C4 tok/s | C6 tok/s | fresh 60k / 196k prompt |
   |---|---|---|---|
@@ -75,9 +75,9 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
 - Every validated win becomes the default immediately: compose + profile + template + sync +
   `model-cli switch`. Keep changes that gain anywhere and are flat elsewhere; reject only on
   a clear regression. Ledger row for every A/B.
-- Gates: decode changes = alternating C4/C6 arms on the same image (`run.sh`, 7 waves) with
-  per-request output hashes compared (`benchmarks/scripts/hashcmp.py`); prompt-path changes =
-  fresh-boot 60k/196k (`pt.sh`) plus the 6.2k greedy identity check and 5 fresh 196k stability runs (`repro196.sh <label> 5 ...`); class changes =
+- Gates: decode changes = alternating C4/C6 arms on the same image (`benchmarks/harness/decode.sh`, `WAVES=7`) with
+  per-request output hashes compared (`harness/analysis/compare_outputs.py`); prompt-path changes =
+  fresh-boot 60k/196k (`harness/prompts.sh`) plus the 6.2k greedy identity check and 5 fresh 196k stability runs (`repro196.sh <label> 5 ...`); class changes =
   `~/llm/patches/dsv41-bench/quality_probe_sandboxed.py` (GSM8K-200 98.5 %, HumanEval-164 97.6 %).
 - Polls ≤ 60 s, long runs with `nohup`, never a self-matching `pkill -f`, run scripts with
   `env -u SHELLOPTS bash script.sh`, root steps only via the owner. Production shares the GPUs
@@ -137,7 +137,7 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
       the branch output `y` and the produced input are still fp32.
 3. **Expert kernel `project`** (decode, ~0.95 ms per layer per GPU, the largest kernel): check its
    achieved bandwidth against 1.79 TB/s with a standalone cold-weight harness like
-   `benchmarks/scripts/gemvbench/bench2.cu` (that one covers the dense GEMV, which is already at
+   `benchmarks/harness/kernels/gemv_bench.cu` (that one covers the dense GEMV, which is already at
    0.9–1.3 TB/s and should be left alone).
 4. **Tree speculation** (`docs/tree-speculation-design.md`): kernels `ds4_attn_sparse_fast_tree`
    and `ds4_markov_tree` exist and are tested; the integration (per-path CSA2 compressor state,
@@ -169,13 +169,13 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
   (backup `override.yml.bak-20261201`).
 
 - A change measured only on decode can regress prompts: pool size classes were flat on C4/C6
-  but cost fresh 196k +6 %. Run `pt.sh` too for anything that touches allocation or copies.
+  but cost fresh 196k +6 %. Run `harness/prompts.sh` too for anything that touches allocation or copies.
 
 - Decode numbers taken while a `cargo build`, image build or the quality probe's sandboxes run
   on the host are 15–20 % low. Only compare back-to-back arms on an idle host.
 - Host phase timers that wrap a sync point (router read-back, `cudaMemcpyPeer`, pageable memcpy)
-  report GPU queue drain, not cost — size candidates from nsys (`prof-c6nvtx.sh`,
-  `benchmarks/scripts/homes_prof.py` for states / host ranges / a kernel timeline).
+  report GPU queue drain, not cost — size candidates from nsys (`benchmarks/harness/profile.sh` and its
+  `analysis/nsys_*.py` scripts).
 - The transient pool, pinned uploads and cudaMemGetInfo churn are not on the C4/C6 critical path.
 - New kernels that fault (Xid 31): write a per-kernel unit test on GPU 0 and run the test binary
   under `/usr/local/cuda-13.5/bin/compute-sanitizer --tool memcheck`. Today's fault was a buffer
@@ -189,10 +189,7 @@ verdicts — do not repeat a rejected row) and `docs/research-next-levers-2026-1
 
 ## Where things are
 
-- Harness copies in `benchmarks/scripts/` (`run.sh` C4/C6, `pt.sh` fresh 60k/196k with
-  `DS4_PREFILL_TIMING=1`, `prof-c6nvtx.sh`, `override.yml` passthroughs, `hashcmp.py`,
-  `homes_prof.py`, `agg.py`, `gemvbench/`); live copies and all results of the last days in
-  `/tmp/c46` (`sel.log` is the run log). Profiles: `/tmp/c46/*.sqlite` (`profc6r22` = production
-  decode, `profemb` = round-21 prompt, `profhomes` = two-home decode).
+- Benchmarks: `benchmarks/harness/` (README there: drivers, release gate, profiling, analysis; maps
+  the old `/tmp/c46` script names used in the ledger to the harness scripts).
 - Flags: `docs/engine.md`. Design docs: `docs/session-parallel-attention.md` (two homes, decode
   per-layer budget), `docs/static-expert-placement.md`, `docs/tree-speculation-design.md`.

@@ -2,6 +2,8 @@
 
 **Before proposing an experiment, check the [experiment ledger](experiment-ledger.md)** — every tried change with its result and verdict.
 
+To reproduce the numbers, use the [benchmark harness](harness/README.md): decode, long-context, mixed-state, prompt, quality and stability drivers with production settings, the release gate, profiling and analysis scripts. It also runs the same workloads against vLLM.
+
 [Same-host cold TTFT against the installed vLLM image](reports/local-vllm-prefill.md) covers the released DSpark drafter and the optional pack S8B expert kernel.
 
 | What do you want to measure? | Reports |

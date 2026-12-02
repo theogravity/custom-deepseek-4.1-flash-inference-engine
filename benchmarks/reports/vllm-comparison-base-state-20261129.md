@@ -42,7 +42,7 @@ Reading: at this state the two engines decode alike at one and four clients and 
 agent-turn tails (1k–4k new tokens on a cached prefix, 0.28–0.67 s vs 0.40–0.96 s).
 
 Scripts: `tools/edit_scaling.py`, `tools/cold_prefill.py`, `~/llm/patches/dsv41-bench/{decode_bench2,long_prefill,six400}.py`;
-driver `/tmp/c46/vfull.sh` (snapshot in `benchmarks/scripts/`), table `/tmp/c46/vtable.py`.
+driver `/tmp/c46/vfull.sh`, table `/tmp/c46/vtable.py` (not kept; re-run with `benchmarks/harness/` drivers, `SERVER=external` for vLLM).
 Raw files: `/tmp/c46/n19b-*`, `/tmp/c46/vllm-*`.
 
 ## Same-state control: round 18d vs round 19 against the persistent prefix tier (appended)
