@@ -5,7 +5,7 @@ services:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
       DS4_MOE_CACHE_GIB: "${DS4_MOE_CACHE_GIB:-80}"
-      DS4_MOE_HEADROOM_MIB: "${DS4_MOE_HEADROOM_MIB:-1024}"
+      DS4_MOE_HEADROOM_MIB: "${DS4_MOE_HEADROOM_MIB:-2048}"
       DS4_MOE_INLINE_WIDE: "${DS4_MOE_INLINE_WIDE:-1}"
       DS4_EVICT_RANK_FIRST: "${DS4_EVICT_RANK_FIRST:-1}"
       # Prompt shards may displace decode slots up to this share of the cache in
