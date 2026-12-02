@@ -1,4 +1,6 @@
 #include <cstring>
+#include <unordered_set>
+#include <mutex>
 #include <cstdlib>
 // Rust owns descriptors and model ordering. This unit implements dense
 // projections with cuBLAS.
@@ -169,6 +171,21 @@ extern "C" void ds_free_collect(int device, int force) {
   if (current != device) cudaSetDevice(current);
 }
 
+// `DS4_ASYNC_TRANSIENTS=1`: transients come from the device's stream-ordered
+// pool (cudaMallocAsync / cudaFreeAsync on the legacy stream). A free no
+// longer waits for the GPU (cudaFree synchronizes the device) and the next
+// allocation reuses the bytes without a driver call. At 6 x 400k decode,
+// cudaFree + cudaMalloc + cudaMemGetInfo were 46 % of the GPUs' idle time.
+extern "C" int ds_slot_pool_configure(int device);
+static bool async_transients() {
+  static const bool on = [] {
+    const char *v = std::getenv("DS4_ASYNC_TRANSIENTS");
+    return v && v[0] == '1';
+  }();
+  return on;
+}
+static std::mutex async_mutex;
+static std::unordered_set<void *> async_ptrs;
 extern "C" void ds_free(int device, void *ptr) {
   if (!ptr) return;
   int current;
@@ -176,6 +193,43 @@ extern "C" void ds_free(int device, void *ptr) {
     return;
   if (current != device)
     cudaSetDevice(device);
+  if (async_transients()) {
+    bool mine;
+    {
+      std::lock_guard<std::mutex> lock(async_mutex);
+      mine = async_ptrs.erase(ptr) > 0;
+    }
+    if (mine) {
+      // The peer may still read this buffer (P2P): the free goes on a side
+      // stream ordered after both devices' queued work, so neither legacy
+      // stream waits for the other.
+      cudaStream_t s = cudaStreamLegacy;
+      if (free_all_devices() && device_count() == 2) {
+        static cudaStream_t side[16] = {};
+        if (!side[device]) cudaStreamCreateWithFlags(&side[device], cudaStreamNonBlocking);
+        cudaEvent_t own, peer;
+        const int other = 1 - device;
+        if (side[device] && cudaEventCreateWithFlags(&own, cudaEventDisableTiming) == cudaSuccess) {
+          cudaEventRecord(own, cudaStreamLegacy);
+          cudaStreamWaitEvent(side[device], own, 0);
+          cudaEventDestroy(own);
+          if (cudaSetDevice(other) == cudaSuccess &&
+              cudaEventCreateWithFlags(&peer, cudaEventDisableTiming) == cudaSuccess) {
+            cudaEventRecord(peer, cudaStreamLegacy);
+            cudaSetDevice(device);
+            cudaStreamWaitEvent(side[device], peer, 0);
+            cudaEventDestroy(peer);
+          }
+          cudaSetDevice(device);
+          s = side[device];
+        }
+      }
+      cudaFreeAsync(ptr, s);
+      cudaGetLastError();
+      if (current != device) cudaSetDevice(current);
+      return;
+    }
+  }
   cudaEvent_t done = nullptr;
   bool deferred_ok = device >= 0 && device < 16 &&
       cudaEventCreateWithFlags(&done, cudaEventDisableTiming) == cudaSuccess;
@@ -302,6 +356,17 @@ extern "C" int ds_fill_bytes(int device, void *ptr, size_t bytes, int value) {
 }
 extern "C" int ds_alloc_f32(int device, float **out, size_t n) {
   CUDA(cudaSetDevice(device));
+  if (async_transients()) {
+    if (int rc = ds_slot_pool_configure(device)) return rc;
+    auto rc = cudaMallocAsync(reinterpret_cast<void **>(out), n * sizeof(float), cudaStreamLegacy);
+    if (rc == cudaSuccess) {
+      std::lock_guard<std::mutex> lock(async_mutex);
+      async_ptrs.insert(*out);
+      return 0;
+    }
+    cudaGetLastError();
+    // Fall through to the synchronous path (it waits for deferred frees).
+  }
   ds_free_collect(device, 0);
   auto rc = cudaMalloc(out, n * sizeof(float));
   if (rc == cudaErrorMemoryAllocation) {

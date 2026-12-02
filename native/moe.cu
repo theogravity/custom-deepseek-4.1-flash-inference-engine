@@ -659,6 +659,7 @@ extern "C" int ds_slot_pool_release(int device, const int *devices, int n, size_
     cudaSetDevice(old);
     return e == cudaSuccess ? 1 : -int(e);
 }
+extern "C" int ds_slot_pool_configure(int device) { return configure_slot_pool(device); }
 extern "C" int ds_slot_alloc(int device, void **slot, size_t bytes) {
     if (!slot_async()) return int(cudaMalloc(slot, bytes));
     if (int status = configure_slot_pool(device)) return status;
