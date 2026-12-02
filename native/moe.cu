@@ -579,13 +579,7 @@ static int available_bytes(int device, size_t *free_bytes, bool cache_budget, bo
     size_t total;
     status = cudaMemGetInfo(free_bytes, &total);
     if (status != cudaSuccess) return int(status);
-    // Opt-in (`DS4_POOL_SLACK_FREE=1`): counting the slack let the cache grow
-    // into memory plain cudaMalloc cannot use; a 7.3k-token full-slot prompt
-    // then failed a 406 MB transient allocation at the 78 GiB cap.
-    static const bool count_slack = [] {
-        const char *v = std::getenv("DS4_POOL_SLACK_FREE");
-        return v && v[0] == '1';
-    }();
+    static const PoolSlack count_slack = pool_slack_setting(std::getenv("DS4_POOL_SLACK_FREE"));
     if (count_slot_slack(ds_async_transients(), slot_async(), cache_budget, count_slack, transient)) {
         cudaMemPool_t pool;
         unsigned long long reserved = 0, used = 0;

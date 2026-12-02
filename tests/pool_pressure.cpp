@@ -4,15 +4,19 @@
 #include <initializer_list>
 
 int main() {
+    static_assert(pool_slack_setting(nullptr) == PoolSlack::Default);
+    static_assert(pool_slack_setting("") == PoolSlack::Default);
+    static_assert(pool_slack_setting("0") == PoolSlack::Off);
+    static_assert(pool_slack_setting("00") == PoolSlack::Default);
+    static_assert(pool_slack_setting("1") == PoolSlack::On);
     for (bool scratch : {false, true}) {
         for (bool slots : {false, true}) {
-            for (bool legacy : {false, true}) {
-                assert(count_slot_slack(scratch, slots, false, legacy) ==
-                       (!scratch && slots && legacy));
-                assert(count_slot_slack(scratch, slots, false, legacy, true) ==
-                       (scratch || (slots && legacy)));
-                assert(count_slot_slack(scratch, slots, true, legacy) ==
-                       (slots && (scratch || legacy)));
+            for (auto setting : {PoolSlack::Default, PoolSlack::Off, PoolSlack::On}) {
+                const bool legacy = slots && setting == PoolSlack::On;
+                assert(count_slot_slack(scratch, slots, false, setting) == (!scratch && legacy));
+                assert(count_slot_slack(scratch, slots, false, setting, true) == (scratch || legacy));
+                assert(count_slot_slack(scratch, slots, true, setting) ==
+                       (scratch ? slots && setting != PoolSlack::Off : legacy));
             }
         }
     }
