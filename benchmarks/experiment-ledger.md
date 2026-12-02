@@ -6,11 +6,20 @@ Early runs generally used two RTX PRO 6000 cards at 375 W, six measured code-edi
 
 Acceptance rule (from 2026-11-27): keep a change that gains on some metrics and is flat (inside the control spread) on the rest; reject only if it is net-flat or something regresses beyond noise. Always bracket a candidate with controls from the same session: this host drifted ~3.5% within one evening.
 
+## Round 44 expert placement (2026-12-02)
+
+| Experiment | Six-client measurements on the round 43 release image | Decision |
+|---|---|---|
+| Frozen 2% essay weighting, 448 cold experts replaced at the same per-GPU budget | Cold 401k prime 202.38 s versus 199.73 and 199.55 s in the adjacent production boots. Six essay waves 175.57 s versus 184.82 and 179.53 s. Prime plus essays 377.95 s versus 384.55 and 379.09 s. Median short-edit throughput 541.75 versus 545.87 and 543.52 tok/s. The third production boot completed the long workload in 375.79 s. | Keep the production plan. The 1.14 s lead over the faster adjacent control was smaller than the spread between production boots. [Round 44 measurements and output checks](reports/expert-placement-round44.md) |
+| Coding-only counts with the same normalization, 70 cold experts replaced | Prime plus six essay waves 378.81 s, between the adjacent production controls at 379.09 and 375.79 s. Short edits 544.91 tok/s versus 543.52 and 543.76 tok/s. All five boots completed the trials without a GPU fault or request failure. | Keep round 43 as the latest checkpoint. [Per-request receipts and per-device diagnostics](results/decode/round44-placement.json) |
+
+Across the two GPUs, the diagnostic runs recorded 73,041 warm essay slot fills with production placement and 64,251 with the 2% plan. Cold priming required 147,219 and 171,089 staging submissions, respectively. The two diagnostic boots matched on 34 of 36 essay outputs. [Per-device comparison](reports/expert-placement-round44.md#expert-transfers)
+
 ## Re-evaluation after round 43 (2026-12-02)
 
 | Experiment revisited | New evidence | Decision |
 |---|---|---|
-| Static expert placement for a mix of coding and essays | A 2% essay weighting replaces 448 of 4,900 cold experts with the same pinned-slot count per GPU. In replay, essay decode routes to cold experts fell from 25.29% to 6.92%. Short-coding routes rose from 0.17% to 0.24%. Historical 50% weighting lost 5.5% on six-client edits with all 18 measured outputs matching. | First candidate for a round 43 GPU comparison. Fresh throughput and client wall time are unmeasured for the 2% plan. [Re-evaluation](reports/revisit-round43.md) · [Counts, frozen plan and historical GPU runs](results/decode/expert-placement-replay-20261202.json) |
+| Static expert placement for a mix of coding and essays | A 2% essay weighting replaces 448 of 4,900 cold experts with the same pinned-slot count per GPU. In replay, essay decode routes to cold experts fell from 25.29% to 6.92%. Short-coding routes rose from 0.17% to 0.24%. Historical 50% weighting lost 5.5% on six-client edits with all 18 measured outputs matching. | Selected for the round 44 GPU comparison above. [Re-evaluation](reports/revisit-round43.md) · [Counts, frozen plan and historical GPU runs](results/decode/expert-placement-replay-20261202.json) |
 | Idle prefill after tool calls | Of 85 completed tool-producing turns followed by another request in the saved Pi trials, one crossed the 32,768-token cap. Its next stream was incomplete and the tool delay is unknown. | Capture natural tool delays on independent coding tasks before raising the cap. Keep canonical prefill for output parity. [Pi and allocator findings](reports/revisit-round43.md#tool-return-latency) |
 | Async scratch after long prompts | The fixed modes both passed the round 43 gate. The checked phase switch saved 11.45 s in six warm 401k waves, added 13.98 s on the prime and faulted on the next edit. | Keep the production mode. A long, continuously warm workload can justify comparing the two fixed modes. [Decision and measurements](reports/revisit-round43.md#async-scratch) |
 
