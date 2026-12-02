@@ -571,6 +571,7 @@ extern "C" const char *ds_moe_error(int e) { return cudaGetErrorString(cudaError
 // reuses them). Without the correction a churning LFU makes "free" shrink,
 // capacity() then reclaims pooled transients every layer (device syncs) and
 // decode slows down after any prompt that touched many experts.
+#include "pool_pressure.h"
 static bool slot_async();
 static int available_bytes(int device, size_t *free_bytes, bool cache_budget) {
     auto status = cudaSetDevice(device);
@@ -585,7 +586,7 @@ static int available_bytes(int device, size_t *free_bytes, bool cache_budget) {
         const char *v = std::getenv("DS4_POOL_SLACK_FREE");
         return v && v[0] == '1';
     }();
-    if (ds_async_transients() ? cache_budget : (slot_async() && count_slack)) {
+    if (count_slot_slack(ds_async_transients(), slot_async(), cache_budget, count_slack)) {
         cudaMemPool_t pool;
         unsigned long long reserved = 0, used = 0;
         if (cudaDeviceGetDefaultMemPool(&pool, device) == cudaSuccess &&
@@ -657,6 +658,7 @@ static int configure_slot_pool(int device) {
 // device (a peer may still read an evicted slot), trim the pool and report
 // what plain cudaMalloc can now use. Returns 1 when slots use the
 // stream-ordered pool (0: nothing to release).
+extern "C" int ds_collect_plain_pressure(int device);
 extern "C" int ds_slot_pool_release(int device, const int *devices, int n, size_t *free_bytes) {
     if (!slot_async() && !ds_async_transients()) return 0;
     int old;
@@ -669,10 +671,17 @@ extern "C" int ds_slot_pool_release(int device, const int *devices, int n, size_
     cudaMemPool_t pool;
     size_t total = 0;
     if (e == cudaSuccess) e = cudaSetDevice(device);
-    if (e == cudaSuccess) e = cudaDeviceGetDefaultMemPool(&pool, device);
-    if (e == cudaSuccess) e = cudaMemPoolTrimTo(pool, 0);
-    if (e == cudaSuccess) e = cudaMemGetInfo(free_bytes, &total);
-    cudaSetDevice(old);
+    if (e == cudaSuccess) {
+        e = cudaError_t(release_pool_pressure(ds_async_transients(),
+            [&] { return ds_collect_plain_pressure(device); },
+            [&] {
+                auto rc = cudaDeviceGetDefaultMemPool(&pool, device);
+                return rc == cudaSuccess ? cudaMemPoolTrimTo(pool, 0) : rc;
+            },
+            [&] { return cudaMemGetInfo(free_bytes, &total); }));
+    }
+    auto restore = cudaSetDevice(old);
+    if (e == cudaSuccess) e = restore;
     return e == cudaSuccess ? 1 : -int(e);
 }
 extern "C" int ds_slot_pool_configure(int device) { return configure_slot_pool(device); }

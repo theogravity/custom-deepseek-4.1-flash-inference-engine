@@ -161,6 +161,28 @@ void collect_deferred(int device, bool force) {
 }
 } // namespace
 
+// Pressure-only drain. The caller has synchronized every participating device.
+// New entries can still arrive, so wait on their recorded fences as well.
+extern "C" int ds_collect_plain_pressure(int device) {
+  if (device < 0 || device >= 16) return int(cudaErrorInvalidDevice);
+  std::lock_guard<std::mutex> lock(deferred_mutex);
+  auto &queue = deferred[device];
+  while (!queue.empty()) {
+    auto item = queue.back();
+    auto rc = cudaEventSynchronize(item.done);
+    if (rc == cudaSuccess && item.peer) rc = cudaEventSynchronize(item.peer);
+    if (rc != cudaSuccess) return int(rc);
+    // Ownership becomes ambiguous on a CUDA failure. Do not retry a free.
+    queue.pop_back();
+    rc = cudaFree(item.ptr);
+    auto done = cudaEventDestroy(item.done);
+    auto peer = item.peer ? cudaEventDestroy(item.peer) : cudaSuccess;
+    if (rc != cudaSuccess || done != cudaSuccess || peer != cudaSuccess)
+      return int(rc != cudaSuccess ? rc : done != cudaSuccess ? done : peer);
+  }
+  return 0;
+}
+
 extern "C" void ds_free_collect(int device, int force) {
   if (device < 0 || device >= 16) return;
   int current;
@@ -173,15 +195,38 @@ extern "C" void ds_free_collect(int device, int force) {
   if (current != device) cudaSetDevice(current);
 }
 
-// `DS4_ASYNC_TRANSIENTS=1`: transients come from the device's stream-ordered
-// pool (cudaMallocAsync / cudaFreeAsync on the legacy stream). A free no
-// longer waits for the GPU (cudaFree synchronizes the device) and the next
-// allocation reuses the bytes without a driver call. At 6 x 400k decode,
-// cudaFree + cudaMalloc + cudaMemGetInfo were 46 % of the GPUs' idle time.
+// Opt-in scratch uses the device default memory pool. First publication waits
+// for allocation on a private stream. Rust caches returned buffers in cohorts
+// and only reissues them after the registered local and peer readers finish.
+// Pointers leaving the Rust cache retire on a separate nonblocking stream.
 extern "C" int ds_slot_pool_configure(int device);
 #include "pool_lifetime.cuh"
 static std::mutex async_mutex;
 static std::unordered_set<void *> async_ptrs;
+// All entries come from ds_alloc_f32 on the owner device. A batch leaving
+// the Rust cache shares a single last-use snapshot, including peer readers.
+extern "C" void ds_free_scratch_batch(int device, void **ptrs, size_t count) {
+  {
+    std::lock_guard<std::mutex> lock(async_mutex);
+    for (size_t i = 0; i < count; ++i) {
+      if (!async_ptrs.erase(ptrs[i])) {
+        remember_failure(cudaErrorInvalidDevicePointer, "unknown scratch pointer");
+        return;
+      }
+    }
+  }
+  int old;
+  auto rc = cudaGetDevice(&old);
+  if (rc != cudaSuccess) { remember_failure(rc, "batch device"); return; }
+  std::lock_guard<std::mutex> guard(ds_lifetime_mutex());
+  cudaStream_t retire = nullptr;
+  rc = join_readers(device, &retire);
+  for (size_t i = 0; rc == cudaSuccess && i < count; ++i)
+    rc = cudaFreeAsync(ptrs[i], retire);
+  remember_failure(rc, "retire scratch batch");
+  remember_failure(cudaSetDevice(old), "restore device");
+}
+
 extern "C" void ds_free(int device, void *ptr) {
   if (!ptr) return;
   int current;

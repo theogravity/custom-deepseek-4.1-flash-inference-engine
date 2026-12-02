@@ -1,5 +1,7 @@
 #[path = "parallel_dense.rs"]
 mod parallel_dense;
+#[path = "scratch_epoch.rs"]
+mod scratch_epoch;
 use crate::{moe::MoeCache, weights::Weights};
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -147,6 +149,10 @@ extern "C" {
     fn ds_dense_reuse_input_once(ctx: *mut c_void);
     fn ds_dense_reuse_input_clear(ctx: *mut c_void);
     fn ds_dense_x_bf16_once(ctx: *mut c_void);
+    fn ds_free_scratch_batch(device: i32, ptrs: *mut *mut c_void, count: usize);
+    fn ds_scratch_snapshot(device: i32, event: *mut *mut c_void) -> c_int;
+    fn ds_scratch_query(event: *mut c_void, ready: *mut bool) -> c_int;
+    fn ds_scratch_destroy(event: *mut c_void);
     fn ds_free(device: c_int, ptr: *mut c_void);
     fn ds_dense_error() -> *const c_char;
     fn ds_set_device(device: c_int) -> c_int;
@@ -328,23 +334,61 @@ pub(crate) mod phase {
         );
     }
 }
+#[derive(Default)]
+struct ScratchFence(*mut c_void);
+// Owned by a single pool. CUDA permits cross-thread event queries/destruction.
+unsafe impl Send for ScratchFence {}
+impl Drop for ScratchFence {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { ds_scratch_destroy(self.0) };
+        }
+    }
+}
+impl ScratchFence {
+    fn record(device: i32) -> Result<Self> {
+        let mut fence = Self::default();
+        checked(unsafe { ds_scratch_snapshot(device, &mut fence.0) })?;
+        Ok(fence)
+    }
+    fn ready(&self) -> Result<bool> {
+        let mut ready = false;
+        checked(unsafe { ds_scratch_query(self.0, &mut ready) })?;
+        Ok(ready)
+    }
+}
 struct Allocation {
+    generation: u64,
     device: i32,
     ptr: *mut f32,
     capacity: usize,
 }
-// Device pointers may be moved between threads. All CUDA work uses the device's legacy default stream.
+// Device pointers may move between threads. The opt-in pool fences prior readers.
 unsafe impl Send for Allocation {}
 impl Drop for Allocation {
     fn drop(&mut self) {
         unsafe { ds_free(self.device, self.ptr.cast()) }
     }
 }
+// All entries in a Rust scratch pool belong to the same device. Transfer
+// ownership to the batched native retirement before their destructors run.
+fn release_cached(allocations: &mut Vec<Allocation>) {
+    if async_transients() && allocations.len() > 1 {
+        let device = allocations[0].device;
+        let mut pointers: Vec<_> = allocations.iter_mut().map(|a| {
+            debug_assert_eq!(a.device, device);
+            std::mem::replace(&mut a.ptr, ptr::null_mut()).cast()
+        }).collect();
+        unsafe { ds_free_scratch_batch(device, pointers.as_mut_ptr(), pointers.len()) };
+    }
+    allocations.clear();
+}
 #[derive(Default)]
 pub(crate) struct Pool {
     pub(crate) peer_index: Option<crate::attention::peer_index::Cache>,
     limit: usize,
     idle: Vec<Allocation>,
+    epoch: scratch_epoch::Epoch<ScratchFence>,
     elements: usize,
 }
 fn transient_pool_limit(value: Result<String, std::env::VarError>) -> Result<usize> {
@@ -364,7 +408,7 @@ impl Pool {
     /// Free every idle allocation (keeps the peer index cache).
     pub(crate) fn trim(&mut self) -> usize {
         let freed = self.elements * 4;
-        self.idle.clear();
+        release_cached(&mut self.idle);
         self.elements = 0;
         freed
     }
@@ -381,6 +425,7 @@ impl Pool {
         // are gone the expert cache evicts its own slots instead of freeing
         // buffers the next layer re-allocates.
         let floor = reclaim_min_elements();
+        let mut victims = Vec::new();
         while reclaimed < bytes {
             if floor > 0 && self.idle.last().is_some_and(|a| a.capacity < floor) {
                 break;
@@ -388,7 +433,11 @@ impl Pool {
             let Some(a) = self.idle.pop() else { break };
             self.elements -= a.capacity;
             reclaimed += a.capacity * 4;
+            if async_transients() {
+                victims.push(a);
+            }
         }
+        release_cached(&mut victims);
         if reclaimed < bytes {
             if let Some(cache) = self.peer_index.take() {
                 reclaimed += cache.bytes();
@@ -396,6 +445,34 @@ impl Pool {
             }
         }
         reclaimed
+    }
+    fn checkout(
+        &mut self,
+        len: usize,
+        advance: impl FnOnce(&mut scratch_epoch::Epoch<ScratchFence>) -> Result<()>,
+    ) -> Result<Option<Allocation>> {
+        let mut index = self.best_ready(len);
+        if index.is_none() && self.epoch.has_retirements() && self.idle.iter().any(|a| {
+            a.generation > self.epoch.completed() && self.fits(a.capacity, len)
+        }) {
+            let completed = self.epoch.completed();
+            advance(&mut self.epoch)?;
+            if completed != self.epoch.completed() {
+                index = self.best_ready(len);
+            }
+        }
+        Ok(index.map(|i| {
+            let a = self.idle.swap_remove(i);
+            self.elements -= a.capacity;
+            a
+        }))
+    }
+
+    fn best_ready(&self, len: usize) -> Option<usize> {
+        self.idle.iter().enumerate()
+            .filter(|(_, a)| a.generation <= self.epoch.completed() && self.fits(a.capacity, len))
+            .min_by_key(|(_, a)| a.capacity)
+            .map(|(i, _)| i)
     }
     fn fits(&self, allocation: usize, requested: usize) -> bool {
         allocation >= requested
@@ -564,19 +641,15 @@ impl Dev {
 }
 impl Drop for Dev {
     fn drop(&mut self) {
-        let Some(a) = self.allocation.take() else {
+        let Some(mut a) = self.allocation.take() else {
             return;
         };
-        // Reissuing a raw pointer here would bypass CUDA retirement and
-        // allocation ordering between the old and the new consumers.
-        if async_transients() {
-            return;
-        }
         let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
         if (pool_classes() || pool_evict()) && a.capacity <= pool.limit {
             // A full pool keeps the most recent working set: drop the largest
             // idle allocations (prompt-sized leftovers) until this one fits,
             // instead of freeing every decode transient on every layer.
+            let mut victims = Vec::new();
             while a.capacity > pool.limit - pool.elements {
                 let Some((i, _)) = pool
                     .idle
@@ -589,11 +662,17 @@ impl Drop for Dev {
                 };
                 let victim = pool.idle.swap_remove(i);
                 pool.elements -= victim.capacity;
-                drop(victim);
+                if async_transients() {
+                    victims.push(victim);
+                }
             }
+            release_cached(&mut victims);
         }
         if a.capacity <= pool.limit - pool.elements {
             pool.elements += a.capacity;
+            if async_transients() {
+                a.generation = pool.epoch.retire();
+            }
             pool.idle.push(a);
         }
     }
@@ -920,18 +999,9 @@ impl Runtime {
         let pool = self.pools[&self.device].clone();
         let cached = {
             let mut p = pool.lock().unwrap_or_else(|e| e.into_inner());
-            let index = p
-                .idle
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| p.fits(a.capacity, len))
-                .min_by_key(|(_, a)| a.capacity)
-                .map(|(i, _)| i);
-            index.map(|i| {
-                let a = p.idle.swap_remove(i);
-                p.elements -= a.capacity;
-                a
-            })
+            p.checkout(len, |epoch| {
+                epoch.advance(|| ScratchFence::record(self.device), ScratchFence::ready)
+            })?
         };
         let allocation = if let Some(a) = cached {
             a
@@ -967,6 +1037,7 @@ impl Runtime {
                 }
             }
             Allocation {
+                generation: 0,
                 device: self.device,
                 ptr: raw,
                 capacity,
@@ -2005,6 +2076,31 @@ mod tests {
     }
 
     #[test]
+    fn repeated_scratch_checkout_shares_a_single_reader_snapshot() -> Result<()> {
+        let mut pool = Pool::default();
+        let mut fences = 0;
+        for _ in 0..10 {
+            for _ in 0..32 {
+                let generation = pool.epoch.retire();
+                pool.idle.push(Allocation { ptr: ptr::null_mut(), device: 0, capacity: 8, generation });
+                pool.elements += 8;
+            }
+            let first = pool.checkout(8, |epoch| {
+                epoch.advance(|| { fences += 1; Ok(ScratchFence::default()) }, |_| Ok(false))
+            })?;
+            assert!(first.is_none());
+            assert_eq!(pool.elements, 256);
+            assert!(pool.checkout(8, |epoch| epoch.advance(|| panic!(), |_| Ok(true)))?.is_some());
+            for _ in 1..32 {
+                assert!(pool.checkout(8, |_| panic!("completed scratch triggered a fence"))?.is_some());
+            }
+            assert_eq!(pool.elements, 0);
+        }
+        assert_eq!(fences, 10);
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires DS4_TEST_DEVICE"]
     fn rank_headroom_reclaims_idle_device_allocations() -> Result<()> {
         let dev = std::env::var("DS4_TEST_DEVICE")?.parse()?;
@@ -2018,6 +2114,7 @@ mod tests {
             checked(unsafe { ds_alloc_f32(dev, &mut ptr, n) })?;
             drop(Dev {
                 allocation: Some(Allocation {
+                    generation: 0,
                     device: dev,
                     ptr,
                     capacity: n,
@@ -2149,6 +2246,7 @@ mod tests {
                 let mut raw = ptr::null_mut();
                 checked(unsafe { ds_alloc_f32(device, &mut raw, n) })?;
                 Ok(Allocation {
+                    generation: 0,
                     device,
                     ptr: raw,
                     capacity: n,
