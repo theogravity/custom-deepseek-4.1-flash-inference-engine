@@ -5,7 +5,7 @@ services:
       # The expert cache may grow to 88 GiB but always leaves 4 GiB of free VRAM;
       # KV and pooled buffers still evict experts when they need memory.
       DS4_MOE_CACHE_GIB: "${DS4_MOE_CACHE_GIB:-80}"
-      DS4_MOE_HEADROOM_MIB: "${DS4_MOE_HEADROOM_MIB:-4096}"
+      DS4_MOE_HEADROOM_MIB: "${DS4_MOE_HEADROOM_MIB:-1024}"
       DS4_MOE_INLINE_WIDE: "${DS4_MOE_INLINE_WIDE:-1}"
       DS4_EVICT_RANK_FIRST: "${DS4_EVICT_RANK_FIRST:-1}"
       # Prompt shards may displace decode slots up to this share of the cache in
@@ -55,7 +55,7 @@ services:
       DS4_TP2_SHARD_FROM_FULL: "${DS4_TP2_SHARD_FROM_FULL:-1}"
       DS4_HOST_PAGE_POLICY: "${DS4_HOST_PAGE_POLICY:-cold}"
       # Event-ordered TP2 broadcast/collect (pushes from the source stream): no host drains per layer. Safe only with DS4_RANK_RECLAIM=0 (30/30 fresh 196k gate).
-      DS4_TP2_ASYNC_PEER: "${DS4_TP2_ASYNC_PEER:-1}"
+      DS4_TP2_ASYNC_PEER: "${DS4_TP2_ASYNC_PEER:-0}"
       DS4_TP2_GROUP_ROWS: "${DS4_TP2_GROUP_ROWS:-2048}"
       # Prompt rank shards do not reclaim pooled buffers (a per-layer device sync); shortfalls evict a shard.
       DS4_RANK_RECLAIM: "${DS4_RANK_RECLAIM:-0}"
