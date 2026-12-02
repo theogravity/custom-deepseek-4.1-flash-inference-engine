@@ -152,6 +152,8 @@ extern "C" {
     fn ds_dense_reuse_input_clear(ctx: *mut c_void);
     fn ds_dense_x_bf16_once(ctx: *mut c_void);
     fn ds_free_scratch_batch(device: i32, ptrs: *mut *mut c_void, count: usize) -> i32;
+    fn ds_hybrid_finish_retire(device: i32, trim_pool: bool) -> i32;
+    fn ds_hybrid_quiesce(primary: i32, peer: i32) -> i32;
     fn ds_scratch_wait(event: *mut c_void) -> i32;
     fn ds_scratch_snapshot(device: i32, event: *mut *mut c_void) -> c_int;
     fn ds_scratch_query(event: *mut c_void, ready: *mut bool) -> c_int;
@@ -522,6 +524,24 @@ impl Pool {
         Ok(bytes)
     }
 
+    // Checked-out handles are owned by sessions. Move only incompatible
+    // idle allocations out of this pool, leaving its epoch and index intact.
+    fn take_idle_origin(&mut self, pooled: bool) -> Pool {
+        let mut retired = Pool::default();
+        let mut index = 0;
+        while index < self.idle.len() {
+            if self.idle[index].pooled == pooled {
+                let a = self.idle.swap_remove(index);
+                self.elements -= a.capacity;
+                retired.elements += a.capacity;
+                retired.idle.push(a);
+            } else {
+                index += 1;
+            }
+        }
+        retired
+    }
+
     pub(crate) fn trim_scratch_checked(&mut self) -> Result<usize> {
         self.trim_after_oom(|dev, pointers| checked(unsafe {
             ds_free_scratch_batch(dev, pointers.as_mut_ptr(), pointers.len())
@@ -861,6 +881,18 @@ pub struct Runtime {
 // Native entry points bind the current OS thread to the requested CUDA device.
 unsafe impl Send for Runtime {}
 impl Runtime {
+    pub(crate) fn quiesce_scratch(&self, leaving_pooled: bool) -> Result<usize> {
+        checked(unsafe { ds_hybrid_quiesce(self.devices[0], self.devices[1]) })?;
+        let mut bytes = 0;
+        for device in self.devices {
+            let pool = &self.pools[&device];
+            let mut pool = pool.lock().unwrap_or_else(|e| e.into_inner());
+            let mut retired = pool.take_idle_origin(leaving_pooled);
+            bytes += retired.trim_scratch_checked()?;
+            checked(unsafe { ds_hybrid_finish_retire(device, leaving_pooled) })?;
+        }
+        Ok(bytes)
+    }
     pub fn open(path: &Path, devices: [i32; 2]) -> Result<Self> {
         ensure!(
             devices[0] != devices[1],
@@ -2321,6 +2353,23 @@ mod tests {
         assert!(finished.load(Ordering::SeqCst));
         assert_eq!(reused.ptr, raw);
         assert_eq!(pool.elements, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn hybrid_transition_only_retires_idle_opposite_origin() -> Result<()> {
+        let mut pool = Pool::default();
+        for (pooled, capacity) in [(false, 8), (true, 16), (true, 32), (false, 64)] {
+            pool.idle.push(Allocation { pooled, capacity, generation: 0, device: 0, ptr: ptr::null_mut() });
+            pool.elements += capacity;
+        }
+        let live = pool.checkout(8, false, true, |_, _| panic!())?.unwrap();
+        let retired = pool.take_idle_origin(false);
+        assert_eq!(retired.elements, 64);
+        assert!(retired.idle.iter().all(|a| !a.pooled));
+        assert_eq!(pool.elements, 48);
+        assert!(pool.idle.iter().all(|a| a.pooled));
+        assert_eq!(live.capacity, 8);
         Ok(())
     }
 

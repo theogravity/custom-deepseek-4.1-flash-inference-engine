@@ -9,6 +9,7 @@
 #include <vector>
 #include <utility>
 
+extern "C" int ds_hybrid_quiesce(int, int);
 extern "C" int ds_scratch_snapshot(int device, void **event);
 extern "C" int ds_scratch_wait(void *event);
 extern "C" int ds_scratch_query(void *event, bool *ready);
@@ -58,6 +59,8 @@ int join_waits = 0, mailbox_ops = 0, event_drains = 0;
 std::unordered_map<void *, int> owners;
 std::unordered_map<void *, int> ready;
 int clocks[2] = {};
+int fail_sync_device = -1;
+std::vector<int> synced_devices;
 cudaStream_t launching = nullptr;
 int &clock(cudaStream_t stream) { return stream ? ready[stream] : clocks[device]; }
 cudaError_t alloc(void **ptr, size_t size) {
@@ -115,7 +118,11 @@ cudaError_t __wrap_cudaStreamWaitEvent(cudaStream_t s, cudaEvent_t e, unsigned) 
     if (e == publishers[0].join) ++mock::join_waits;
     mock::clock(s) = std::max(mock::clock(s), mock::ready[e]); return cudaSuccess;
 }
-cudaError_t __wrap_cudaDeviceSynchronize() { ++mock::drains; return cudaSuccess; }
+cudaError_t __wrap_cudaDeviceSynchronize() {
+    ++mock::drains;
+    mock::synced_devices.push_back(mock::device);
+    return mock::device == mock::fail_sync_device ? cudaErrorUnknown : cudaSuccess;
+}
 cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t stream) {
     ++mock::drains;
     if (mock::reject_publication) return cudaErrorMemoryAllocation;
@@ -204,6 +211,26 @@ static void pooled_collect_errors() {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && std::strcmp(argv[1], "scratch-transition") == 0) {
+        mock::device = 1;
+        assert(ds_hybrid_quiesce(1, 0) == 0);
+        assert((mock::synced_devices == std::vector<int>{1, 0}) && mock::device == 1);
+        pending_job = {3, 1, nullptr};
+        assert(ds_hybrid_quiesce(1, 0) != 0);
+        assert(pending_job.slot == 3 && mock::synced_devices.size() == 2);
+        pending_job = {};
+        assert(ds_hybrid_quiesce(1, 0) != 0 && mock::synced_devices.size() == 2);
+        return 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "scratch-transition-error") == 0) {
+        mock::device = 1;
+        mock::fail_sync_device = 0;
+        assert(ds_hybrid_quiesce(1, 0) != 0 && mock::device == 1);
+        assert((mock::synced_devices == std::vector<int>{1, 0}));
+        mock::fail_sync_device = -1;
+        assert(ds_hybrid_quiesce(1, 0) != 0 && mock::synced_devices.size() == 2);
+        return 0;
+    }
     if (argc > 1 && std::strcmp(argv[1], "scratch-wait-error") == 0) {
         void *fence = nullptr;
         assert(ds_scratch_snapshot(0, &fence) == 0);

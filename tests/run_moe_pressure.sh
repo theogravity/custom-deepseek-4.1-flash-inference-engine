@@ -20,3 +20,5 @@ DS4_ASYNC_TRANSIENTS=1 "$scratch/moe_pressure" pooled-collect
 DS4_SLOT_ASYNC_ALLOC=1 DS4_ASYNC_TRANSIENTS=1 "$scratch/moe_pressure" slot-pressure
 DS4_SLOT_ASYNC_ALLOC=1 DS4_ASYNC_TRANSIENTS=2 "$scratch/moe_pressure" hybrid-scratch
 DS4_ASYNC_TRANSIENTS=2 "$scratch/moe_pressure" scratch-wait-error
+DS4_ASYNC_TRANSIENTS=2 "$scratch/moe_pressure" scratch-transition
+DS4_ASYNC_TRANSIENTS=2 "$scratch/moe_pressure" scratch-transition-error

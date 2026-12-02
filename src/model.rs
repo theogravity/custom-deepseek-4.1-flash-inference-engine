@@ -117,6 +117,15 @@ fn idle_checkpoints(start: usize, last: usize) -> Vec<usize> {
 
 // Long restored prefixes with a short extension are the observed warm regime.
 // Base this on admission, never on progress through a fresh long prompt.
+fn change_scratch(
+    last: &mut bool, warm: bool, retire: impl FnOnce(bool) -> Result<usize>,
+) -> Result<Option<usize>> {
+    if *last == warm { return Ok(None); }
+    let bytes = retire(*last)?;
+    *last = warm;
+    Ok(Some(bytes))
+}
+
 fn warm_scratch(restored: usize, new_rows: usize, short_tail: usize) -> bool {
     restored >= 256 * 1024 && new_rows < short_tail.min(8192)
 }
@@ -410,6 +419,7 @@ enum IdleToolPrefill {
 
 pub struct Model {
     gpu_fault: Option<String>,
+    last_pooled_phase: bool,
     idle_tool_prefill: Option<IdleToolPrefill>,
     idle_tool_limit: usize,
     prefix: PrefixCache,
@@ -486,6 +496,7 @@ impl Model {
         let model = Self {
             homes_assigned: 0,
             gpu_fault: None,
+            last_pooled_phase: false,
             idle_tool_prefill: None,
             idle_tool_limit: idle_tool_limit.min(max_ctx),
             prefix: PrefixCache::new(pack, chunk, max_ctx)?,
@@ -620,7 +631,7 @@ impl Model {
     ) -> Result<Session> {
         ensure!(
             self.gpu_fault.is_none(),
-            "CUDA runtime is unavailable after a prior cache snapshot/restore failure: {}",
+            "CUDA runtime is unavailable after a prior worker failure: {}",
             self.gpu_fault.as_deref().unwrap_or_default()
         );
         let prompt_len = ids.len();
@@ -646,6 +657,9 @@ impl Model {
             .then(|| cached(self.prefix.restore_at(&ids, &points, span), "restore").flatten())
             .flatten()
             .unwrap_or_default();
+        // Target prefix decoding above only borrows host bytes. Select the
+        // admission backing before DSpark restore can allocate on either GPU.
+        let _phase = self.session_scratch(pos, prompt_len - pos)?;
         let mut draft = (self.spec_k > 0 && limit > 2).then(DraftState::new);
         if pos > 0 && draft.is_some() {
             let (sidecar, read_time) =
@@ -736,7 +750,7 @@ impl Model {
     pub(crate) fn idle_tool_step(&mut self) -> Result<usize> {
         ensure!(
             self.gpu_fault.is_none(),
-            "CUDA runtime is unavailable after a prior cache snapshot/restore failure: {}",
+            "CUDA runtime is unavailable after a prior worker failure: {}",
             self.gpu_fault.as_deref().unwrap_or_default()
         );
         let Some(work) = self.idle_tool_prefill.take() else {
@@ -761,6 +775,7 @@ impl Model {
         let last = (warm.prompt_len - 1) / PREFIX_BLOCK_TOKENS * PREFIX_BLOCK_TOKENS;
         if before >= last {
             if before > warm.reused {
+                let _phase = self.session_scratch(warm.reused, warm.prompt_len - warm.reused)?;
                 self.store_prefill(&warm, true)?;
             }
             return Ok(0);
@@ -779,6 +794,7 @@ impl Model {
         if session.is_suspended() {
             return Ok(());
         }
+        let _phase = self.session_scratch(session.reused, session.prompt_len - session.reused)?;
         let draft = session
             .draft
             .as_ref()
@@ -811,6 +827,7 @@ impl Model {
         let Some(handle) = session.suspended.as_ref() else {
             return Ok(());
         };
+        let _phase = self.session_scratch(session.reused, session.prompt_len - session.reused)?;
         let mut timing = Host::start("live");
         let bytes = handle.read()?;
         if let Some(profile) = &mut timing {
@@ -856,11 +873,23 @@ impl Model {
     pub(crate) fn step_batch(&mut self, sessions: &mut [&mut Session]) -> Vec<Result<Step>> {
         if let Some(fault) = &self.gpu_fault {
             let message = format!(
-                "CUDA runtime is unavailable after a prior cache snapshot/restore failure: {fault}"
+                "CUDA runtime is unavailable after a prior worker failure: {fault}"
             );
             return (0..sessions.len())
                 .map(|_| Err(anyhow::anyhow!(message.clone())))
                 .collect();
+        }
+        // Batch maintenance below can retire storage before its first forward.
+        if crate::runtime::scratch_mode() == crate::runtime::ScratchMode::Hybrid {
+            let active = || sessions.iter().filter(|s| !s.is_suspended() && !s.finished);
+            let bounds = active().find(|s| s.is_prefill())
+                .map(|s| (s.reused, s.prompt_len - s.reused))
+                .or_else(|| scratch_group_bounds(active().map(|s| (s.reused, s.prompt_len - s.reused))));
+            if let Some((restored, new_rows)) = bounds {
+                if let Err(e) = self.transition_scratch(warm_scratch(restored, new_rows, crate::moe::full_tail_rows())) {
+                    return (0..sessions.len()).map(|_| Err(anyhow::anyhow!("{e:#}"))).collect();
+                }
+            }
         }
         let mut results: Vec<_> = (0..sessions.len()).map(|_| None).collect();
         let single_client = sessions
@@ -917,7 +946,7 @@ impl Model {
                 if self.gpu_fault.is_some() {
                     let fault = self.gpu_fault.as_deref().unwrap_or_default();
                     let message = format!(
-                        "CUDA runtime is unavailable after a cache snapshot/restore failure: {fault}"
+                        "CUDA runtime is unavailable after a worker failure: {fault}"
                     );
                     return (0..sessions.len())
                         .map(|_| Err(anyhow::anyhow!(message.clone())))
@@ -954,7 +983,10 @@ impl Model {
             let _phase = if crate::runtime::scratch_mode() == crate::runtime::ScratchMode::Hybrid {
                 let (restored, new_rows) = scratch_group_bounds(decoding.iter()
                     .map(|(_, s, _)| (s.reused, s.prompt_len - s.reused))).unwrap();
-                self.scratch_phase(true, restored, new_rows)
+                match self.scratch_phase(true, restored, new_rows) {
+                    Ok(phase) => phase,
+                    Err(e) => return (0..results.len()).map(|_| Err(anyhow::anyhow!("{e:#}"))).collect(),
+                }
             } else { None };
             self.advance_decoding(decoding, &mut results);
         }
@@ -1057,16 +1089,45 @@ impl Model {
         }
     }
 
-    fn scratch_phase(&self, decode: bool, restored: usize, new_rows: usize) -> Option<crate::runtime::ScratchPhaseGuard> {
-        if crate::runtime::scratch_mode() != crate::runtime::ScratchMode::Hybrid { return None; }
+    fn session_scratch(&mut self, restored: usize, new_rows: usize) -> Result<Option<crate::runtime::ScratchPhaseGuard>> {
+        if crate::runtime::scratch_mode() != crate::runtime::ScratchMode::Hybrid { return Ok(None); }
         let warm = warm_scratch(restored, new_rows, crate::moe::full_tail_rows());
+        self.transition_scratch(warm)?;
+        Ok(Some(self.rt.moe_cache.enter_hybrid(warm)))
+    }
+
+    fn transition_scratch(&mut self, warm: bool) -> Result<()> {
+        if crate::runtime::scratch_mode() != crate::runtime::ScratchMode::Hybrid { return Ok(()); }
+        if let Some(fault) = &self.gpu_fault { bail!("CUDA worker unavailable: {fault}"); }
+        let retired = change_scratch(&mut self.last_pooled_phase, warm, |old| self.rt.quiesce_scratch(old));
+        let bytes = match retired {
+            Ok(value) => value,
+            Err(error) => {
+                self.gpu_fault = Some(format!("hybrid scratch transition failed: {error:#}"));
+                return Err(error).context("draining both GPUs before scratch phase change");
+            }
+        };
+        if let Some(bytes) = bytes {
+            static TRANSITIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let count = TRANSITIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if count <= 8 || count.is_power_of_two() {
+                eprintln!("hybrid-scratch transition pooled={} retired_bytes={bytes} count={count}", u8::from(warm));
+            }
+        }
+        Ok(())
+    }
+
+    fn scratch_phase(&mut self, decode: bool, restored: usize, new_rows: usize) -> Result<Option<crate::runtime::ScratchPhaseGuard>> {
+        if crate::runtime::scratch_mode() != crate::runtime::ScratchMode::Hybrid { return Ok(None); }
+        let warm = warm_scratch(restored, new_rows, crate::moe::full_tail_rows());
+        self.transition_scratch(warm)?;
         static COUNTS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
         let n = COUNTS[usize::from(decode) * 2 + usize::from(warm)].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if n.is_power_of_two() {
             eprintln!("hybrid-scratch phase={} pooled={} restored={restored} new_rows={new_rows} count={n}",
                 if decode { "decode" } else { "prefill" }, u8::from(warm));
         }
-        Some(self.rt.moe_cache.enter_hybrid(warm))
+        Ok(Some(self.rt.moe_cache.enter_hybrid(warm)))
     }
 
     fn store_prefill(&mut self, session: &Session, ram_only: bool) -> Result<()> {
@@ -1102,7 +1163,7 @@ impl Model {
     }
 
     fn prefill_step(&mut self, session: &mut Session, interruptible: bool) -> Result<Step> {
-        let _phase = self.scratch_phase(false, session.reused, session.prompt_len - session.reused);
+        let _phase = self.scratch_phase(false, session.reused, session.prompt_len - session.reused)?;
         self.rt.set_home(session.home);
         let pos = session.pos;
         let prompt = &session.ids[..session.prompt_len];
@@ -1725,6 +1786,17 @@ mod tests {
         }
         assert!(before && mid && decoding);
         assert!(ram.stats().ram_reads > 0 && disk.stats().disk_reads > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_hybrid_admission_and_forward_keep_their_backing() -> Result<()> {
+        let mut last = false;
+        assert_eq!(change_scratch(&mut last, false, |_| panic!())?, None);
+        assert_eq!(change_scratch(&mut last, true, |old| { assert!(!old); Ok(32) })?, Some(32));
+        for _ in 0..6 { assert_eq!(change_scratch(&mut last, true, |_| panic!())?, None); }
+        assert!(change_scratch(&mut last, false, |_| anyhow::bail!("reader failure")).is_err());
+        assert!(last);
         Ok(())
     }
 
