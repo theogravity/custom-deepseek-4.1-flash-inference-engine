@@ -1661,6 +1661,22 @@ struct DeferredFinish {
 static DeferredFinish deferred[16];
 extern "C" void ds_moe_defer_finish_once(int dev) { if (dev >= 0 && dev < 16) deferred[dev].armed = true; }
 extern "C" void ds_moe_defer_disarm(int dev) { if (dev >= 0 && dev < 16) deferred[dev].armed = false; }
+// Error unwind: no future kernel may target the abandoned output. Remaining
+// compact-buffer DMAs are on one transfer stream, ordered by the last event.
+extern "C" void ds_moe_deferred_cancel(int dev) {
+    if (dev < 0 || dev >= 16) return;
+    auto &d = deferred[dev];
+    d.armed = false;
+    if (!d.pending) return;
+    auto landed = d.landed[d.ns - 1];
+    d = {};
+    auto rc = cudaEventSynchronize(landed);
+    if (rc != cudaSuccess) {
+        std::fprintf(stderr, "Deferred MoE finish on device %d could not retire transfers (%d); terminating worker\n",
+                     dev, int(rc));
+        std::_Exit(EXIT_FAILURE);
+    }
+}
 static int launch_finish_slice(const DeferredFinish &d, int k) {
     const int a = std::min(d.tokens, k * d.per), b = std::min(d.tokens, a + d.per);
     CHECK(cudaStreamWaitEvent(ds_stream(), d.landed[k], 0));

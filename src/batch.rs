@@ -861,21 +861,22 @@ impl Model {
                 && !(matches!(next, 1 | 14) && (engram_rows.is_some() || gathered.is_some()));
             let defer = fuse_next && moe::defer_finish() && residual::h_bf16(&self.rt);
             let t = crate::runtime::phase::start();
-            if defer {
-                moe::arm_deferred_finish(&self.rt, true);
-            }
+            // Declare the output first: on every exit, cancel unsubmitted
+            // slices before y can drop and its address can be recycled.
+            let y;
+            let finish = defer.then(|| moe::DeferredFinishGuard::arm(self.rt.device));
             self.rt.moe_y_b16 = fuse_next
                 && residual::h_bf16(&self.rt)
                 && std::env::var("DS4_Y_BF16").as_deref() == Ok("1");
-            let y = {
+            let result = {
                 let _r = crate::runtime::phase::range(c"moe");
                 moe::forward_dev(&mut self.rt, layer, &x, rows)
             };
-            if defer {
-                moe::arm_deferred_finish(&self.rt, false);
+            if let Some(guard) = &finish {
+                guard.disarm();
             }
             self.rt.moe_y_b16 = false;
-            let y = y?;
+            y = result?;
             crate::runtime::phase::add(crate::runtime::phase::MOE, t);
             if std::env::var_os("DS4_ACT_TRACE").is_some() || std::env::var_os("DS4_DEBUG_SYNC").is_some() {
                 moe::flush_deferred_finish(&self.rt)?;

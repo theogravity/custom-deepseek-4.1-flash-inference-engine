@@ -83,7 +83,6 @@ extern "C" {
         fast: c_int,
     ) -> c_int;
     fn ds_hc_expand_b(device: c_int, h: *mut c_void, x: *const f32, mix: *const f32, batch: c_int) -> c_int;
-    fn ds_hc_y_bf16_once(device: i32);
     fn ds_hc_expand_prepare_b(
         device: c_int,
         h: *mut c_void,
@@ -94,6 +93,7 @@ extern "C" {
         h_inv: *mut f32,
         batch: c_int,
         fast: c_int,
+        y_bf16: c_int,
     ) -> c_int;
     fn ds_hc_final_b(
         device: c_int,
@@ -427,9 +427,6 @@ pub(crate) fn expand_prepare(
             && mix.len() == batch * CONTROLS,
         "invalid fused residual dimensions at {stem}.{branch}"
     );
-    if y16 {
-        unsafe { ds_hc_y_bf16_once(rt.device) };
-    }
     let norm = rt.vector_ptr(&format!("{stem}.{branch}_norm.weight"), DIM)?;
     let mut input = rt.buffer(batch * DIM)?;
     let mut h_inv = rt.buffer(batch)?;
@@ -446,6 +443,7 @@ pub(crate) fn expand_prepare(
                     h_inv.as_mut_ptr(),
                     batch.try_into()?,
                     fast_rms().into(),
+                    y16.into(),
                 )
             } else {
                 ds_hc_expand_prepare(

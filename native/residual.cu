@@ -541,16 +541,11 @@ extern "C" int ds_hc_expand_b(int device, void *h, const float *x, const float *
   expand<<<dim3((width + threads - 1) / threads, batch), threads, 0, ds_stream()>>>(static_cast<__nv_bfloat16 *>(h), x, mix);
   return cudaGetLastError();
 }
-// One-shot per device (`DS4_Y_BF16`): the next expand_prepare_b reads a BF16 branch output.
-static bool y_b16_next[16];
-extern "C" void ds_hc_y_bf16_once(int dev) { if (dev >= 0 && dev < 16) y_b16_next[dev] = true; }
 extern "C" int ds_hc_expand_prepare_b(int device, void *h, const float *x, const float *mix,
                                       const float *norm, float *out, float *h_inv, int batch,
-                                      int parallel_rms) {
+                                      int parallel_rms, int y16) {
   if (auto status = cudaSetDevice(device); status != cudaSuccess) return status;
   auto *hb = static_cast<__nv_bfloat16 *>(h);
-  const bool y16 = device >= 0 && device < 16 && y_b16_next[device];
-  if (device >= 0 && device < 16) y_b16_next[device] = false;
   if (y16) {
     if (int rc = ds_moe_deferred_flush(device)) return rc;
     auto *xb = reinterpret_cast<const __nv_bfloat16 *>(x);

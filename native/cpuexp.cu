@@ -17,6 +17,7 @@
 #include <dlfcn.h>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -396,6 +397,7 @@ struct DevicePublisher {
     cudaStream_t side = nullptr;
     cudaEvent_t fork = nullptr, read = nullptr, join = nullptr;
     cudaEvent_t peer_ready = nullptr;
+    bool join_recorded = false;
 };
 DevicePublisher publishers[8];
 unsigned long long g_ring_read[8] = {};
@@ -497,8 +499,22 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
                                    reinterpret_cast<uint32_t *>(g.mbox + g.off[O_DONE]) + size_t(slot) * DONE_STRIDE,
                                    pub.scratch, pub.arrive);
     rc = cudaGetLastError();
-    if (rc == cudaSuccess) rc = cudaEventRecord(pub.join, side);
-    return int(rc);
+    if (rc != cudaSuccess) return int(rc);
+    rc = cudaEventRecord(pub.join, side);
+    pub.join_recorded = rc == cudaSuccess;
+    if (!pub.join_recorded) {
+        // The mailbox job and its activation reader are already submitted.
+        // A host drain substitutes for the event, so combine still consumes
+        // this job. An undrainable reader precludes returning x to the pool.
+        if (cudaPeekAtLastError() == rc) cudaGetLastError();
+        auto drained = cudaStreamSynchronize(side);
+        if (drained != cudaSuccess) {
+            std::fprintf(stderr, "CPU expert publisher on device %d could not retire its activation reader "
+                         "(join=%d, synchronize=%d); terminating worker\n", device, int(rc), int(drained));
+            std::_Exit(EXIT_FAILURE);
+        }
+    }
+    return 0;
 }
 
 // Wait for the pool (or the publish's own release), reset the flag, write the
@@ -506,8 +522,10 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
 extern "C" int ds_cpuexp_combine_dev(int slot, int max_rows, int top_k, float *weighted, int device) {
     if (!g.rt || max_rows < 1 || max_rows > MAX_ROWS || !publishers[device].scratch) return int(cudaErrorInvalidValue);
     const CUdeviceptr done = CUdeviceptr(g.mbox + g.off[O_DONE] + size_t(slot) * DONE_STRIDE * 4);
-    if (publishers[device].join && cudaStreamWaitEvent(ds_stream(), publishers[device].join, 0) != cudaSuccess)
-        return int(cudaGetLastError());
+    if (publishers[device].join_recorded) {
+        const auto rc = cudaStreamWaitEvent(ds_stream(), publishers[device].join, 0);
+        if (rc != cudaSuccess) return int(rc);
+    }
     if (g.wait((CUstream)ds_stream(), done, 1u, CU_STREAM_WAIT_VALUE_EQ) != CUDA_SUCCESS) return 9001;
     if (g.write((CUstream)ds_stream(), done, 0u, CU_STREAM_WRITE_VALUE_DEFAULT) != CUDA_SUCCESS) return 9002;
     combine_dev<<<dim3(H / 4 / 256, max_rows), 256, 0, ds_stream()>>>(publishers[device].scratch, g.mbox, g.off[O_RES0], g.off[O_RES1],

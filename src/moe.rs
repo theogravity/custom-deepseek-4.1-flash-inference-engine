@@ -383,6 +383,7 @@ unsafe extern "C" {
     fn ds_moe_defer_finish_once(dev: i32);
     fn ds_moe_finish_bf16_once(dev: i32, ptr: *mut c_void);
     fn ds_moe_defer_disarm(dev: i32);
+    fn ds_moe_deferred_cancel(dev: i32);
     fn ds_moe_deferred_flush(dev: i32) -> i32;
     fn ds_moe_peer_collect_finish(
         link: *mut c_void,
@@ -5903,13 +5904,19 @@ pub(crate) fn defer_finish() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_DEFER_FINISH").as_deref() == Ok("1"))
 }
-pub(crate) fn arm_deferred_finish(rt: &Runtime, on: bool) {
-    unsafe {
-        if on {
-            ds_moe_defer_finish_once(rt.device)
-        } else {
-            ds_moe_defer_disarm(rt.device)
-        }
+pub(crate) struct DeferredFinishGuard(i32);
+impl DeferredFinishGuard {
+    pub(crate) fn arm(device: i32) -> Self {
+        unsafe { ds_moe_defer_finish_once(device) };
+        Self(device)
+    }
+    pub(crate) fn disarm(&self) {
+        unsafe { ds_moe_defer_disarm(self.0) };
+    }
+}
+impl Drop for DeferredFinishGuard {
+    fn drop(&mut self) {
+        unsafe { ds_moe_deferred_cancel(self.0) };
     }
 }
 /// Queue any pending deferred finish (before another reader of the output).
