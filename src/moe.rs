@@ -1312,7 +1312,7 @@ impl DeviceCache {
         if old != new {
             for format in [SlotFormat::Full, SlotFormat::Rank(0), SlotFormat::Rank(1)] {
                 let sibling = Key(key.0, key.1, format);
-                if sibling != key {
+                if sibling != key && !self.pinned.contains(&sibling) {
                     if let Some(&(_, age)) = self.slots.get(&sibling) {
                         self.eviction_order.remove(&(old, age, sibling));
                         self.eviction_order.insert((new, age, sibling));
@@ -1320,7 +1320,12 @@ impl DeviceCache {
                 }
             }
         }
-        self.eviction_order.insert((new, stamp, key));
+        // Pinned slots never leave: keeping them out of the order spares every
+        // eviction a scan (and a SipHash per entry) past ~5k pinned experts,
+        // ~8 % of the host thread at 6 x 400k.
+        if !self.pinned.contains(&key) {
+            self.eviction_order.insert((new, stamp, key));
+        }
     }
 
     fn acquire(
@@ -2009,6 +2014,12 @@ pub(crate) fn load_hot_set(rt: &mut Runtime) -> Result<()> {
             c.pinned.len(),
             (c.pinned.len() * SLOT_BYTES) as f64 / (1u64 << 30) as f64
         ));
+    }
+    for &device in devices.iter() {
+        let cache = rt.moe_cache.device(device)?;
+        let pinned = std::mem::take(&mut cache.pinned);
+        cache.eviction_order.retain(|(_, _, k)| !pinned.contains(k));
+        cache.pinned = pinned;
     }
     eprintln!(
         "hot set: {loaded} experts loaded{} in {:.0} s; {}",
