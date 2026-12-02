@@ -154,6 +154,190 @@
           "evicted_slots": 0
         }
       ]
+    },
+    {
+      "arm": "first-1g",
+      "image": "ds4-flash-rs:r43-503bcae",
+      "image_id": "sha256:7b8ec33c8548a57558296ccc6782965293d4ce03ece635a18ca04605ccc73fbc",
+      "allocator": 0,
+      "optimistic": 1,
+      "headroom": 1024,
+      "seed": 4242,
+      "waves": 6,
+      "phases": [
+        "essay",
+        "mixed100",
+        "mixed400"
+      ],
+      "devices": "1, 00000000:E1:00.0, 600.00 W\n2, 00000000:F1:00.0, 600.00 W",
+      "mixed100": {
+        "prompt_tokens": [
+          101019,
+          101068,
+          101032,
+          101012,
+          101191,
+          101018
+        ],
+        "prime_s": 46.6,
+        "tok_s": [
+          220.1,
+          223.3,
+          224.6
+        ],
+        "tokens_generated": [
+          4800,
+          4800,
+          4800
+        ],
+        "median": 223.3
+      },
+      "mixed400": {
+        "prompt_tokens": [
+          401093,
+          400910,
+          401127,
+          400792,
+          401120,
+          400971
+        ],
+        "prime_s": 199.29,
+        "tok_s": [
+          199.5,
+          197.1,
+          191.9,
+          201.1,
+          205.7,
+          199.3
+        ],
+        "tokens_generated": [
+          4800,
+          4800,
+          4800,
+          4793,
+          4800,
+          4798
+        ],
+        "median": 199.4
+      },
+      "essays": [
+        {
+          "sha256": "7ea92e803f40aec08ba875d6ef6e348b26a9aed98f1ba83d6f30e49f7117a97b",
+          "usage": {
+            "prompt_tokens": 48,
+            "completion_tokens": 405,
+            "total_tokens": 453
+          }
+        },
+        {
+          "sha256": "61a23986a2a74c488879d4339505e1e2129ab679730d995f3a06b093b05fe7be",
+          "usage": {
+            "prompt_tokens": 47,
+            "completion_tokens": 422,
+            "total_tokens": 469
+          }
+        }
+      ],
+      "kernel_faults": []
+    },
+    {
+      "arm": "async-fixed-1g",
+      "image": "ds4-flash-rs:r43-5998097",
+      "image_id": "sha256:2752cd5fb07d4e32cbbfaa422457473f7027e8e20259ec07685421335ddb55ca",
+      "allocator": 1,
+      "optimistic": 1,
+      "headroom": 1024,
+      "seed": 4242,
+      "waves": 6,
+      "phases": [
+        "essay",
+        "mixed100",
+        "mixed400",
+        "edits",
+        "needle505"
+      ],
+      "devices": "1, 00000000:E1:00.0, 600.00 W\n2, 00000000:F1:00.0, 600.00 W",
+      "essays": [
+        {
+          "sha256": "7ea92e803f40aec08ba875d6ef6e348b26a9aed98f1ba83d6f30e49f7117a97b",
+          "usage": {
+            "prompt_tokens": 48,
+            "completion_tokens": 405,
+            "total_tokens": 453
+          }
+        },
+        {
+          "sha256": "61a23986a2a74c488879d4339505e1e2129ab679730d995f3a06b093b05fe7be",
+          "usage": {
+            "prompt_tokens": 47,
+            "completion_tokens": 422,
+            "total_tokens": 469
+          }
+        }
+      ],
+      "kernel_faults": [],
+      "mixed100": {
+        "prefills_completed": 0,
+        "requests_failed": 6,
+        "error": "async allocation of 1509949440 bytes on device 0: out of memory",
+        "phase": "cold prime"
+      },
+      "recovery_log": [
+        "MoE allocation reservation resource=plain-reservation device=0 requested_bytes=73776976 evicted_slots=1 recovery=retry",
+        "MoE allocation OOM resource=kernel-scratch device=0 requested_bytes=769625088 evicted_slots=0 recovery=retry",
+        "MoE allocation OOM resource=kernel-scratch device=1 requested_bytes=789235712 evicted_slots=0 recovery=retry",
+        "MoE allocation reservation resource=plain-reservation device=1 requested_bytes=126112136 evicted_slots=0 recovery=retry",
+        "MoE allocation OOM resource=kernel-scratch device=0 requested_bytes=792829952 evicted_slots=0 recovery=retry",
+        "MoE allocation reservation resource=plain-reservation device=1 requested_bytes=70254592 evicted_slots=0 recovery=retry",
+        "MoE allocation reservation resource=plain-reservation device=1 requested_bytes=70254592 evicted_slots=0 recovery=retry"
+      ],
+      "status": "rejected"
     }
-  ]
+  ],
+  "regression_tests": {
+    "revision": "5998097",
+    "rust_release": {
+      "passed": 102,
+      "ignored_by_default": 53,
+      "failed": 0
+    },
+    "two_gpu_lifetime": {
+      "trials": 12,
+      "canary_failures": 0,
+      "owner_reader_pairs": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "overlap_and_address_reuse_observed_on_each_pair": true
+    },
+    "gpu_pressure_cleanup": {
+      "request_oom": 2,
+      "rank_oom": 2,
+      "slot_async_values": [
+        0,
+        1
+      ],
+      "successful_follow_up_launches": 4
+    },
+    "gpu_attention": [
+      "partial owner/peer submission drains both devices",
+      "Flash MLA equals CPU mean and scalar attention"
+    ],
+    "native_fault_injection": "MoE pressure transaction tests passed",
+    "first_probe": "An initial host-callback timing probe timed out without a GPU fault. Replaced it with a bounded GPU timer and checked canaries and address reuse."
+  }
 }
