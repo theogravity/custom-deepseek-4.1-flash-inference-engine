@@ -516,11 +516,13 @@ fn retry_allocation(
 
 // Plain allocations reserve a safety margin. A pooled allocation that fits
 // can reuse committed CUDA pool bytes immediately, even inside that margin.
-fn reservation_shortfall(bytes: usize, available: usize, pooled: bool) -> usize {
+pub(crate) const TRANSIENT_MARGIN: usize = 64 << 20;
+
+fn reservation_shortfall(bytes: usize, target: usize, available: usize, pooled: bool) -> usize {
     if pooled && available >= bytes {
         return 0;
     }
-    bytes.saturating_add(64 << 20).saturating_sub(available)
+    target.saturating_sub(available)
 }
 
 #[derive(Clone, Copy)]
@@ -686,21 +688,44 @@ impl MoeCache {
         } else {
             // Ordinary malloc needs physical bytes. The preflight has already
             // reclaimed idle buffers; drain all execution devices before eviction.
-            cache.release_pressure(resource, bytes.saturating_add(64 << 20), Pressure::Plain { reclaim: 0 }, u64::MAX)
+            cache.release_pressure(resource, bytes.saturating_add(TRANSIENT_MARGIN), Pressure::Plain { reclaim: 0 }, u64::MAX)
         }
     }
     /// Make room before an uncached dense projection uploads its resident
     /// weight and conversion buffers. Freeing a slot waits for pending uses.
     pub fn reserve(&mut self, device: i32, bytes: usize) -> Result<()> {
-        self.reserve_storage(device, bytes, false)
+        self.reserve_storage(device, bytes, bytes.saturating_add(TRANSIENT_MARGIN), false)
     }
 
     /// ds_alloc_f32 uses the default CUDA pool when async transients are enabled.
     pub(crate) fn reserve_transient(&mut self, device: i32, bytes: usize) -> Result<()> {
-        self.reserve_storage(device, bytes, crate::runtime::async_transients())
+        self.reserve_storage(device, bytes, bytes.saturating_add(TRANSIENT_MARGIN), crate::runtime::async_transients())
     }
 
-    fn reserve_storage(&mut self, device: i32, bytes: usize, pooled: bool) -> Result<()> {
+    pub(crate) fn reserve_plain_scratch(&mut self, device: i32, bytes: usize, target: usize) -> Result<()> {
+        self.reserve_storage(device, bytes, target, false)
+    }
+
+    pub(crate) fn recover_plain_scratch(&mut self, device: i32, target: usize) -> Result<()> {
+        self.device(device)?
+            .release_pressure("pooled-scratch", target, Pressure::Plain { reclaim: 0 }, u64::MAX)
+            .map(|_| ())
+    }
+
+    pub(crate) fn scratch_expert_usage(&self, device: i32) -> (usize, usize, usize, usize) {
+        let Some(cache) = self.devices.get(&device) else { return (0, 0, 0, 0) };
+        let mut evictable_slots = 0;
+        let mut evictable_bytes = 0;
+        for &(_, _, key) in &cache.eviction_order {
+            if cache.can_evict_key(key) {
+                evictable_slots += 1;
+                evictable_bytes += key.2.bytes();
+            }
+        }
+        (cache.slots.len(), cache.resident_bytes, evictable_slots, evictable_bytes)
+    }
+
+    fn reserve_storage(&mut self, device: i32, bytes: usize, target: usize, pooled: bool) -> Result<()> {
         let pool = self.reclaimable.get(&device).and_then(|p| p.upgrade());
         let cache = self.devices.get_mut(&device);
         if pool.is_none() && cache.as_ref().is_none_or(|c| c.slots.is_empty()) {
@@ -711,12 +736,12 @@ impl MoeCache {
             if pooled { ds_moe_transient_bytes(device, &mut free) }
             else { ds_moe_free_bytes(device, &mut free) }
         })?;
-        let missing = reservation_shortfall(bytes, free, pooled);
+        let missing = reservation_shortfall(bytes, target, free, pooled);
         if missing > 0 && !pooled && crate::runtime::async_transients() {
             // Slot frees can remain in the CUDA pool. Only measured physical
             // bytes can satisfy a caller that subsequently uses cudaMalloc.
             return self.device(device)?.release_pressure(
-                "plain-reservation", bytes.saturating_add(64 << 20), Pressure::Plain { reclaim: missing }, u64::MAX,
+                "plain-reservation", target, Pressure::Plain { reclaim: missing }, u64::MAX,
             ).map(|_| ());
         }
         let mut released = 0;
@@ -1385,22 +1410,20 @@ impl DeviceCache {
         self.eviction_candidate_matching(group_start, |_| true)
     }
 
+    fn can_evict_key(&self, key: Key) -> bool {
+        // A full slot can still supply a peer's rank thread until the layer finishes.
+        #[cfg(feature = "recipe-prefill")]
+        if key.2 == SlotFormat::Full && matches!(key.0, Layer::Backbone(l) if Some(l) == self.protect_full_layer) {
+            return false;
+        }
+        !self.pinned.contains(&key)
+    }
+
     fn eviction_candidate_matching(&self, group_start: u64, matches: impl Fn(Key) -> bool) -> Option<(u64, u64, Key)> {
         // Most entries predate this CUDA group. Skip its pinned slots even
         // when their frequency is lower than every evictable slot.
-        #[cfg(feature = "recipe-prefill")]
-        let protected = self.protect_full_layer;
-        #[cfg(not(feature = "recipe-prefill"))]
-        let protected: Option<usize> = None;
-        // The layer's full slots may be shard sources for the other GPU's
-        // rank thread until this layer's rank work is done.
-        let pinned = &self.pinned;
         let evictable = |&&(_, age, key): &&(u64, u64, Key)| {
-            age <= group_start
-                && matches(key)
-                && !pinned.contains(&key)
-                && !(key.2 == SlotFormat::Full
-                    && matches!(key.0, Layer::Backbone(l) if Some(l) == protected))
+            age <= group_start && matches(key) && self.can_evict_key(key)
         };
         #[cfg(feature = "recipe-prefill")]
         let shard = (self.rank_first && self.decoding)
@@ -6368,12 +6391,39 @@ mod tests {
     }
 
     #[test]
+    fn plain_scratch_reservation_uses_the_requested_recovery_target() {
+        let mib = 1 << 20;
+        let size = 512 * mib;
+        assert_eq!(reservation_shortfall(size, size + 1024 * mib, 640 * mib, false), 896 * mib);
+        assert_eq!(reservation_shortfall(size, size, 640 * mib, false), 0);
+        assert_eq!(reservation_shortfall(size, size + TRANSIENT_MARGIN, 640 * mib, false), 0);
+    }
+
+    #[test]
+    fn scratch_trace_counts_only_evictable_resident_experts_on_the_target_device() {
+        let mut moe = MoeCache::default();
+        let cache = moe.device(0).unwrap();
+        for i in 0..3 {
+            let key = Backbone(i).full(i);
+            cache.slots.insert(key, (0, 0));
+            cache.eviction_order.insert((0, 0, key));
+            cache.resident_bytes += SLOT_BYTES;
+        }
+        cache.pinned.insert(Backbone(0).full(0));
+        #[cfg(feature = "recipe-prefill")]
+        { cache.protect_full_layer = Some(1); }
+        let evictable = if cfg!(feature = "recipe-prefill") { 1 } else { 2 };
+        assert_eq!(moe.scratch_expert_usage(0), (3, 3 * SLOT_BYTES, evictable, evictable * SLOT_BYTES));
+        assert_eq!(moe.scratch_expert_usage(1), (0, 0, 0, 0));
+    }
+
+    #[test]
     fn pooled_preallocation_uses_available_slack_without_a_physical_margin() {
         let mib = 1 << 20;
         let wanted = 64 * mib;
-        assert_eq!(reservation_shortfall(wanted, (32 + 512) * mib, true), 0);
-        assert_eq!(reservation_shortfall(wanted, wanted, true), 0);
-        assert_eq!(reservation_shortfall(wanted, 32 * mib, false), 96 * mib);
+        assert_eq!(reservation_shortfall(wanted, wanted + TRANSIENT_MARGIN, (32 + 512) * mib, true), 0);
+        assert_eq!(reservation_shortfall(wanted, wanted + TRANSIENT_MARGIN, wanted, true), 0);
+        assert_eq!(reservation_shortfall(wanted, wanted + TRANSIENT_MARGIN, 32 * mib, false), 96 * mib);
     }
 
     #[test]
