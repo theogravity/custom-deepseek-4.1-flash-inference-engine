@@ -200,6 +200,25 @@ impl PrefixCache {
     pub fn can_warm(&self, pos: usize) -> bool {
         AttentionState::snapshot_bytes(pos).is_ok_and(|size| size <= self.ram_limit)
     }
+    pub(crate) fn can_publish(&self, pos: usize, needs_draft: bool) -> bool {
+        let Ok(target) = AttentionState::snapshot_bytes(pos) else { return false };
+        let draft = if needs_draft { crate::draft_attention::snapshot_bytes(pos) } else { 0 };
+        let pair = target.saturating_add(draft);
+        pair <= self.ram_limit || (self.dir.is_some()
+            && pair.saturating_add(HEADER * (1 + usize::from(needs_draft))) <= self.disk_limit)
+    }
+
+    // Conservative admission probe. A present but unreadable blob can only
+    // suppress a wait. Actual admission performs the normal validated restore.
+    pub(crate) fn best_present(&self, ids: &[u32], points: &[usize], span: usize) -> Result<usize> {
+        for (pos, key) in self.keys_at(ids, points, span)?.into_iter().rev() {
+            if self.ram.iter().any(|entry| entry.0 == key)
+                || self.file(&key).map(|path| path.try_exists()).transpose()?.unwrap_or(false) {
+                return Ok(pos);
+            }
+        }
+        Ok(0)
+    }
     fn lock_dir(dir: &Path) -> Result<File> {
         let f = OpenOptions::new()
             .create(true)
@@ -606,6 +625,19 @@ mod tests {
             persists: Vec::new(),
         };
         let mut cache = make();
+        let mut capacity = make();
+        let target = AttentionState::snapshot_bytes(8192)?;
+        let draft = crate::draft_attention::snapshot_bytes(8192);
+        capacity.ram_limit = target;
+        capacity.disk_limit = target;
+        assert!(capacity.can_publish(8192, false));
+        assert!(!capacity.can_publish(8192, true));
+        capacity.disk_limit = target + draft + 2 * HEADER;
+        assert!(capacity.can_publish(8192, true));
+        capacity.dir = None;
+        assert!(!capacity.can_publish(8192, true));
+        capacity.ram_limit = target + draft;
+        assert!(capacity.can_publish(8192, true));
         // Position 1 contains one row in every window and pending pairs for
         // the three ratio-two sources. The remaining source has one full row.
         let mut data = vec![0u8; 16 + 40 * 512 * 2 + 3 * (2 * 512 * 4) + 584 + 132];
@@ -628,6 +660,9 @@ mod tests {
         cache.store(&[23, 88], 1, 128, &state, false)?;
         let mut restarted = make();
         restarted.ram_limit = 2 * data.len();
+        assert_eq!(restarted.best_present(&[22, 99], &[1, 2], 128)?, 1);
+        assert_eq!(restarted.best_present(&[22, 99], &[2], 128)?, 0);
+        assert_eq!(restarted.best_present(&[22, 99], &[1, 2], 64)?, 0);
         let (pos, held, _) = restarted.restore(&[22, 99], 2, 128)?.unwrap();
         assert_eq!(pos, 1);
         assert_eq!(restarted.restore(&[23, 11], 2, 128)?.unwrap().0, 1);
@@ -636,6 +671,7 @@ mod tests {
         fs::write(cache.file(&key).unwrap(), b"damaged")?;
         assert!(cache.restore(&[22], 1, 128)?.is_none());
         assert!(restarted.restore(&[22], 1, 128)?.is_some());
+        assert_eq!(restarted.best_present(&[22], &[1], 128)?, 1);
         // A partially upgraded writer could produce a checksummed but incompatible snapshot.
         cache.save(key, vec![0; 24], false);
         assert!(cache.restore(&[22], 1, 128)?.is_none());

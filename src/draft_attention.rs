@@ -124,10 +124,14 @@ pub struct DraftAttention {
     proposal_freqs: Option<(usize, usize, Dev)>,
 }
 
+pub(crate) fn snapshot_bytes(pos: usize) -> usize {
+    16 + STAGES * pos.min(WINDOW) * DIM * 2
+}
+
 pub(crate) fn validate_snapshot(pos: usize, bytes: &[u8]) -> Result<usize> {
     let words = pos.min(WINDOW) * DIM / 2;
     ensure!(
-        pos > 0 && pos <= i32::MAX as usize && bytes.len() == 16 + STAGES * words * 4,
+        pos > 0 && pos <= i32::MAX as usize && bytes.len() == snapshot_bytes(pos),
         "invalid DSpark snapshot dimensions"
     );
     ensure!(

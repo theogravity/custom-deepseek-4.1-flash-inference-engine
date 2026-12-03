@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::PendingPrefix;
+use crate::model::{PendingPrefix, PREFIX_WAIT_MIN_ROWS};
 
 /// Admission-time opportunities, before any change to scheduling or KV reuse.
 #[derive(Clone, Default, serde::Serialize)]
@@ -32,27 +32,38 @@ fn overlapping_rows<'a>(
     let mut target = 0;
     let mut compatible = 0;
     for peer in peers {
-        // Prefix keys also include this attention span, even for identical input IDs.
-        if entrant.tokens.len().min(128) != peer.tokens.len().min(128) {
-            continue;
-        }
-        let mut matched = 0;
-        for &point in entrant.points {
-            if peer.points.binary_search(&point).is_err() {
-                continue;
-            }
-            if entrant.tokens[matched..point] != peer.tokens[matched..point] {
-                break;
-            }
-            matched = point;
-        }
-        let extra = matched.saturating_sub(restored);
+        let extra = entrant.shared_boundary(&peer).saturating_sub(restored);
         target = target.max(extra);
         if !entrant.needs_draft || peer.needs_draft {
             compatible = compatible.max(extra);
         }
     }
     (target, compatible)
+}
+
+#[derive(Clone, Default, serde::Serialize)]
+pub(super) struct PrefixWait {
+    pub(super) max_ms: u64,
+    pub(super) waiting: usize,
+    pub(super) deferred: u64,
+    pub(super) completed: u64,
+    pub(super) interrupted: u64,
+    pub(super) timed_out: u64,
+    pub(super) cancelled: u64,
+    pub(super) bypassed: u64,
+    pub(super) matched_rows: u64,
+    pub(super) wait_us: u64,
+}
+impl PrefixWait {
+    pub(super) fn configured() -> Result<Option<Self>> {
+        let ms: u64 = match std::env::var("DS4_PREFIX_WAIT_MS") {
+            Ok(value) => value.parse().context("DS4_PREFIX_WAIT_MS must be an integer")?,
+            Err(std::env::VarError::NotPresent) => 0,
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(ms <= 10_000, "DS4_PREFIX_WAIT_MS must be between 0 and 10000");
+        Ok((ms != 0).then(|| Self { max_ms: ms, ..Self::default() }))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -107,6 +118,7 @@ pub(super) trait BatchEngine {
     fn pending_prefix(_session: &Self::Session) -> Option<PendingPrefix<'_>> {
         None
     }
+    fn pending_shared_rows(&self, _ids: &[u32], _limit: usize, _donor: &Self::Session) -> usize { 0 }
     fn step(&mut self, sessions: &mut [&mut Self::Session]) -> Vec<Result<Step>>;
     fn suspend(&mut self, session: &mut Self::Session) -> Result<()>;
     fn resume(&mut self, session: &mut Self::Session) -> Result<()>;
@@ -139,6 +151,9 @@ impl BatchEngine for ServingModel {
     fn pending_prefix(session: &Session) -> Option<PendingPrefix<'_>> {
         Some(session.pending_prefix())
     }
+    fn pending_shared_rows(&self, ids: &[u32], limit: usize, donor: &Session) -> usize {
+        self.model.pending_shared_rows(ids, limit, donor)
+    }
     fn step(&mut self, sessions: &mut [&mut Session]) -> Vec<Result<Step>> {
         self.model.step_batch(sessions)
     }
@@ -160,6 +175,7 @@ fn admit<'t, E: BatchEngine>(
         return None;
     }
     let output = Output::new(wire, &input);
+    let prefix_donor = input.tools || input.requested.unwrap_or(DEFAULT_MAX_TOKENS) <= 512;
     let session = output
         .start(reply.stream())
         .and_then(|_| engine.start(input.ids, input.max_tokens, input.temperature));
@@ -172,6 +188,7 @@ fn admit<'t, E: BatchEngine>(
             reply,
             count: 0,
             ready: true,
+            prefix_donor,
             slice_steps: 0,
             suspend_retry: None,
         })),
@@ -181,17 +198,98 @@ fn admit<'t, E: BatchEngine>(
         }
     }
 }
+enum Admission {
+    New,
+    Held { donor: String, since: Instant },
+    Eligible,
+}
 enum Waiting<'t, S> {
-    New(Job),
+    New(Job, Admission),
     Suspended(Box<Active<'t, S>>),
 }
 impl<S> Waiting<'_, S> {
     fn runnable(&self) -> bool {
         match self {
-            Self::New(_) => true,
+            Self::New(_, admission) => !matches!(admission, Admission::Held { .. }),
             Self::Suspended(a) => a.ready,
         }
     }
+}
+
+enum Release { Completed, Interrupted, Cancelled, TimedOut }
+
+fn release(admission: &mut Admission, reason: Release, metrics: &Mutex<Metrics>) {
+    let Admission::Held { since, .. } = admission else { return };
+    let mut m = metrics.lock().unwrap();
+    let wait = m.prefix_wait.as_mut().unwrap();
+    let elapsed = since.elapsed();
+    wait.waiting -= 1;
+    wait.wait_us = wait.wait_us.saturating_add(elapsed.as_micros() as u64);
+    match reason {
+        Release::Cancelled => wait.cancelled += 1,
+        Release::TimedOut => wait.timed_out += 1,
+        _ if elapsed >= Duration::from_millis(wait.max_ms) => wait.timed_out += 1,
+        Release::Completed => wait.completed += 1,
+        Release::Interrupted => wait.interrupted += 1,
+    }
+    *admission = Admission::Eligible;
+}
+
+fn refresh_holds<E: BatchEngine>(
+    waiting: &mut VecDeque<Waiting<'_, E::Session>>,
+    slots: &[Option<Box<Active<'_, E::Session>>>],
+    bound: Duration,
+    metrics: &Mutex<Metrics>,
+) {
+    for item in waiting {
+        let Waiting::New(_, admission @ Admission::Held { .. }) = item else { continue };
+        let Admission::Held { donor, since } = admission else { unreachable!() };
+        if since.elapsed() >= bound {
+            release(admission, Release::TimedOut, metrics);
+        } else if !slots.iter().flatten().any(|a| a.output.id == *donor && a.ready)
+            || slots.iter().flatten().any(|a| a.output.id != *donor && !E::prefill(&a.session)) {
+            release(admission, Release::Interrupted, metrics);
+        }
+    }
+}
+
+fn next_runnable<E: BatchEngine>(
+    waiting: &mut VecDeque<Waiting<'_, E::Session>>,
+    slots: &[Option<Box<Active<'_, E::Session>>>],
+    engine: &E,
+    max_held: Option<usize>,
+    metrics: &Mutex<Metrics>,
+) -> Option<usize> {
+    let Some(max_held) = max_held else { return waiting.iter().position(Waiting::runnable) };
+    let decoding = slots.iter().flatten().any(|a| !E::prefill(&a.session));
+    let mut held = waiting.iter().filter(|item| matches!(item, Waiting::New(_, Admission::Held { .. }))).count();
+    for (index, item) in waiting.iter_mut().enumerate() {
+        if let Waiting::New(job, admission @ Admission::New) = item {
+            let donor = if !decoding && held < max_held && job.input.ids.len() > PREFIX_WAIT_MIN_ROWS {
+                // Even a long prose request is a competing producer. A short
+                // follower must not become an alternative donor for its peers.
+                let mut matches = slots.iter().flatten().filter(|a| a.ready).filter_map(|a| {
+                    let rows = engine.pending_shared_rows(&job.input.ids, job.input.max_tokens, &a.session);
+                    (rows >= PREFIX_WAIT_MIN_ROWS).then_some((a, rows))
+                });
+                matches.next().filter(|(a, _)| a.prefix_donor && matches.next().is_none())
+            } else { None };
+            let mut m = metrics.lock().unwrap();
+            let wait = m.prefix_wait.as_mut().unwrap();
+            if let Some((d, rows)) = donor {
+                *admission = Admission::Held { donor: d.output.id.clone(), since: Instant::now() };
+                held += 1;
+                wait.waiting += 1;
+                wait.deferred += 1;
+                wait.matched_rows += rows as u64;
+            } else {
+                *admission = Admission::Eligible;
+                wait.bypassed += 1;
+            }
+        }
+        if item.runnable() { return Some(index); }
+    }
+    None
 }
 
 // Expired/closed streams release their slot or swap ticket immediately. A
@@ -326,7 +424,12 @@ pub(super) fn schedule<E: BatchEngine>(
     let mut slots: Vec<Option<Box<Active<'_, E::Session>>>> =
         (0..limits.resident).map(|_| None).collect();
     let mut waiting = VecDeque::new();
-    let observe_prefixes = metrics.lock().unwrap().prefix_overlap.is_some();
+    let (observe_prefixes, wait_bound) = {
+        let m = metrics.lock().unwrap();
+        (m.prefix_overlap.is_some(), m.prefix_wait.as_ref().map(|w| Duration::from_millis(w.max_ms)))
+    };
+    // Leave enough logical capacity to fill all GPU slots with unrelated work.
+    let max_held = wait_bound.map(|_| limits.live - limits.resident);
     let mut rotation = Rotation {
         cursor: 0,
         cooldown: 0,
@@ -338,7 +441,12 @@ pub(super) fn schedule<E: BatchEngine>(
             }
         }
         waiting.retain_mut(|item| match item {
-            Waiting::New(job) => !job.reply.closed(),
+            Waiting::New(job, admission) => {
+                if job.reply.closed() {
+                    release(admission, Release::Cancelled, metrics);
+                    false
+                } else { true }
+            }
             Waiting::Suspended(a) => refresh(a),
         });
         let active = slots.iter().flatten().count();
@@ -353,7 +461,7 @@ pub(super) fn schedule<E: BatchEngine>(
                             .block_on(async { tokio::time::timeout(delay, jobs.recv()).await })
                         {
                             Ok(Some(job)) => {
-                                waiting.push_back(Waiting::New(job));
+                                waiting.push_back(Waiting::New(job, Admission::New));
                                 continue;
                             }
                             Ok(None) => break,
@@ -374,26 +482,36 @@ pub(super) fn schedule<E: BatchEngine>(
                     job
                 }
             };
-            waiting.push_back(Waiting::New(job));
+            waiting.push_back(Waiting::New(job, Admission::New));
         }
         // A fixed intake budget prevents a stream of disconnected arrivals
         // from consuming the model thread. FIFO includes both new and saved work.
         for _ in active + waiting.len()..limits.live {
             let Ok(job) = jobs.try_recv() else { break };
             if !job.reply.closed() {
-                waiting.push_back(Waiting::New(job));
+                waiting.push_back(Waiting::New(job, Admission::New));
+            }
+        }
+        if let Some(bound) = wait_bound {
+            refresh_holds::<E>(&mut waiting, &slots, bound, metrics);
+            if slots.iter().all(Option::is_some) {
+                // A matching arrival by itself must not suspend its donor.
+                next_runnable(&mut waiting, &slots, engine, max_held, metrics);
             }
         }
         rotation.rotate(engine, &mut slots, &mut waiting, limits, metrics);
+        if let Some(bound) = wait_bound {
+            refresh_holds::<E>(&mut waiting, &slots, bound, metrics);
+        }
         for index in 0..slots.len() {
             if slots[index].is_some() {
                 continue;
             }
-            let Some(i) = waiting.iter().position(Waiting::runnable) else {
+            let Some(i) = next_runnable(&mut waiting, &slots, engine, max_held, metrics) else {
                 break;
             };
             slots[index] = match waiting.remove(i).unwrap() {
-                Waiting::New(job) => {
+                Waiting::New(job, _) => {
                     let admitted = admit(engine, tokenizer, job, runtime);
                     if let Some(a) = &admitted {
                         // At admission the committed position is exactly the prefix
@@ -443,6 +561,12 @@ pub(super) fn schedule<E: BatchEngine>(
                     }
                 },
             };
+            if let Some(bound) = wait_bound {
+                if slots[index].as_ref().is_some_and(|a| !E::prefill(&a.session)) {
+                    // A resumed decoder changes eligibility for later slots in this pass.
+                    refresh_holds::<E>(&mut waiting, &slots, bound, metrics);
+                }
+            }
         }
         record::<E>(metrics, &slots, &waiting, true);
         let mut states: Vec<_> = slots
@@ -483,6 +607,18 @@ pub(super) fn schedule<E: BatchEngine>(
                 Err(e) => Err(e),
             };
             let a = slot.take().unwrap();
+            if wait_bound.is_some() {
+                for item in &mut waiting {
+                    if let Waiting::New(job, admission @ Admission::Held { .. }) = item {
+                        if matches!(admission, Admission::Held { donor, .. } if donor == &a.output.id) {
+                            let reason = if job.reply.closed() { Release::Cancelled }
+                                else if terminal.is_ok() && !a.reply.closed() { Release::Completed }
+                                else { Release::Interrupted };
+                            release(admission, reason, metrics);
+                        }
+                    }
+                }
+            }
             let tool = terminal.is_ok() && a.output.n_calls > 0 && a.parser.stop.is_none();
             respond(a.reply, a.output.wire, terminal, runtime);
             if tool {

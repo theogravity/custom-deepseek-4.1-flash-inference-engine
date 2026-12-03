@@ -327,6 +327,35 @@ pub(crate) struct PendingPrefix<'a> {
     pub points: &'a [usize],
     pub needs_draft: bool,
 }
+pub(crate) const PREFIX_WAIT_MIN_ROWS: usize = 8192;
+impl PendingPrefix<'_> {
+    pub(crate) fn shared_boundary(&self, peer: &Self) -> usize {
+        if self.tokens.len().min(128) != peer.tokens.len().min(128) {
+            return 0;
+        }
+        let mut matched = 0;
+        for &point in self.points {
+            if peer.points.binary_search(&point).is_err() {
+                continue;
+            }
+            if self.tokens[matched..point] != peer.tokens[matched..point] {
+                break;
+            }
+            matched = point;
+        }
+        matched
+    }
+
+    fn publishable_boundary(&self, donor: &Self, draft_from: Option<usize>,
+                            can_publish: impl Fn(usize) -> bool) -> Option<usize> {
+        let matched = self.shared_boundary(donor);
+        self.points.iter().copied().rev().find(|&at| {
+            at >= PREFIX_WAIT_MIN_ROWS && at <= matched && donor.points.binary_search(&at).is_ok()
+                && (!self.needs_draft || draft_from.is_some_and(|from| at >= from))
+                && can_publish(at)
+        })
+    }
+}
 
 impl Session {
     pub(crate) fn pending_prefix(&self) -> PendingPrefix<'_> {
@@ -617,6 +646,30 @@ impl Model {
         Ok(delivered)
     }
 
+    fn foreground_points(&self, len: usize, limit: usize) -> Vec<usize> {
+        if len > 0 && limit > 0 && self.prefix.enabled() && !self.warming {
+            checkpoints(len, self.chunk)
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(crate) fn pending_shared_rows(&self, ids: &[u32], limit: usize, donor: &Session) -> usize {
+        let limit = limit.min(self.max_ctx.saturating_sub(ids.len()));
+        let needs_draft = self.spec_k > 0 && limit > 2;
+        let points = self.foreground_points(ids.len(), limit);
+        let entrant = PendingPrefix { tokens: ids, points: &points, needs_draft };
+        // A cold draft needs a complete attention window at the boundary.
+        // A donor restored with its sidecar can also publish a nearer point.
+        let draft_from = donor.draft.as_ref().map(|draft| {
+            if draft.ready(donor.pos) { donor.pos } else { donor.pos + 128 }
+        });
+        let Some(boundary) = entrant.publishable_boundary(&donor.pending_prefix(), draft_from,
+            |at| self.prefix.can_publish(at, needs_draft)) else { return 0 };
+        self.prefix.best_present(ids, &points, ids.len().min(128))
+            .map_or(0, |present| boundary.saturating_sub(present))
+    }
+
     pub(crate) fn start_request(
         &mut self,
         ids: Vec<u32>,
@@ -638,11 +691,7 @@ impl Model {
             "invalid temperature"
         );
         let limit = limit.min(self.max_ctx - prompt_len);
-        let points = if limit > 0 && self.prefix.enabled() && !self.warming {
-            checkpoints(prompt_len, self.chunk)
-        } else {
-            vec![]
-        };
+        let points = self.foreground_points(prompt_len, limit);
         let span = prompt_len.min(128);
         let home = self.rt.home_for(self.homes_assigned);
         self.homes_assigned += 1;
@@ -1365,6 +1414,20 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prefix_wait_requires_a_pending_publishable_target_and_draft_boundary() {
+        let ids = vec![5; 32769];
+        let points = [8192, 16384, 32768];
+        let candidate = super::PendingPrefix { tokens: &ids, points: &points, needs_draft: true };
+        let donor = super::PendingPrefix { tokens: &ids, points: &points[1..], needs_draft: true };
+        assert_eq!(candidate.publishable_boundary(&donor, None, |_| true), None);
+        assert_eq!(candidate.publishable_boundary(&donor, Some(16385), |at| at <= 16384), None);
+        assert_eq!(candidate.publishable_boundary(&donor, Some(16384), |at| at <= 16384), Some(16384));
+        assert_eq!(candidate.publishable_boundary(&donor, Some(16512), |_| true), Some(32768));
+        let target_only = super::PendingPrefix { needs_draft: false, ..candidate };
+        assert_eq!(target_only.publishable_boundary(&donor, None, |at| at <= 8192), None);
+        assert_eq!(target_only.publishable_boundary(&donor, None, |_| true), Some(32768));
+    }
     use super::*;
 
     #[test]

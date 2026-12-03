@@ -79,3 +79,16 @@ The workload sets a 512-token output limit. The comparison checks payload identi
 For the completion-release variant, use another three empty boots. The follow-up uses `--skip-cancel` on all three runs and on the comparator. Run the middle boot with `python3 prefix_wait.py "$CAPTURES" wait-finish --skip-cancel` and compare with `python3 compare_prefix_wait.py --mode wait-finish --skip-cancel before.jsonl finish.jsonl after.jsonl`. This holds the followers through the leader’s SSE completion, including its decode time.
 
 For action inspection, start the same release with a copy of a measured arm’s completed prefix tier. Run `python3 prefix_wait.py "$CAPTURES" inspect-tools` in a private directory and redirect stdout to a private JSONL file. This captures the proposed tool names and arguments without executing them. Compare request and output hashes to that arm before attributing any difference. To isolate the shared checkpoint, seed a fresh tier with only the control files for position 49,152, including both target and drafter payloads. Run `inspect-shared-only` with that tier. All three requests then arrive together without a separate leader and must each restore exactly 49,152 rows. The file payload’s first eight bytes identify its type, and the following eight little-endian bytes give the row count. The outer cache header occupies the first 72 bytes of each file. [Snapshot comparison tool](../harness/analysis/prefix_snapshot_diff.py)
+
+### Native scheduler prefix-wait bracket (round 49)
+
+Use three fresh isolated prefix tiers and the same candidate image, fixtures and model settings. Set `DS4_PREFIX_OVERLAP=1` on all three servers and `DS4_PREFIX_WAIT_MS=0`, `10000`, then `0`. The client reads `DSV41_API_KEY` or `API_KEY`. Run from this directory against the corresponding boot.
+
+```sh
+python3 native_prefix_wait.py "$CAPTURES" off --base "$BASE" > before.jsonl
+python3 native_prefix_wait.py "$CAPTURES" on  --base "$BASE" > on.jsonl
+python3 native_prefix_wait.py "$CAPTURES" off --base "$BASE" > after.jsonl
+python3 native_prefix_wait.py --compare before.jsonl on.jsonl after.jsonl > comparison.json
+```
+
+The ten timing waves send their cohort together over HTTP, use the captured 64,000-token budget and four tools, and leave donor selection to the server. Three additional waves establish a long, tool-free prose donor, an unrelated active decoder, and cancellation of an identifiable donor with two followers. The first two require at least 8,192 pending draft-compatible rows alongside zero holds and zero restores. The cancellation arm observes both followers held before the disconnect and checks both were released. At most four clients run at once. Each JSONL row includes wire hashes, output and usage receipts, timing from the group release, native wait counters and actual accumulated hold time. The comparison reports unstable controls separately from candidate output drift and exits unsuccessfully on invalid protocol, unequal outputs, or missing completed shared and partial reuse.

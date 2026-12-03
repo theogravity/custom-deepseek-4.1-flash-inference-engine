@@ -449,6 +449,8 @@ struct Metrics {
     idle_tool_prefill_tokens: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     prefix_overlap: Option<scheduler::PrefixOverlap>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix_wait: Option<scheduler::PrefixWait>,
     logical_active: usize,
     peak_logical_active: usize,
     resident: usize,
@@ -514,6 +516,7 @@ pub fn serve(mut model: Model, tokenizer: Tokenizer, addr: &str, key: String) ->
     let swap = SwapStore::configured()?;
     let (queue, jobs) = mpsc::channel(limits.live.max(QUEUE));
     let metrics = Arc::new(Mutex::new(Metrics {
+        prefix_wait: scheduler::PrefixWait::configured()?,
         prefix_overlap: match std::env::var("DS4_PREFIX_OVERLAP").as_deref() {
             Ok("1") => Some(scheduler::PrefixOverlap::default()),
             Ok("0") | Err(std::env::VarError::NotPresent) => None,
@@ -813,6 +816,7 @@ struct Active<'t, S> {
     reply: Reply,
     count: usize,
     ready: bool,
+    prefix_donor: bool,
     slice_steps: usize,
     suspend_retry: Option<(Instant, Duration)>,
 }
@@ -889,6 +893,7 @@ mod tests {
 
     struct TestSession {
         id: u32,
+        prefix: u32,
         rounds: usize,
         limit: usize,
         prefill_ticks: usize,
@@ -900,6 +905,7 @@ mod tests {
         calls: Vec<Vec<u32>>,
         // Inject requests after the first quantum of an existing request.
         arrivals: Option<(mpsc::Sender<Job>, Vec<Job>)>,
+        arrival_step: usize,
         stalled: Option<mpsc::Receiver<Result<Event, Infallible>>>,
         output_token: u32,
         prefill_ticks: usize,
@@ -913,13 +919,16 @@ mod tests {
         grace_barrier: Mutex<Option<Arc<std::sync::Barrier>>>,
         idle_calls: usize,
         idle_calls_at_start: Option<usize>,
+        close_after_step: Option<oneshot::Receiver<Result<Value>>>,
+        first_step_delay: Duration,
     }
     impl BatchEngine for TestEngine {
         type Session = TestSession;
         fn start(&mut self, ids: Vec<u32>, limit: usize, _: f32) -> Result<TestSession> {
             self.idle_calls_at_start = Some(self.idle_calls);
             Ok(TestSession {
-                id: ids[0],
+                id: *ids.last().unwrap(),
+                prefix: ids[0],
                 rounds: 0,
                 limit,
                 prefill_ticks: self.prefill_ticks,
@@ -947,6 +956,9 @@ mod tests {
         }
         fn processed(s: &TestSession) -> usize {
             s.rounds + s.reused
+        }
+        fn pending_shared_rows(&self, ids: &[u32], _: usize, donor: &TestSession) -> usize {
+            if donor.prefix == ids[0] { 16384usize.saturating_sub(self.reused) } else { 0 }
         }
         fn suspend(&mut self, s: &mut TestSession) -> Result<()> {
             assert!(s.saved.is_none());
@@ -978,10 +990,16 @@ mod tests {
         }
         fn step(&mut self, sessions: &mut [&mut TestSession]) -> Vec<Result<Step>> {
             self.calls.push(sessions.iter().map(|s| s.id).collect());
-            if let Some((tx, arrivals)) = self.arrivals.take() {
-                for job in arrivals {
-                    tx.try_send(job)
-                        .unwrap_or_else(|_| panic!("test queue full"));
+            self.close_after_step.take();
+            if self.calls.len() == 1 && !self.first_step_delay.is_zero() {
+                std::thread::sleep(self.first_step_delay);
+            }
+            if self.calls.len() == self.arrival_step.max(1) {
+                if let Some((tx, arrivals)) = self.arrivals.take() {
+                    for job in arrivals {
+                        tx.try_send(job)
+                            .unwrap_or_else(|_| panic!("test queue full"));
+                    }
                 }
             }
             if self.calls.len() == 4 {
@@ -1202,6 +1220,188 @@ mod tests {
             replies.push(reply);
         }
         (rx, replies)
+    }
+
+    fn prefix_job(id: u32, group: u32, requested: u64, tools: bool) -> (Job, oneshot::Receiver<Result<Value>>) {
+        let (mut job, rx) = job(id, 4);
+        job.input.ids = vec![group; 16385];
+        *job.input.ids.last_mut().unwrap() = id;
+        job.input.requested = Some(requested);
+        job.input.tools = tools;
+        (job, rx)
+    }
+
+    fn run_prefix_jobs(engine: &mut TestEngine, rx: mpsc::Receiver<Job>, live: usize, ms: u64) -> Metrics {
+        let (tokenizer, token) = tokenizer();
+        engine.output_token = token;
+        engine.prefill_ticks = 1;
+        let metrics = Mutex::new(Metrics {
+            prefix_wait: (ms != 0).then(|| scheduler::PrefixWait { max_ms: ms, ..Default::default() }),
+            ..Metrics::default()
+        });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        schedule(engine, &tokenizer, rx, Limits { resident: 3, live, quantum: 32 }, &metrics, runtime.handle());
+        metrics.into_inner().unwrap()
+    }
+
+    #[test]
+    fn prefix_wait_holds_high_budget_tools_through_completion_once_per_follower() {
+        let (tx, rx) = mpsc::channel(3);
+        let mut replies = vec![];
+        for id in 1..=3 {
+            let (j, reply) = prefix_job(id, 7, 64000, true);
+            tx.try_send(j).unwrap();
+            replies.push(reply);
+        }
+        drop(tx);
+        let mut e = TestEngine::default();
+        let metrics = run_prefix_jobs(&mut e, rx, 6, 10_000);
+        assert!(e.calls[..5].iter().all(|batch| batch == &[1]));
+        assert!(e.calls[5..].iter().all(|batch| batch == &[2, 3]));
+        assert_eq!(metrics.requests_started, 3);
+        let m = metrics.prefix_wait.unwrap();
+        assert_eq!((m.deferred, m.completed, m.waiting, m.bypassed), (2, 2, 0, 1));
+        for reply in replies { assert!(reply.blocking_recv().unwrap().is_ok()); }
+    }
+
+    #[test]
+    fn prefix_wait_skips_independent_warm_and_long_prose() {
+        for (group, requested, restored, bound) in [(2, 8, 0, 10000), (1, 8, 16384, 10000),
+            (1, 64000, 0, 10000), (1, 8, 0, 0)] {
+            let (tx, rx) = mpsc::channel(2);
+            let (donor, _a) = prefix_job(1, 1, requested, false);
+            let (entrant, _b) = prefix_job(2, group, 8, false);
+            tx.try_send(donor).unwrap();
+            tx.try_send(entrant).unwrap();
+            drop(tx);
+            let mut engine = TestEngine { reused: restored, ..Default::default() };
+            let m = run_prefix_jobs(&mut engine, rx, 6, bound);
+            assert_eq!(engine.calls[0], [1, 2]);
+            assert_eq!(m.prefix_wait.map(|w| w.deferred).unwrap_or(0), 0);
+        }
+        let (tx, rx) = mpsc::channel(3);
+        let mut replies = Vec::new();
+        for (id, requested) in [(1, 64000), (2, 8), (3, 8)] {
+            let (job, reply) = prefix_job(id, 7, requested, false);
+            tx.try_send(job).unwrap();
+            replies.push(reply);
+        }
+        drop(tx);
+        let mut e = TestEngine::default();
+        let m = run_prefix_jobs(&mut e, rx, 6, 10_000);
+        assert_eq!(e.calls[0], [1, 2, 3]);
+        assert_eq!(m.prefix_wait.unwrap().deferred, 0);
+    }
+
+    #[test]
+    fn prefix_wait_admits_unrelated_arrivals_past_held_requests_and_releases_on_decode() {
+        let (tx, rx) = mpsc::channel(4);
+        let mut replies = Vec::new();
+        for id in 1..=3 {
+            let (job, reply) = prefix_job(id, 1, 8, false);
+            tx.try_send(job).unwrap();
+            replies.push(reply);
+        }
+        let (independent, _reply) = prefix_job(4, 2, 8, false);
+        let mut engine = TestEngine { arrivals: Some((tx, vec![independent])), ..Default::default() };
+        // One excess live position may hold. The third matching request must
+        // run and the later independent arrival must still reach a free slot.
+        let m = run_prefix_jobs(&mut engine, rx, 4, 10_000);
+        assert_eq!(engine.calls[0], [1, 3]);
+        assert_eq!(engine.calls[1], [1, 3, 4]);
+        assert_eq!(m.peak_logical_active, 4);
+        let w = m.prefix_wait.unwrap();
+        assert_eq!((w.deferred, w.interrupted, w.completed), (1, 1, 0));
+    }
+
+    #[test]
+    fn prefix_wait_releases_on_timeout_and_cancellation() {
+        for (close, timeout) in [(0, true), (1, false), (2, false)] {
+            let (tx, rx) = mpsc::channel(2);
+            let (donor, a) = prefix_job(1, 1, 64000, true);
+            let (follower, b) = prefix_job(2, 1, 8, false);
+            tx.try_send(donor).unwrap();
+            tx.try_send(follower).unwrap();
+            drop(tx);
+            let mut replies = [Some(a), Some(b)];
+            let mut e = TestEngine {
+                close_after_step: (close != 0).then(|| replies[close - 1].take().unwrap()),
+                first_step_delay: if timeout { Duration::from_millis(8) } else { Duration::ZERO },
+                ..Default::default()
+            };
+            let m = run_prefix_jobs(&mut e, rx, 6, if timeout { 1 } else { 10_000 });
+            let w = m.prefix_wait.unwrap();
+            assert_eq!((w.deferred, w.waiting, w.completed), (1, 0, 0));
+            assert_eq!((w.timed_out, w.interrupted, w.cancelled), (u64::from(timeout), u64::from(close == 1), u64::from(close == 2)));
+            assert_eq!(m.requests_started, if close == 2 { 1 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn prefix_wait_releases_backpressured_and_suspended_donors() {
+        let (tx, rx) = mpsc::channel(2);
+        let (mut slow, _) = prefix_job(1, 1, 8, false);
+        let (send, stalled) = mpsc::channel(1);
+        slow.reply = Reply::Stream(EventChannel::new(send));
+        let (follower, _reply) = prefix_job(2, 1, 8, false);
+        tx.try_send(slow).unwrap();
+        tx.try_send(follower).unwrap();
+        drop(tx);
+        let mut e = TestEngine { stalled: Some(stalled), ..Default::default() };
+        let m = run_prefix_jobs(&mut e, rx, 6, 10_000);
+        assert!(e.calls.iter().any(|batch| batch == &[2]));
+        assert_eq!(m.prefix_wait.unwrap().interrupted, 1);
+
+        let (tx, rx) = mpsc::channel(3);
+        let mut replies = Vec::new();
+        for (id, group) in [(1, 1), (2, 1), (3, 2)] {
+            let (job, reply) = prefix_job(id, group, 8, false);
+            tx.try_send(job).unwrap();
+            replies.push(reply);
+        }
+        drop(tx);
+        let (tok, token) = tokenizer();
+        let mut e = TestEngine { output_token: token, prefill_ticks: 1,
+            store: Some(SwapStore::new(1024, 0, None).unwrap()), ..Default::default() };
+        let metrics = Mutex::new(Metrics { prefix_wait: Some(scheduler::PrefixWait { max_ms: 10_000,
+            ..Default::default() }), ..Default::default() });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        schedule(&mut e, &tok, rx, Limits { resident: 1, live: 3, quantum: 1 }, &metrics, runtime.handle());
+        let m = metrics.into_inner().unwrap();
+        assert!(m.rotations > 0);
+        let w = m.prefix_wait.unwrap();
+        assert_eq!((w.deferred, w.interrupted, w.waiting), (1, 1, 0));
+    }
+
+    #[test]
+    fn prefix_wait_releases_in_same_admission_pass_as_unrelated_decoder_resume() {
+        let (tx, rx) = mpsc::channel(6);
+        let mut replies = Vec::new();
+        for (id, output) in [(10, 16), (11, 2), (12, 2)] {
+            let (mut job, reply) = prefix_job(id, id, 16, false);
+            job.input.max_tokens = output;
+            tx.try_send(job).unwrap();
+            replies.push(reply);
+        }
+        let (donor, a) = prefix_job(1, 7, 512, false);
+        let (follower, b) = prefix_job(2, 7, 512, false);
+        replies.extend([a, b]);
+        let (tok, token) = tokenizer();
+        let mut e = TestEngine {
+            arrivals: Some((tx, vec![donor, follower])), arrival_step: 2,
+            output_token: token, prefill_ticks: 1,
+            store: Some(SwapStore::new(1024, 0, None).unwrap()), ..Default::default()
+        };
+        let metrics = Mutex::new(Metrics { prefix_wait: Some(scheduler::PrefixWait { max_ms: 10_000,
+            ..Default::default() }), ..Default::default() });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        schedule(&mut e, &tok, rx, Limits { resident: 3, live: 6, quantum: 2 }, &metrics, runtime.handle());
+        assert_eq!(e.calls[2], [1, 11, 12]);
+        // The short jobs end together. The follower initially waits for 1,
+        // then 10 resumes decode and the follower can take the third slot now.
+        assert_eq!(e.calls[3], [1, 10, 2]);
+        let w = metrics.into_inner().unwrap().prefix_wait.unwrap();
+        assert_eq!((w.deferred, w.interrupted, w.waiting), (1, 1, 0));
     }
 
     #[test]
