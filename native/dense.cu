@@ -134,9 +134,28 @@ bool free_all_devices() {
   static const bool on = [] { const char *v = std::getenv("DS4_FREE_ALL_DEVICES"); return v && v[0] == '1'; }();
   return on;
 }
+// A destructor cannot report an unknown device or an undrained reader.
+void require_retirement(cudaError_t status, const char *where) {
+  if (status != cudaSuccess) {
+    std::fprintf(stderr, "Could not retire plain CUDA memory (%s, error %d); terminating worker\n",
+                 where, int(status));
+    std::_Exit(EXIT_FAILURE);
+  }
+}
 int device_count() {
-  static const int n = [] { int c = 0; return cudaGetDeviceCount(&c) == cudaSuccess ? c : 0; }();
+  static const int n = [] {
+    int count = 0;
+    require_retirement(cudaGetDeviceCount(&count), "visible devices");
+    return count;
+  }();
   return n;
+}
+cudaError_t record_retirement(int device, cudaEvent_t *event) {
+  cudaEvent_t created;
+  auto rc = cudaEventCreateWithFlags(&created, cudaEventDisableTiming);
+  if (rc != cudaSuccess) return rc;
+  *event = created;
+  return cudaEventRecord(created, ds_capture_streams[device]);
 }
 std::mutex deferred_mutex;
 std::vector<DeferredFree> deferred[16];
@@ -168,27 +187,27 @@ void collect_deferred(int device, bool force) {
   }
   q.resize(kept);
 }
+cudaError_t collect_plain(int device, bool force) {
+  if (device < 0 || device >= 16) return cudaErrorInvalidDevice;
+  std::lock_guard<std::mutex> lock(deferred_mutex);
+  collect_deferred(device, force);
+  return deferred_error[device];
+}
 } // namespace
 
 // Pressure-only drain. The caller has synchronized every participating device.
 // New entries can still arrive, so wait on their recorded fences as well.
 extern "C" int ds_collect_plain_pressure(int device) {
-  if (device < 0 || device >= 16) return int(cudaErrorInvalidDevice);
-  std::lock_guard<std::mutex> lock(deferred_mutex);
-  collect_deferred(device, true);
-  return int(deferred_error[device]);
+  return int(collect_plain(device, true));
 }
 
 extern "C" void ds_free_collect(int device, int force) {
   if (device < 0 || device >= 16) return;
   int current;
-  if (cudaGetDevice(&current) != cudaSuccess) return;
-  if (current != device) cudaSetDevice(device);
-  {
-    std::lock_guard<std::mutex> lock(deferred_mutex);
-    collect_deferred(device, force != 0);
-  }
-  if (current != device) cudaSetDevice(current);
+  require_retirement(cudaGetDevice(&current), "collector caller");
+  if (current != device) require_retirement(cudaSetDevice(device), "collector owner");
+  collect_plain(device, force != 0);
+  if (current != device) require_retirement(cudaSetDevice(current), "restore collector caller");
 }
 
 // Opt-in scratch uses the device default memory pool. First publication waits
@@ -227,9 +246,8 @@ extern "C" int ds_free_scratch_batch(int device, void **ptrs, size_t count) {
 extern "C" void ds_free(int device, void *ptr) {
   if (!ptr) return;
   int current;
-  if (cudaGetDevice(&current) != cudaSuccess)
-    return;
-  if (current != device && cudaSetDevice(device) != cudaSuccess) return;
+  require_retirement(cudaGetDevice(&current), "caller device");
+  if (current != device) require_retirement(cudaSetDevice(device), "owner device");
   if (ds_async_transients()) {
     bool mine;
     {
@@ -265,40 +283,39 @@ extern "C" void ds_free(int device, void *ptr) {
     cudaSetDevice(current);
     return;
   }
-  cudaEvent_t done = nullptr;
-  bool deferred_ok = device >= 0 && device < 16 &&
-      cudaEventCreateWithFlags(&done, cudaEventDisableTiming) == cudaSuccess;
-  if (deferred_ok && cudaEventRecord(done, ds_stream()) != cudaSuccess) {
-    cudaGetLastError();
-    cudaEventDestroy(done);
-    deferred_ok = false;
+  require_retirement(valid_device(device), "owner index");
+  const int readers = free_all_devices() ? device_count() : 0;
+  if (free_all_devices() && device >= readers)
+    require_retirement(cudaErrorInvalidDevice, "visible owner");
+  cudaEvent_t done = nullptr, peer = nullptr;
+  // With more than two visible devices the two-event queue cannot describe
+  // all readers. Use the same checked drain as an incomplete snapshot.
+  auto status = readers > 2 ? cudaSuccess : record_retirement(device, &done);
+  if (status == cudaSuccess && readers == 2) {
+    status = cudaSetDevice(1 - device);
+    if (status == cudaSuccess) status = record_retirement(1 - device, &peer);
   }
-  cudaEvent_t peer = nullptr;
-  if (deferred_ok && free_all_devices() && device_count() == 2) {
-    const int other = 1 - device;
-    if (cudaSetDevice(other) == cudaSuccess &&
-        cudaEventCreateWithFlags(&peer, cudaEventDisableTiming) == cudaSuccess &&
-        cudaEventRecord(peer, ds_stream()) != cudaSuccess) {
-      cudaGetLastError();
-      cudaEventDestroy(peer);
-      peer = nullptr;
-    }
-    cudaSetDevice(device);
-  }
-  if (deferred_ok) {
+  if (status != cudaSuccess && cudaPeekAtLastError() == status) cudaGetLastError();
+  if (readers == 2) require_retirement(cudaSetDevice(device), "restore owner");
+  if (status == cudaSuccess && done) {
     std::lock_guard<std::mutex> lock(deferred_mutex);
     deferred[device].push_back({ptr, done, peer});
     collect_deferred(device, false);
   } else {
-    cudaGetLastError();
-    auto rc = cudaFree(ptr);
-    if (rc != cudaSuccess && device >= 0 && device < 16) {
-      std::lock_guard<std::mutex> lock(deferred_mutex);
-      remember_deferred(device, rc);
+    require_retirement(cudaDeviceSynchronize(), "drain owner");
+    for (int d = 0; d < readers; ++d) {
+      if (d == device) continue;
+      require_retirement(cudaSetDevice(d), "select reader");
+      require_retirement(cudaDeviceSynchronize(), "drain reader");
     }
+    if (readers > 1) require_retirement(cudaSetDevice(device), "restore owner after drain");
+    std::lock_guard<std::mutex> lock(deferred_mutex);
+    if (peer) remember_deferred(device, cudaEventDestroy(peer));
+    if (done) remember_deferred(device, cudaEventDestroy(done));
+    remember_deferred(device, cudaFree(ptr));
   }
   if (current != device)
-    cudaSetDevice(current);
+    require_retirement(cudaSetDevice(current), "restore caller");
 }
 extern "C" int ds_set_device(int device) {
   CUDA(cudaSetDevice(device));
@@ -425,12 +442,12 @@ extern "C" int ds_alloc_f32(int device, float **out, size_t n) {
     async_ptrs.insert(*out);
     return 0;
   }
-  ds_free_collect(device, 0);
+  CUDA(collect_plain(device, false));
   auto rc = cudaMalloc(out, n * sizeof(float));
   if (rc == cudaErrorMemoryAllocation) {
     // Deferred frees may hold the bytes: wait for them and retry once.
     cudaGetLastError();
-    ds_free_collect(device, 1);
+    CUDA(collect_plain(device, true));
     rc = cudaMalloc(out, n * sizeof(float));
   }
   if (rc != cudaSuccess) {

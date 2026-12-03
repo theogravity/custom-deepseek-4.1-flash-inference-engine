@@ -8,6 +8,7 @@
 #include <atomic>
 #include <mutex>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <new>
@@ -114,6 +115,22 @@ int recipe_gemm(dof::GemmArgs args, cudaStream_t st = nullptr, int max_ctas = 0)
 } // namespace
 
 namespace {
+// A submission may fail after an earlier copy or kernel has started. Keep
+// its buffers borrowed until a completion event is visible to the next user.
+struct PendingRecipeWork {
+    cudaStream_t stream;
+    const char *operation;
+    void joined() { operation = nullptr; }
+    ~PendingRecipeWork() {
+        if (!operation) return;
+        auto rc = cudaStreamSynchronize(stream);
+        if (rc != cudaSuccess) {
+            std::fprintf(stderr, "Could not retire %s (%d); terminating worker\n", operation, int(rc));
+            std::_Exit(EXIT_FAILURE);
+        }
+    }
+};
+
 // Group descriptors reach the device through two pinned buffers per device,
 // so the host keeps queueing groups instead of draining the stream with a
 // pageable cudaMemcpy. A buffer is rewritten only after its last copy ended.
@@ -136,8 +153,11 @@ int upload_descriptors(Job *dst_jobs, const Job *jobs, size_t job_bytes,
     int device = 0;
     CHECK(cudaGetDevice(&device));
     if (!async || device < 0 || device >= 16) {
-        CHECK(cudaMemcpy(dst_jobs, jobs, job_bytes, cudaMemcpyHostToDevice));
-        CHECK(cudaMemcpy(dst_routes, routes, route_bytes, cudaMemcpyHostToDevice));
+        // These descriptors belong to the caller. Drain even on success
+        // before it can destroy them, using the stream that runs the kernels.
+        PendingRecipeWork copies{st, "pageable recipe descriptor copies"};
+        CHECK(cudaMemcpyAsync(dst_jobs, jobs, job_bytes, cudaMemcpyHostToDevice, st));
+        CHECK(cudaMemcpyAsync(dst_routes, routes, route_bytes, cudaMemcpyHostToDevice, st));
         return 0;
     }
     DescriptorStage &stage = descriptor_stages[device];
@@ -157,9 +177,11 @@ int upload_descriptors(Job *dst_jobs, const Job *jobs, size_t job_bytes,
     }
     std::memcpy(stage.host[i], jobs, job_bytes);
     std::memcpy(stage.host[i] + job_bytes, routes, route_bytes);
+    PendingRecipeWork copies{st, "recipe descriptor copies"};
     CHECK(cudaMemcpyAsync(dst_jobs, stage.host[i], job_bytes, cudaMemcpyHostToDevice, st));
     CHECK(cudaMemcpyAsync(dst_routes, stage.host[i] + job_bytes, route_bytes, cudaMemcpyHostToDevice, st));
     CHECK(cudaEventRecord(stage.done[i], st));
+    copies.joined();
     return 0;
 }
 } // namespace
@@ -394,6 +416,7 @@ extern "C" int ds_recipe_group_cold(ColdStream *c, const Job *jobs, int nj, cons
     CHECK(cudaEventRecord(c->ready, ds_stream()));
     CHECK(cudaStreamWaitEvent(c->stream, c->ready, 0));
     if (staged > 0) CHECK(cudaStreamWaitEvent(c->stream, c->copied, 0));
+    PendingRecipeWork group{c->stream, "cold recipe kernels"};
     int status = recipe_group<intermediate>(&c->scratch, &c->capacity, jobs, nj, routes, rows, x, x_half, weighted,
                                             c->stream, max_ctas);
     if (status) return status;
@@ -406,6 +429,7 @@ extern "C" int ds_recipe_group_cold(ColdStream *c, const Job *jobs, int nj, cons
     }
     CHECK(cudaEventRecord(c->done, c->stream));
     CHECK(cudaStreamWaitEvent(ds_stream(), c->done, 0));
+    group.joined();
     return 0;
 }
 

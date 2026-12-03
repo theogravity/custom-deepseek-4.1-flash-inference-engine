@@ -35,11 +35,11 @@ inline int attention_error(cudaError_t status, const char *call, int line) {
 struct Buffer {
     void *ptr = nullptr;
     size_t capacity = 0;
-    cudaEvent_t flash_copied = nullptr, flash_done = nullptr;
+    cudaEvent_t flash_copied = nullptr, flash_dst_ready = nullptr;
     ~Buffer() {
         if (ptr) cudaFree(ptr);
         if (flash_copied) cudaEventDestroy(flash_copied);
-        if (flash_done) cudaEventDestroy(flash_done);
+        if (flash_dst_ready) cudaEventDestroy(flash_dst_ready);
     }
 
     cudaError_t grow(size_t bytes, size_t preserve = 0, bool exact = false, int *malloc_oom = nullptr) {
@@ -704,9 +704,6 @@ extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *que
     }
     return 0;
 }
-// Copy the built pages from the owner's workspace into the peer's, on the
-// owner's stream after the pages were built. `done` gates reuse of the peer
-// workspace: the owner stream waits for the peer's previous heads first.
 extern "C" size_t ds4_attn_flash_page_bytes(int rows) {
     return size_t((rows + 1 + 63) / 64) * flash_page * flash_record;
 }
@@ -718,7 +715,13 @@ extern "C" int ds4_attn_flash_mirror(int dst_dev, void *dst_scratch, int src_dev
     TRY(cudaSetDevice(dst_dev));
     auto *dst = static_cast<Buffer *>(dst_scratch);
     TRY(dst->grow(w.layout.used));
+    // Picks and new page stores come from the peer's shared scratch pool.
+    // Their previous use can be later than the last attention launch.
+    if (!dst->flash_dst_ready)
+        TRY(cudaEventCreateWithFlags(&dst->flash_dst_ready, cudaEventDisableTiming));
+    TRY(cudaEventRecord(dst->flash_dst_ready, ds_stream()));
     TRY(cudaSetDevice(src_dev));
+    TRY(cudaStreamWaitEvent(ds_stream(), dst->flash_dst_ready, 0));
     if (peer_done) TRY(cudaStreamWaitEvent(ds_stream(), peer_done, 0));
     auto *src = static_cast<Buffer *>(const_cast<void *>(src_scratch));
     if (store) {
@@ -738,11 +741,6 @@ extern "C" int ds4_attn_flash_mirror(int dst_dev, void *dst_scratch, int src_dev
         TRY(cudaMemcpyPeerAsync(dst_picks, dst_dev, src_picks, src_dev, size_t(batch) * width * sizeof(int), ds_stream()));
     return 0;
 }
-// Peer half of a head-parallel prompt chunk, queued behind the owner's pages.
-// Owner stream: wait for the peer's previous heads (they read the peer
-// workspace), copy pages and picks into it, record `copied`. Peer stream: wait
-// for `copied`, run its heads, record `done`. The peer workspace and its
-// pick buffer are persistent; queued copies only write them.
 // A partial mirror or heads launch can leave writes on the owner and reads
 // on the peer even when recording the completion event failed.
 extern "C" void ds4_attn_drain_pair(int owner, int peer) {
@@ -771,24 +769,17 @@ extern "C" int ds4_attn_flash_peer_rot(int dev, void *scratch, int peer, void *p
         int pos, int batch, int compressed_rows, const int *picks, int *peer_picks, int width,
         const float *queries, const float *sink, float *out, int nheads, const float *freqs, bool q_b16, bool o_b16, uint8_t *store, int mirrored) {
     auto &copied = static_cast<Buffer *>(scratch)->flash_copied;
-    auto &done = static_cast<Buffer *>(peer_scratch)->flash_done;
     if (dev < 0 || dev >= 16 || peer < 0 || peer >= 16) return int(cudaErrorInvalidDevice);
     TRY(cudaSetDevice(dev));
     if (!copied) TRY(cudaEventCreateWithFlags(&copied, cudaEventDisableTiming));
-    TRY(cudaSetDevice(peer));
-    if (!done) {
-        TRY(cudaEventCreateWithFlags(&done, cudaEventDisableTiming));
-        TRY(cudaEventRecord(done, ds_stream()));
-    }
     if (int e = ds4_attn_flash_mirror(peer, peer_scratch, dev, scratch, pos, batch, compressed_rows, width,
-                                      nheads, done, peer_picks, picks, store, mirrored)) return e;
+                                      nheads, nullptr, peer_picks, picks, store, mirrored)) return e;
     TRY(cudaSetDevice(dev));
     TRY(cudaEventRecord(copied, ds_stream()));
     TRY(cudaSetDevice(peer));
     TRY(cudaStreamWaitEvent(ds_stream(), copied, 0));
     if (int e = ds4_attn_flash_heads_rot(peer, peer_scratch, queries, pos, batch, compressed_rows,
                                          width ? peer_picks : nullptr, width, sink, out, nheads, freqs, q_b16, o_b16, store)) return e;
-    TRY(cudaEventRecord(done, ds_stream()));
     TRY(cudaSetDevice(dev));
     return 0;
 }

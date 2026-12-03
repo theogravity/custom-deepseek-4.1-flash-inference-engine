@@ -1,6 +1,7 @@
 // Model-free host fault injection against the recipe-prefill native archive.
 // Run tests/run_moe_pressure.sh PATH/TO/libds4.a. No device is opened.
 #include "../native/cpuexp.cu" // initialize its publisher without starting the CPU runtime
+#include "../native/moe_types.cuh"
 #include <cassert>
 #include <cstdlib>
 #include <sys/wait.h>
@@ -10,6 +11,7 @@
 #include <utility>
 
 extern "C" void ds_free(int device, void *ptr);
+extern "C" int ds_collect_plain_pressure(int device);
 extern "C" int ds_slot_pool_release(int device, const int *devices, int count, size_t *free);
 extern "C" int ds_alloc_f32(int, float **, size_t);
 extern "C" int ds_slot_alloc(int, void **, size_t);
@@ -35,8 +37,16 @@ extern "C" int ds_moe_peer_prepare(PeerEvents *, int, const void *, size_t, size
 extern "C" int ds_moe_peer_routes(PeerEvents *, const float *, size_t, float **);
 extern "C" int ds_moe_peer_stage_early(PeerEvents *, const void *, size_t);
 extern "C" int ds_moe_peer_stage_bytes(PeerEvents *, const void *, size_t, size_t, void **, float **);
+struct ColdStream;
+extern "C" int ds_cold_stream_create(int, ColdStream **);
+extern "C" void ds_cold_stream_destroy(ColdStream *);
+extern "C" size_t ds_recipe_scratch_bytes(int, int, bool);
+extern "C" int ds_cold_scratch_prepare(ColdStream *, size_t);
+extern "C" int ds_recipe_group_cold(ColdStream *, const Job *, int, const RoutedRow *, int,
+                                     const void *, int, float *, int, int);
 
 namespace mock {
+std::vector<int> *mirror_copy_clocks = nullptr;
 cudaError_t pending[2] = {};
 bool reject_pool = false, reject_publication = false;
 int device = 0, allocation = 0, fail = -1, transfers = 0, launches = 0, drains = 0;
@@ -50,20 +60,24 @@ int join_waits = 0, mailbox_ops = 0, event_drains = 0;
 std::unordered_map<void *, int> owners;
 std::unordered_map<void *, int> ready;
 int clocks[2] = {};
+int reject_switch_to = -1, switch_countdown = 0, reject_record_on = -1, reject_drain_on = -1;
+int pending_event_on = -1, drained_devices = 0, required_drains = 0, visible_devices = 2;
+void *watched_plain = nullptr;
 cudaStream_t launching = nullptr;
+bool recipe_copies = false, check_pageable_copies = false, fail_recipe_launch = false;
 int &clock(cudaStream_t stream) { return stream ? ready[stream] : clocks[device]; }
 cudaError_t alloc(void **ptr, size_t size) {
     if (++allocation == fail) return cudaErrorMemoryAllocation;
     *ptr = malloc(size); assert(*ptr); owners[*ptr] = device; return cudaSuccess;
 }
-cudaError_t release(void *ptr) {
-    if (ptr) { assert(owners.at(ptr) == device); owners.erase(ptr); ready.erase(ptr); free(ptr); }
+cudaError_t release(void *ptr, bool device_owned = true) {
+    if (ptr) { assert(!device_owned || owners.at(ptr) == device); assert(owners.erase(ptr)); ready.erase(ptr); free(ptr); }
     return cudaSuccess;
 }
 }
 
 extern "C" {
-cudaError_t __wrap_cudaGetDeviceCount(int *count) { *count = 2; return cudaSuccess; }
+cudaError_t __wrap_cudaGetDeviceCount(int *count) { *count = mock::visible_devices; return cudaSuccess; }
 cudaError_t __wrap_cudaDeviceGetDefaultMemPool(cudaMemPool_t *out, int) { *out = nullptr; return cudaSuccess; }
 cudaError_t __wrap_cudaMallocFromPoolAsync(void **out, size_t bytes, cudaMemPool_t, cudaStream_t) {
     if (mock::reject_pool) return mock::pending[mock::device] = cudaErrorMemoryAllocation;
@@ -74,7 +88,10 @@ cudaError_t __wrap_cudaFreeAsync(void *ptr, cudaStream_t) {
     assert(!mock::pool_idle); mock::pool_idle = ptr; return cudaSuccess;
 }
 cudaError_t __wrap_cudaGetDevice(int *out) { *out = mock::device; return cudaSuccess; }
-cudaError_t __wrap_cudaSetDevice(int dev) { mock::device = dev; return cudaSuccess; }
+cudaError_t __wrap_cudaSetDevice(int dev) {
+    if (mock::reject_switch_to == dev && --mock::switch_countdown == 0) return cudaErrorInvalidDevice;
+    mock::device = dev; return cudaSuccess;
+}
 cudaError_t __wrap_cudaDeviceCanAccessPeer(int *out, int, int) { *out = 1; return cudaSuccess; }
 cudaError_t __wrap_cudaDeviceEnablePeerAccess(int, unsigned) { return cudaSuccess; }
 cudaError_t __wrap_cudaPeekAtLastError() { return mock::pending[mock::device]; }
@@ -87,18 +104,25 @@ cudaError_t __wrap_cudaMemPoolSetAttribute(cudaMemPool_t, cudaMemPoolAttr, void 
 cudaError_t __wrap_cudaMemPoolSetAccess(cudaMemPool_t, const cudaMemAccessDesc *, size_t) { return cudaSuccess; }
 cudaError_t __wrap_cudaMalloc(void **out, size_t size) { return mock::alloc(out, size); }
 cudaError_t __wrap_cudaFree(void *v) {
+    if (v && v == mock::watched_plain) {
+        assert((mock::drained_devices & mock::required_drains) == mock::required_drains);
+        mock::watched_plain = nullptr;
+    }
     mock::release(v); return mock::fail_free ? cudaErrorInvalidValue : cudaSuccess;
 }
 cudaError_t __wrap_cudaHostAlloc(void **out, size_t size, unsigned) { return mock::alloc(out, size); }
 cudaError_t __wrap_cudaFreeHost(void *v) { return mock::release(v); }
 cudaError_t __wrap_cudaMemset(void *out, int value, size_t n) { memset(out, value, n); return cudaSuccess; }
 cudaError_t __wrap_cudaEventCreateWithFlags(cudaEvent_t *e, unsigned) { return mock::alloc((void **)e, 1); }
-cudaError_t __wrap_cudaEventDestroy(cudaEvent_t e) { return mock::release(e); }
+cudaError_t __wrap_cudaEventDestroy(cudaEvent_t e) { return mock::release(e, false); }
 cudaError_t __wrap_cudaStreamCreateWithFlags(cudaStream_t *s, unsigned) { return mock::alloc((void **)s, 1); }
 cudaError_t __wrap_cudaStreamDestroy(cudaStream_t s) { return mock::release(s); }
-cudaError_t __wrap_cudaEventQuery(cudaEvent_t) { return cudaSuccess; }
+cudaError_t __wrap_cudaEventQuery(cudaEvent_t e) {
+    return mock::owners.at(e) == mock::pending_event_on ? cudaErrorNotReady : cudaSuccess;
+}
 cudaError_t __wrap_cudaEventSynchronize(cudaEvent_t) { ++mock::event_drains; return cudaSuccess; }
 cudaError_t __wrap_cudaEventRecord(cudaEvent_t e, cudaStream_t s) {
+    if (mock::device == mock::reject_record_on) return cudaErrorInvalidResourceHandle;
     if (mock::track_copies && s == mock::transfer_stream && mock::copy_attempt == mock::fail_record) return cudaErrorInvalidValue;
     if (mock::fail_join && e == publishers[0].join) return cudaErrorInvalidValue;
     assert(mock::owners.at(e) == mock::device); mock::ready[e] = mock::clock(s); return cudaSuccess;
@@ -107,7 +131,12 @@ cudaError_t __wrap_cudaStreamWaitEvent(cudaStream_t s, cudaEvent_t e, unsigned) 
     if (e == publishers[0].join) ++mock::join_waits;
     mock::clock(s) = std::max(mock::clock(s), mock::ready[e]); return cudaSuccess;
 }
-cudaError_t __wrap_cudaDeviceSynchronize() { ++mock::drains; return cudaSuccess; }
+cudaError_t __wrap_cudaDeviceSynchronize() {
+    ++mock::drains;
+    if (mock::device == mock::reject_drain_on) return cudaErrorUnknown;
+    mock::drained_devices |= 1 << mock::device;
+    return cudaSuccess;
+}
 cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t stream) {
     ++mock::drains;
     if (mock::reject_publication) return cudaErrorMemoryAllocation;
@@ -118,8 +147,12 @@ cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t stream) {
     }
     return cudaSuccess;
 }
-cudaError_t __wrap_cudaMemcpyPeerAsync(void *dst, int, const void *, int, size_t, cudaStream_t stream) {
+cudaError_t __wrap_cudaMemcpyPeerAsync(void *dst, int, const void *, int src_dev, size_t, cudaStream_t stream) {
     ++mock::transfers;
+    if (mock::mirror_copy_clocks) {
+        assert(mock::device == src_dev && stream == nullptr);
+        mock::mirror_copy_clocks->push_back(mock::clock(stream));
+    }
     if (mock::track_copies) {
         mock::transfer_stream = stream;
         if (++mock::copy_attempt == mock::fail_copy) return cudaErrorInvalidValue;
@@ -130,7 +163,14 @@ cudaError_t __wrap_cudaMemcpyPeerAsync(void *dst, int, const void *, int, size_t
 cudaError_t __wrap_cudaMemcpy2DAsync(void *, size_t, const void *, size_t, size_t, size_t, cudaMemcpyKind, cudaStream_t) {
     return cudaSuccess;
 }
-cudaError_t __wrap_cudaMemcpyAsync(void *, const void *, size_t, cudaMemcpyKind, cudaStream_t) { return cudaSuccess; }
+cudaError_t __wrap_cudaMemcpyAsync(void *dst, const void *, size_t, cudaMemcpyKind, cudaStream_t stream) {
+    if (mock::recipe_copies) {
+        mock::transfer_stream = stream;
+        if (++mock::copy_attempt == mock::fail_copy) return cudaErrorInvalidValue;
+        mock::writes.push_back(static_cast<unsigned char *>(dst));
+    }
+    return cudaSuccess;
+}
 
 unsigned __wrap___cudaPushCallConfiguration(dim3, dim3, size_t, cudaStream_t s) {
     mock::launching = s; return 0;
@@ -141,6 +181,11 @@ cudaError_t __wrap___cudaPopCallConfiguration(dim3 *grid, dim3 *block, size_t *s
 cudaError_t __wrap___cudaGetKernel(cudaKernel_t *k, const void *) { *k = nullptr; return cudaSuccess; }
 cudaError_t __wrap___cudaLaunchKernel(cudaKernel_t, dim3, dim3, void **, size_t, cudaStream_t s) {
     ++mock::launches;
+    if (mock::fail_recipe_launch) {
+        assert(mock::transfer_stream == s);
+        if (mock::check_pageable_copies) assert(mock::writes.empty());
+        mock::pending[mock::device] = cudaErrorInvalidConfiguration;
+    }
     // dev_jobs is deliberately delayed. Any subsequent table landing on
     // either main stream must see its completion. The slower input publisher
     // can continue on the side stream independently.
@@ -148,6 +193,76 @@ cudaError_t __wrap___cudaLaunchKernel(cudaKernel_t, dim3, dim3, void **, size_t,
     mock::clock(s) += mock::launches == 1 ? 40 : 80;
     return cudaSuccess;
 }
+}
+
+static void plain_retirement() {
+    using namespace mock;
+    auto pointer_on_owner = [] {
+        device = 0;
+        assert(alloc(&watched_plain, 16) == cudaSuccess);
+        device = 1; // Caller must regain its context on success and on fallback.
+        drained_devices = required_drains = 0;
+        return watched_plain;
+    };
+    auto more_readers = fork();
+    assert(more_readers >= 0);
+    if (more_readers == 0) {
+        auto ptr = pointer_on_owner();
+        visible_devices = 3;
+        required_drains = 7;
+        ds_free(0, ptr);
+        assert(!watched_plain && owners.empty() && device == 1);
+        std::_Exit(0);
+    }
+    int child_status = 0;
+    assert(waitpid(more_readers, &child_status, 0) == more_readers && WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
+    for (int event_device : {0, 1}) {
+        auto ptr = pointer_on_owner();
+        pending_event_on = event_device;
+        ds_free(0, ptr);
+        assert(watched_plain == ptr && device == 1 && drained_devices == 0);
+        pending_event_on = -1;
+        device = 0;
+        assert(ds_collect_plain_pressure(0) == 0);
+        assert(!watched_plain && owners.empty());
+    }
+    for (int fault = 0; fault < 5; ++fault) {
+        auto ptr = pointer_on_owner();
+        required_drains = 3;
+        if (fault < 2) fail = allocation + fault + 1; // Owner or peer event allocation.
+        else if (fault < 4) reject_record_on = fault - 2;
+        else { reject_switch_to = 1; switch_countdown = 1; }
+        ds_free(0, ptr);
+        assert(!watched_plain && owners.empty() && device == 1);
+        fail = reject_record_on = reject_switch_to = -1;
+    }
+    for (int fault = 0; fault < 4; ++fault) {
+        auto child = fork();
+        assert(child >= 0);
+        if (child == 0) {
+            auto ptr = pointer_on_owner();
+            if (fault < 2) {
+                fail = allocation + 2;
+                reject_drain_on = fault;
+                required_drains = 3;
+            } else {
+                reject_switch_to = fault == 2 ? 0 : 1;
+                switch_countdown = 2; // Restore after the peer fence or restore caller.
+            }
+            ds_free(0, ptr);
+            std::_Exit(42);
+        }
+        int status = 0;
+        assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == EXIT_FAILURE);
+    }
+    // Failure while collecting an already fenced pointer is reported by the next allocation.
+    auto ptr = pointer_on_owner();
+    fail_free = true;
+    ds_free(0, ptr);
+    fail_free = false;
+    float *next = nullptr;
+    assert(ds_alloc_f32(0, &next, 8) == -1 && !next && !watched_plain && owners.empty());
+    assert(ds_collect_plain_pressure(0) == int(cudaErrorInvalidValue));
 }
 
 static void pooled_collect_errors() {
@@ -195,7 +310,119 @@ static void pooled_collect_errors() {
     assert(release(ptr) == cudaSuccess);
 }
 
+static void cold_recipe_errors() {
+    using namespace mock;
+    float x = 0;
+    Job job{nullptr, 0, 1};
+    RoutedRow row{nullptr, 0, 0, 1.f};
+    const size_t bytes = ds_recipe_scratch_bytes(1, 1, false);
+    std::vector<char> storage(bytes);
+    void *scratch = storage.data();
+    size_t capacity = bytes;
+    clocks[0] = 17;
+    recipe_copies = track_copies = true;
+    const char *async_meta = std::getenv("DS4_RECIPE_ASYNC_META");
+    check_pageable_copies = async_meta && async_meta[0] == '0';
+    // After a failed second copy or failed pinned-slab event record, the
+    // default stream must have finished reading any borrowed host storage.
+    for (bool record : {false, true}) {
+        if (record && check_pageable_copies) continue;
+        copy_attempt = 0;
+        fail_copy = record ? -1 : 2;
+        fail_record = record ? 2 : -1;
+        const int before = drains;
+        assert(ds_recipe_group(&scratch, &capacity, &job, 1, &row, 1, &x, 0, &x) == cudaErrorInvalidValue);
+        assert(copy_attempt == 2 && drains == before + 1 && writes.empty());
+    }
+    fail_copy = fail_record = -1;
+    ColdStream *cold = nullptr;
+    assert(ds_cold_stream_create(0, &cold) == 0);
+    assert(ds_cold_scratch_prepare(cold, bytes) == 0);
+    const int before = drains;
+    copy_attempt = 0;
+    fail_recipe_launch = true;
+    assert(ds_recipe_group_cold(cold, &job, 1, &row, 1, &x, 0, &x, 1, 0) == cudaErrorInvalidConfiguration);
+    assert(copy_attempt == 2 && launches == 1 && transfer_stream != nullptr);
+    assert(drains == before + 1 + int(check_pageable_copies) && writes.empty());
+    ds_cold_stream_destroy(cold);
+
+    // An unconfirmed drain cannot release the borrowed host descriptors.
+    pid_t child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+        copy_attempt = 0;
+        fail_copy = 2;
+        fail_drain = true;
+        ds_recipe_group(&scratch, &capacity, &job, 1, &row, 1, &x, 0, &x);
+        std::_Exit(42);
+    }
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == EXIT_FAILURE);
+}
+
+#ifdef TEST_FLASH_MIRROR
+extern "C" void *ds4_attn_buffer_new();
+extern "C" void ds4_attn_buffer_free(int, void *);
+extern "C" int ds4_attn_prepare_buffer(int, void *, size_t, size_t, int *);
+extern "C" size_t ds4_attn_flash_bytes_heads(int, int, int, int, int);
+extern "C" size_t ds4_attn_flash_page_bytes(int);
+extern "C" int ds4_attn_flash_mirror(int, void *, int, const void *, int, int, int, int,
+                                     int, cudaEvent_t, int *, const int *, unsigned char *, int);
+
+static void flash_mirror_ordering() {
+    using namespace mock;
+    constexpr int owner = 0, peer = 1, rows = 1, width = 1, heads = 32;
+    auto *source = ds4_attn_buffer_new();
+    auto *destination = ds4_attn_buffer_new();
+    assert(source && destination);
+    int oom = 0, source_pick = 0, peer_pick = 0;
+    auto bytes = ds4_attn_flash_bytes_heads(0, rows, rows, width, heads);
+    assert(ds4_attn_prepare_buffer(owner, source, bytes, 0, &oom) == 0);
+    assert(ds4_attn_prepare_buffer(peer, destination, bytes, 0, &oom) == 0);
+    std::vector<unsigned char> store(ds4_attn_flash_page_bytes(rows));
+    std::vector<int> observed;
+    mirror_copy_clocks = &observed;
+    auto mirror = [&](unsigned char *page_store) {
+        return ds4_attn_flash_mirror(peer, destination, owner, source, 0, rows, rows, width,
+                                     heads, nullptr, &peer_pick, &source_pick, page_store, 0);
+    };
+    clocks[peer] = 4;
+    assert(mirror(nullptr) == 0);
+    assert((observed == std::vector<int>{4, 4})); // workspace and picks
+
+    // Another peer operation uses a returned scratch buffer after the first
+    // mirror. Every owner-issued copy must observe that later use.
+    clocks[peer] = 19;
+    observed.clear();
+    assert(mirror(store.data()) == 0);
+    assert((observed == std::vector<int>{19, 19, 19})); // window, page store, picks
+
+    clocks[peer] = 36;
+    observed.clear();
+    reject_record_on = peer;
+    assert(mirror(store.data()) == cudaErrorInvalidResourceHandle && observed.empty());
+    reject_record_on = -1;
+    assert(mirror(store.data()) == 0);
+    assert((observed == std::vector<int>{36, 36, 36}));
+    mirror_copy_clocks = nullptr;
+    ds4_attn_buffer_free(peer, destination);
+    ds4_attn_buffer_free(owner, source);
+    assert(owners.empty());
+}
+#endif
+
 int main(int argc, char **argv) {
+#ifdef TEST_FLASH_MIRROR
+    if (argc > 1 && std::strcmp(argv[1], "flash-mirror") == 0) {
+        flash_mirror_ordering();
+        return 0;
+    }
+#endif
+    if (argc > 1 && std::strcmp(argv[1], "plain-retirement") == 0) {
+        plain_retirement();
+        return 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "cold-recipe") == 0) { cold_recipe_errors(); return 0; }
     if (argc > 1 && std::strcmp(argv[1], "slot-pressure") == 0) {
         using namespace mock;
         // Stream initialization is cached by call_once. A setup OOM must

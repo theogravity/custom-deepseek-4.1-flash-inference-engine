@@ -200,7 +200,7 @@ fn preload_rank(
                 if !preload_fits(cache.resident_bytes, capacity, free) {
                     return Ok(loaded);
                 }
-                let slot = match cache.upload_slot(weights, key, capacity, 0) {
+                let slot = match cache.upload_slot(weights, key, capacity, 0, false) {
                     Ok(slot) => slot,
                     Err(e) if e.is::<SlotExhausted>() => {
                         return Ok(loaded)

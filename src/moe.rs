@@ -1016,10 +1016,8 @@ struct DeviceCache {
     stage_rank_weights: bool,
     #[cfg(feature = "recipe-prefill")]
     upload_workspace: *mut c_void,
-    // Pinned double buffer for full-slot uploads during prompts and whether
-    // the current group may use it (`DS4_STAGE_FULL`, wide prompt batches).
+    // Pinned double buffer for full-slot uploads during wide prompt groups.
     full_uploads: *mut c_void,
-    stage_full: bool,
     // Side stream (+ its own scratch) for the pinned cold experts of prompt groups.
     cold_stream: *mut c_void,
     // `DS4_CPU_EXPERTS`: cold experts being copied into slots on a side
@@ -1092,7 +1090,6 @@ impl DeviceCache {
             #[cfg(feature = "recipe-prefill")]
             upload_workspace: ptr::null_mut(),
             full_uploads: ptr::null_mut(),
-            stage_full: false,
             cold_stream: ptr::null_mut(),
             promote_stream: ptr::null_mut(),
             promoting: Vec::new(),
@@ -1779,9 +1776,20 @@ impl DeviceCache {
         capacity: usize,
         group_start: u64,
     ) -> Result<usize> {
+        self.acquire_for_group(weights, key, capacity, group_start, false)
+    }
+
+    fn acquire_for_group(
+        &mut self,
+        weights: &Weights,
+        key: Key,
+        capacity: usize,
+        group_start: u64,
+        stage_prompt_weights: bool,
+    ) -> Result<usize> {
         // Cold experts of the static plan: wide prompt groups read them from
         // pinned host memory over PCIe instead of uploading them into a slot.
-        if key.2 == SlotFormat::Full && self.stage_full && cold_prompt() {
+        if key.2 == SlotFormat::Full && stage_prompt_weights && cold_prompt() {
             if let Some(&pinned) = cold_experts().get(&key) {
                 crate::runtime::phase::count(crate::runtime::phase::COLD_HITS);
                 return Ok(pinned);
@@ -1793,7 +1801,7 @@ impl DeviceCache {
         if let Some(slot) = self.touch(key, stamp) {
             return Ok(slot);
         }
-        let pending = self.upload_slot(weights, key, capacity, group_start)?;
+        let pending = self.upload_slot(weights, key, capacity, group_start, stage_prompt_weights)?;
         self.publish_slot(key, pending.ptr as usize, stamp, Self::mirror_slot)?;
         self.resident_bytes += key.2.bytes();
         if key.2 != SlotFormat::Full {
@@ -1810,6 +1818,7 @@ impl DeviceCache {
         key: Key,
         capacity: usize,
         group_start: u64,
+        stage_prompt_weights: bool,
     ) -> Result<PendingSlot> {
         // Check all sizes before passing mmap pointers over FFI.
         let parts = checkpoint_parts(weights, key)?;
@@ -1842,7 +1851,7 @@ impl DeviceCache {
         // Wide prompt groups: pull the expert's pages into the page cache with
         // parallel preads first, so the upload does not read NVMe serially.
         #[cfg(feature = "recipe-prefill")]
-        if key.2 == SlotFormat::Full && self.stage_full && full_pread() {
+        if key.2 == SlotFormat::Full && stage_prompt_weights && full_pread() {
             tp2::warm_expert(weights, &parts);
         }
         let status = match key.2 {
@@ -1877,7 +1886,7 @@ impl DeviceCache {
                 let src = cold_experts()[&key] as *const c_void;
                 ds_moe_copy_h2d_async(slot, src, slot_bytes)
             },
-            SlotFormat::Full if self.stage_full && stage_full() => unsafe {
+            SlotFormat::Full if stage_prompt_weights && stage_full() => unsafe {
                 let mut slab = ptr::null_mut();
                 let t = crate::runtime::phase::start();
                 let status = ds_moe_stage_full_begin(&mut self.full_uploads, &mut slab);
@@ -2796,7 +2805,6 @@ fn launch_cold_rows(
     x_half: i32,
     out: *mut f32,
 ) -> Result<()> {
-    device.stage_full = true;
     let group_start = device.clock;
     let mut capacity = None;
     let mut ring: Vec<(usize, Vec<Job>, Vec<RoutedRow>)> = Vec::new();
@@ -2818,7 +2826,7 @@ fn launch_cold_rows(
                         c
                     }
                 };
-                device.acquire(weights, key, cap, group_start)?
+                device.acquire_for_group(weights, key, cap, group_start, true)?
             }
         };
         let (jobs_out, rows_out) = if pinned.is_some() {
@@ -2920,7 +2928,6 @@ fn launch_cold_rows(
         device.scratch = scratch as usize;
         cuda(status)?;
     }
-    device.stage_full = false;
     Ok(())
 }
 
@@ -4640,8 +4647,6 @@ impl Dispatch<'_> {
         let mut cold: Vec<(usize, Vec<Job>, Vec<RoutedRow>)> = Vec::new();
         let recipe = self.recipe_eligible && device.recipe_prefill;
         let job_size = if recipe { 128 } else { 16 };
-        // Wide prompt groups upload their misses through the pinned stager.
-        device.stage_full = recipe;
         let split_cold = recipe && cold_prompt() && !cold_experts().is_empty();
         let group_start = device.clock;
         let mut begin = 0;
@@ -4650,7 +4655,7 @@ impl Dispatch<'_> {
             let expert = routes[begin].expert;
             let count = routes[begin..].partition_point(|r| r.expert == expert);
             let key = self.layer.full(expert);
-            let slot = device.acquire(self.weights, key, capacity, group_start)?;
+            let slot = device.acquire_for_group(self.weights, key, capacity, group_start, recipe)?;
             let is_cold = split_cold && cold_experts().contains_key(&key);
             if is_cold {
                 cold.push((slot, Vec::new(), Vec::new()));
@@ -4735,7 +4740,6 @@ impl Dispatch<'_> {
                 })?;
             }
             if jobs.is_empty() {
-                device.stage_full = false;
                 return Ok(());
             }
         }
@@ -4796,7 +4800,6 @@ impl Dispatch<'_> {
             )
         };
         device.scratch = scratch as usize;
-        device.stage_full = false;
         cuda(status)
     }
 
