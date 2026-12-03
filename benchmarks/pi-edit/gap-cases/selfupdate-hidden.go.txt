@@ -1,0 +1,19 @@
+package selfupdate
+
+import "testing"
+
+func TestAdditionalCases(t *testing.T) {
+	t.Setenv("TMPDIR", "/var/scratch/work")
+	for path, want := range map[string]bool{
+		"/var/scratch/work/bin/tool":         true,
+		"/var/scratch/workspace/app":         false,
+		"/var/scratch/work/../permanent/app": false,
+		"/build/go-build1c2d/cache/exe/app":  true,
+		"/opt/my-go-build101/bin/app":        false,
+		"/opt/tools/go-build102":             false,
+	} {
+		if got := isGoRunPath(path); got != want {
+			t.Errorf("isGoRunPath(%q) = %t, want %t", path, got, want)
+		}
+	}
+}

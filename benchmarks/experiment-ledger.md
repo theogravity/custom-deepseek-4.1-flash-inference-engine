@@ -6,6 +6,13 @@ Early runs generally used two RTX PRO 6000 cards at 375 W, six measured code-edi
 
 Acceptance rule (from 2026-11-27): keep a change that gains on some metrics and is flat (inside the control spread) on the rest; reject only if it is net-flat or something regresses beyond noise. Always bracket a candidate with controls from the same session: this host drifted ~3.5% within one evening.
 
+## Round 45 idle prefill during agent tool calls (2026-12-02)
+
+| Experiment | Measurements | Decision |
+|---|---|---|
+| Measure natural tool delays beyond the 32,768-token cap | Nine graded Pi sessions completed 69 matched tool returns across three Go tasks. Of 18 long returns meeting the generation threshold, three exceeded the 200 ms grace period. An ordinary session left 23 ms after grace. Two deliberately long-context sessions with cold Go build caches left 4.10 and 4.06 s. | Replay those builds and the third clean build as a below-threshold control. The share of ordinary production traffic with similar gaps remains unmeasured. [Natural tool timings](results/agents/round45-tool-gaps.json) |
+| Raise the idle-prefill cap to 65,536 on the round 43 image | The flag-parser tool return improved from 1.886/1.876 s to 0.676 s, restoring 61,440 tokens instead of 49,152. The changed file write differed by one comment and both versions passed the public and held-out tests. A later shell call also differed. Self-update still restored 49,152 after 10,368 idle rows. In three waves of six unrelated foreground requests, p95 was 717 ms versus 492/466 ms. The two production controls agreed on all 35 frozen model responses and all 18 probes. | Keep the 32,768 cap and round 43 checkpoint. [Results and checkpoint lookup analysis](reports/idle-prefill-round45.md) · [Frozen replay and write grading](results/agents/round45-cap-replay.json) |
+
 ## Round 44 expert placement (2026-12-02)
 
 | Experiment | Six-client measurements on the round 43 release image | Decision |
@@ -20,7 +27,7 @@ Across the two GPUs, the diagnostic runs recorded 73,041 warm essay slot fills w
 | Experiment revisited | New evidence | Decision |
 |---|---|---|
 | Static expert placement for a mix of coding and essays | A 2% essay weighting replaces 448 of 4,900 cold experts with the same pinned-slot count per GPU. In replay, essay decode routes to cold experts fell from 25.29% to 6.92%. Short-coding routes rose from 0.17% to 0.24%. Historical 50% weighting lost 5.5% on six-client edits with all 18 measured outputs matching. | Selected for the round 44 GPU comparison above. [Re-evaluation](reports/revisit-round43.md) · [Counts, frozen plan and historical GPU runs](results/decode/expert-placement-replay-20261202.json) |
-| Idle prefill after tool calls | Of 85 completed tool-producing turns followed by another request in the saved Pi trials, one crossed the 32,768-token cap. Its next stream was incomplete and the tool delay is unknown. | Capture natural tool delays on independent coding tasks before raising the cap. Keep canonical prefill for output parity. [Pi and allocator findings](reports/revisit-round43.md#tool-return-latency) |
+| Idle prefill after tool calls | Of 85 completed tool-producing turns followed by another request in the saved Pi trials, one crossed the 32,768-token cap. Its next stream was incomplete and the tool delay is unknown. | Selected for the round 45 natural tool-gap capture and controlled replay above. [Pi and allocator findings](reports/revisit-round43.md#tool-return-latency) |
 | Async scratch after long prompts | The fixed modes both passed the round 43 gate. The checked phase switch saved 11.45 s in six warm 401k waves, added 13.98 s on the prime and faulted on the next edit. | Keep the production mode. A long, continuously warm workload can justify comparing the two fixed modes. [Decision and measurements](reports/revisit-round43.md#async-scratch) |
 
 ## Cold prefill, round 2 (2026-11-27)

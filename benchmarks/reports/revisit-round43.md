@@ -1,5 +1,7 @@
 # Which experiments are worth revisiting after round 43?
 
+Round 45 measured real Pi tool delays and replayed three clean-build tasks with a larger idle-prefill cap. Two had eligible long turns, and one served as a below-threshold control. [Tool-return results](idle-prefill-round45.md)
+
 Round 44 tested the first recommendation on both inference GPUs. A production control finished the full 401k workload faster than either candidate. [Hardware results and decision](expert-placement-round44.md)
 
 **Test a smaller change to expert placement first.** The archive contains an actual throughput gain, a repeatable coding cost in the original three measured waves, and enough routing data to choose a less disruptive candidate. A second opportunity is to measure how often real tool calls leave time for idle prefill above the current length cap. This investigation used archived runs and an offline replay. The live round 43 checkpoint stayed in service.

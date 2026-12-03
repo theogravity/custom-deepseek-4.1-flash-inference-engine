@@ -1,0 +1,17 @@
+package selfupdate
+
+import "testing"
+
+func TestTemporaryPaths(t *testing.T) {
+	t.Setenv("TMPDIR", "/scratch/tool")
+	for path, want := range map[string]bool{
+		"/scratch/tool/tmp/exe":               true,
+		"/scratch/toolbox/bin":                false,
+		"/var/build/go-build123/b001/exe/app": true,
+		"/opt/go-builder/bin":                 false,
+	} {
+		if got := isGoRunPath(path); got != want {
+			t.Errorf("isGoRunPath(%q) = %t, want %t", path, got, want)
+		}
+	}
+}

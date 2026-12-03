@@ -1,0 +1,39 @@
+package opencode
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestRetainedState(t *testing.T) {
+	original := variantStatePath
+	defer func() { variantStatePath = original }()
+	path := filepath.Join(t.TempDir(), "model.json")
+	variantStatePath = func() (string, error) { return path, nil }
+	if err := os.WriteFile(path, []byte(`{"other":42,"variant":{"old":"low"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetModelVariant("new", "high"); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatal(err)
+	}
+	if string(state["other"]) != "42" {
+		t.Errorf("lost existing number: %s", body)
+	}
+	var variants map[string]string
+	if err := json.Unmarshal(state["variant"], &variants); err != nil {
+		t.Fatal(err)
+	}
+	if variants["old"] != "low" || variants["new"] != "high" {
+		t.Errorf("variants: %v", variants)
+	}
+}

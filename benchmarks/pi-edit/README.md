@@ -14,3 +14,29 @@ mkdir cache
 python3 setup.py
 python3 -c 'import json,os,trial; print(json.dumps(trial.one(os.environ["LITELLM_MASTER_KEY"], 0), indent=2))'
 ```
+
+## Tool-return gaps on round 43
+
+Run `tool_gaps.py` in the same private temporary copy after the setup above. Point `SETUP_REPO` to an `llm-setup` checkout containing commit `d36fc683`. The additional tasks extract the self-update and model-variant packages from that revision. Each starts with a failing public test and has a separate held-out test. Use distinct instance IDs for independent sessions. Run one task at a time.
+
+```sh
+python3 tool_gaps.py --case flags --setup-repo "$SETUP_REPO" --instance flags-short > flags-short.json
+python3 tool_gaps.py --case selfupdate --setup-repo "$SETUP_REPO" --with-reference --instance selfupdate-long > selfupdate-long.json
+python3 tool_gaps.py --case variant --setup-repo "$SETUP_REPO" --with-reference --cold-build-cache --instance variant-long-cold > variant-long-cold.json
+```
+
+All three cases support both options. `--with-reference` attaches the pinned repository source and documentation to the first user message, making the long-history condition reproducible. `--cold-build-cache` gives Pi an empty Go build cache for its first command. Later commands reuse that cache. By default the agent starts with the Go cache prepared by `setup.py`.
+
+The relay records receipt of the tool-result POST, first substantive response event, and the prior SSE `[DONE]` flush on one monotonic clock. It pairs the preceding assistant tool IDs with the submitted results, counting a parallel tool batch once. The interval includes tool execution, Pi dispatch and local transport. Subtracting the configured 200 ms grace period estimates time available to background work. Actual scheduler admission also depends on foreground traffic and RAM snapshot capacity. Round 43 counts EOS in completion usage, so committed history length is prompt plus completion tokens minus one.
+
+The CLI emits the receipt on task or measurement failure. A successful exit requires the original tests and held-out test to pass, the inspect/test/edit/test workflow to complete, and at least one matched transition with a completed consumer and a first event. Use `all_pairs_complete` to distinguish sessions with partial timing coverage. The round 45 report gives the observed gaps and serving decision. [Round 45 results](../reports/idle-prefill-round45.md)
+
+To keep a session for a paired replay, pass `--save-requests <new-directory>` to `tool_gaps.py` and retain its JSON receipt. The directory contains the benchmark conversation and tool results. On each fresh experimental server, the replay client verifies every request against that receipt before sending it. Run the same client command on each arm.
+
+```sh
+python3 replay_gaps.py --base "$BENCH_URL" --trial selfupdate-long-cold.json --requests "$CAPTURE_DIR"
+```
+
+The default replay submits the next frozen request after the interval observed in Pi. It compares streamed output against the assistant history Pi forwarded on the next turn, including reasoning, visible text and ordered tool arguments. It also checks usage and finish status. The final response has no subsequent assistant history and can be compared across arms. The program emits one JSON row per response. Inspect `source_differences` and `arrivals_within_50ms` before interpreting latency.
+
+For the occupied-server experiment, `--probe-after-turn 4 --probe-after-turn 5 --probe-after-turn 7` schedules six one-token foreground requests 450 ms after each selected producer. It independently schedules the frozen consumer at 4,303 ms. Each row includes the actual probe arrival offsets and consumer gap. Use separate session prefixes for this experiment and the natural-gap replay.
