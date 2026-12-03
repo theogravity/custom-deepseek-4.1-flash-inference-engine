@@ -8,6 +8,19 @@ Acceptance rule (from 2026-11-27): keep a change that gains on some metrics and 
 
 **Current checkpoint and backlog.** Round 43 is the qualified release. Rounds 44 and 45 retained the production expert placement and idle-prefill cap. Rounds 46–49 measured a cold shared-prefix gain and repaired CUDA lifetime gaps. Round 50 found a memory dip on initially successful scratch allocations. Round 51 protected large plain scratch allocations on both frozen Pi fixtures. Round 52 reproduced the cold-prefix benefit and captured pressure on smaller allocations during live edits. [Priorities and unresolved faults](../TODO.md)
 
+## Round 53 discovery of saved checkpoints on later Pi turns (2026-12-03)
+
+The engine saves snapshots at a few positions selected from each prompt's length, including its last complete 64-token block. When a tool result extends the prompt, admission probes points derived from the new length. It can skip a snapshot from the previous turn even when the token prefix matches exactly. This also affects ordinary sequential tool use. [Checkpoint positions](../src/model.rs) · [Cache lookup](../src/prefix.rs)
+
+| Round 52 live cohort, completed responses | Requests with a longer saved match | Rows actually prefilled | Additional rows covered by an existing checkpoint |
+|---|---:|---:|---:|
+| Ordinary edits | 8 / 11 | 34,378 | 21,056 (61.2%) |
+| Shared-reference edits | 24 / 27 | 279,874 | 180,480 (64.5%) |
+
+The offline screen rendered the actual request bodies with the engine tokenizer and matched their lengths to the worker's observed reuse. Each counted checkpoint came from a completed earlier turn of the same task, was beyond the actual restore point, and was absent from the new request's lookup positions. The exact target and drafter files both existed before dispatch. The audit verified their content-addressed keys, payload checksums, layout sizes and embedded positions. In one shared-reference turn the engine restored 49,152 of 54,968 input rows, although both files for 54,656 matching rows already existed. Across all 13 ordinary requests with a finished prefill, including two interrupted responses, the corresponding count was 28,544 of 43,759 rows. The fourteenth ordinary admission had no completed prefill measurement. [Per-turn measurements](results/agents/round53-prefix-discovery.json)
+
+**Decision.** Test a lookup-only change on the existing cache contents. The percentages describe potentially avoidable prefill work under the recorded arrivals and outputs. Restoration cost, time to first output, greedy parity, memory pressure and end-to-end task impact require a live comparison. Round 43 remains the default. The private file inventory and digest receipts are under `~/.cache/ds4-flash-rs/profiles/round53-prefix-discovery-20261203/`.
+
 ## Round 52 cold-prefix qualification and expert headroom (2026-12-03)
 
 | Experiment | Measurements | Decision |
