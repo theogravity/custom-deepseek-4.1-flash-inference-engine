@@ -6,7 +6,16 @@ Early runs generally used two RTX PRO 6000 cards at 375 W, six measured code-edi
 
 Acceptance rule (from 2026-11-27): keep a change that gains on some metrics and is flat (inside the control spread) on the rest; reject only if it is net-flat or something regresses beyond noise. Always bracket a candidate with controls from the same session: this host drifted ~3.5% within one evening.
 
-**Current checkpoint and backlog.** Round 43 is the qualified release. Rounds 44 and 45 retained the production expert placement and idle-prefill cap. Rounds 46–49 measured a cold shared-prefix gain and repaired CUDA lifetime gaps. Round 50 found a memory dip on initially successful scratch allocations. Round 51 protected large plain scratch allocations on both frozen Pi fixtures. Round 52 reproduced the cold-prefix benefit and captured pressure on smaller allocations during live edits. [Priorities and unresolved faults](../TODO.md)
+**Current checkpoint and backlog.** Round 43 is the qualified release. Rounds 44 and 45 retained the production expert placement and idle-prefill cap. Rounds 46–49 measured a cold shared-prefix gain and repaired CUDA lifetime gaps. Round 50 found a memory dip on initially successful scratch allocations. Round 51 protected large plain scratch allocations on both frozen Pi fixtures. Round 52 reproduced the cold-prefix benefit and captured pressure on smaller allocations during live edits. Rounds 53–54 found a substantial tool-return latency gain from earlier snapshots, but the live lookup changed greedy tool choices. [Priorities and unresolved faults](../TODO.md)
+
+## Round 54 replay of earlier checkpoints on tool returns (2026-12-03)
+
+| Fixed-arrival replay, discovery off / on / off | Median time to first output on returning turns | Reused input rows across all requests | Output agreement |
+|---|---:|---:|---|
+| Ordinary Pi edits (14 requests, 11 returns) | 1.277 / **0.716** / 1.229 s | 0 / **34,048** / 0 | The controls agreed on all 14. Discovery changed the tool calls on five. |
+| Shared-reference Pi edits (27 requests, 24 returns) | 1.722 / **0.707** / 1.726 s | 1,363,968 / **1,538,944** / 1,363,968 | The controls agreed on 25. Discovery changed 23 of those responses, including ten with different tool calls. |
+
+Every arm used the same experimental image, 4 GiB expert headroom and a fresh cache. All 36 unrelated cold probes missed and reproduced their outputs. The saved target and drafter at 1,600 tokens matched byte for byte across the ordinary boots. At the next common checkpoint both controls agreed, while the resumed and cold computations produced different numerical values for earlier input rows. An isolated single-client off / on / off replay reproduced the same direct-read to shell-command change and all corresponding payload hashes. Keep discovery off. Round 43 remains the qualified release. [Detailed results and isolation](reports/prefix-discovery-round54.md) · [Per-request receipts](results/agents/round54-prefix-discovery.json)
 
 ## Round 53 discovery of saved checkpoints on later Pi turns (2026-12-03)
 
