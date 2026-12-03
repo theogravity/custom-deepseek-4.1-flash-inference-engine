@@ -26,6 +26,7 @@ fn on_device<T>(device: i32, run: impl FnOnce() -> Result<T>) -> Result<T> {
 struct Preflight {
     first_free: Option<usize>,
     last_free: Option<usize>,
+    physical_total: Option<usize>,
     drains: usize,
     idle_bytes: usize,
     evicted_slots: usize,
@@ -36,12 +37,16 @@ impl Preflight {
         &mut self,
         target: usize,
         retry: bool,
-        query: impl FnOnce() -> Result<usize>,
+        query: impl FnOnce() -> Result<(usize, usize)>,
         pressure: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
-        let free = query()?;
+        let (free, total) = query()?;
+        self.physical_total = Some(total);
         self.first_free = Some(free);
         self.last_free = Some(free);
+        if target > total {
+            bail!("scratch preflight target exceeds device memory: free={free} total={total} target={target}");
+        }
         if free >= target && !retry {
             return Ok(());
         }
@@ -113,7 +118,7 @@ impl MoeCache {
                     // Unlike ds_moe_free_bytes, this never includes CUDA pool slack.
                     let (mut free, mut total) = (0, 0);
                     cuda(unsafe { cudaMemGetInfo(&mut free, &mut total) })?;
-                    Ok(free)
+                    Ok((free, total))
                 },
                 |pass| {
                     // Hold the idle set stable before draining every local and peer
@@ -149,9 +154,9 @@ impl MoeCache {
         if let Some(started) = started {
             let field =
                 |n: Option<usize>| n.map_or_else(|| "unknown".to_owned(), |v| v.to_string());
-            eprintln!("scratch-preflight device={device} attempt={attempt:?} buffer_bytes={bytes} target_bytes={target} first_free={} physical_free={} drains={} idle_reclaimed_bytes={} evicted_slots={} duration_us={} status={}",
+            eprintln!("scratch-preflight device={device} attempt={attempt:?} buffer_bytes={bytes} target_bytes={target} first_free={} physical_free={} drains={} idle_reclaimed_bytes={} evicted_slots={} duration_us={} status={} physical_total={}",
                 field(pass.first_free), field(pass.last_free), pass.drains, pass.idle_bytes, pass.evicted_slots,
-                started.elapsed().as_micros(), if result.is_ok() { "ok" } else { "failed" });
+                started.elapsed().as_micros(), if result.is_ok() { "ok" } else { "failed" }, field(pass.physical_total));
         }
         result
     }
@@ -174,7 +179,7 @@ mod tests {
             pass.check(
                 100,
                 attempt == ScratchAttempt::Physical,
-                || Ok(100),
+                || Ok((100, 100)),
                 |pass| {
                     pass.release(
                         100,
@@ -192,6 +197,39 @@ mod tests {
         })?;
         assert_eq!((checks, drains, allocations), (2, 1, 2));
         Ok(())
+    }
+
+    #[test]
+    fn target_exceeding_physical_total_skips_pressure_and_malloc_on_initial_and_retry() {
+        for impossible_at in [ScratchAttempt::Initial, ScratchAttempt::Physical] {
+            let mut mallocs = 0;
+            let mut pass = Preflight::default();
+            let error = allocate_plain_scratch(false, |attempt| {
+                let measurement = if attempt == impossible_at {
+                    (60, 99)
+                } else {
+                    (100, 100)
+                };
+                pass.check(
+                    100,
+                    attempt == ScratchAttempt::Physical,
+                    || Ok(measurement),
+                    |_| panic!("pressure cannot satisfy a target above the device total"),
+                )?;
+                mallocs += 1;
+                Ok(2) // Force the physical retry when the first preflight can fit.
+            })
+            .unwrap_err();
+            assert!(error.to_string().contains("free=60 total=99 target=100"));
+            assert_eq!(
+                mallocs,
+                usize::from(impossible_at == ScratchAttempt::Physical)
+            );
+            assert_eq!(
+                (pass.drains, pass.idle_bytes, pass.evicted_slots),
+                (0, 0, 0)
+            );
+        }
     }
 
     #[test]
@@ -258,7 +296,7 @@ mod tests {
                         if failure == "query" {
                             bail!("query")
                         } else {
-                            Ok(20)
+                            Ok((20, 200))
                         }
                     },
                     |pass| {
