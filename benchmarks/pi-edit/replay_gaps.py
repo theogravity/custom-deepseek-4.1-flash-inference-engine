@@ -22,37 +22,92 @@ def stream(base, key, payload, barrier=None, on_first=None, capture_tools=False)
         return read_stream(response, start, on_first, capture_tools)
 
 
+def native_events(response):
+    """Yield complete SSE data events. Native keep-alive comments carry no data."""
+    fields = []
+    for line in response:
+        if not line.endswith(b"\n"):
+            raise ValueError("unterminated native SSE line")
+        field = line[:-1].removesuffix(b"\r")
+        if field.startswith(b":"):
+            continue
+        if field.startswith(b"data:"):
+            fields.append(field[5:].removeprefix(b" "))
+        elif field:
+            raise ValueError("unexpected native SSE field")
+        elif fields:
+            yield b"\n".join(fields)
+            fields.clear()
+    if fields:
+        raise ValueError("unterminated native SSE event")
+
+
+def strict_object(pairs):
+    parsed = dict(pairs)
+    if len(parsed) != len(pairs):
+        raise ValueError("duplicate JSON object key")
+    return parsed
+
+
+def reject_constant(value):
+    raise ValueError("non-finite JSON number")
+
+
+def strict_json(data):
+    return json.loads(data, object_pairs_hook=strict_object, parse_constant=reject_constant)
+
+
+def check_native_chunk(packet, finish, usage):
+    choices = packet.get("choices")
+    if not isinstance(choices, list) or usage is not None:
+        raise ValueError("unexpected native packet or packet after final usage")
+    counts = packet.get("usage")
+    if counts is not None:
+        if choices or finish is None:
+            raise ValueError("usage must follow the finish chunk")
+        if any(type(counts.get(k)) is not int or counts[k] <= 0 for k in ("prompt_tokens", "completion_tokens")):
+            raise ValueError("invalid usage counts")
+        if "total_tokens" in counts and (type(counts["total_tokens"]) is not int or
+                counts["total_tokens"] != counts["prompt_tokens"] + counts["completion_tokens"]):
+            raise ValueError("invalid usage total")
+        return
+    if finish is not None or len(choices) != 1:
+        raise ValueError("unexpected choice count or delta after finish")
+    choice = choices[0]
+    if type(choice.get("index")) is not int or choice["index"] != 0 or not isinstance(choice.get("delta"), dict):
+        raise ValueError("invalid native choice")
+    if choice.get("finish_reason") not in (None, "stop", "length", "tool_calls"):
+        raise ValueError("invalid finish reason")
+    delta = choice["delta"]
+    for field in ("content", "reasoning_content"):
+        if delta.get(field) is not None and not isinstance(delta[field], str):
+            raise ValueError("invalid native text")
+    if delta.get("tool_calls") is not None and not isinstance(delta["tool_calls"], list):
+        raise ValueError("invalid native tool calls")
+
+
 def read_stream(response, start, on_first=None, capture_tools=False, *, strict=False, on_done=None):
     """Consume native single-choice SSE from either HTTP or a captured byte stream."""
     first = done = finish = usage = None
     text, reasoning, calls = [], [], {}
-    for line in response:
-        if not line.startswith(b"data:"):
-            continue
-        data = line[5:].strip()
+    events = native_events(response) if strict else (line[5:].strip() for line in response if line.startswith(b"data:"))
+    parse = strict_json if strict else json.loads
+    for data in events:
+        if done is not None:
+            raise ValueError("trailing native event after DONE")
         if data == b"[DONE]":
-            done = time.monotonic_ns()
-            if on_done is not None:
-                on_done(done)
+            done = on_done() if on_done is not None else time.monotonic_ns()
+            if strict:
+                continue  # Consume to the HTTP message boundary, including trailing frames.
             break
-        packet = json.loads(data)
+        packet = parse(data)
         if packet.get("error"):
             raise ValueError("replay stream error")
-        if strict and not isinstance(packet.get("choices"), list):
-            raise ValueError("missing choices")
+        if strict:
+            check_native_chunk(packet, finish, usage)
         if packet.get("usage"):
-            if strict:
-                counts = packet["usage"]
-                if usage is not None or any(type(counts.get(k)) is not int or counts[k] <= 0
-                                            for k in ("prompt_tokens", "completion_tokens")):
-                    raise ValueError("invalid usage counts")
-                if "total_tokens" in counts and (type(counts["total_tokens"]) is not int or
-                        counts["total_tokens"] != counts["prompt_tokens"] + counts["completion_tokens"]):
-                    raise ValueError("invalid usage total")
             usage = {k: packet["usage"][k] for k in ("prompt_tokens", "completion_tokens")}
         for choice in packet.get("choices", []):
-            if strict and (choice.get("index") != 0 or finish is not None):
-                raise ValueError("unexpected choice or delta after finish")
             d = choice.get("delta", {})
             if first is None and any(d.get(k) for k in ("content", "reasoning_content", "tool_calls")):
                 first = time.monotonic_ns()
@@ -68,9 +123,11 @@ def read_stream(response, start, on_first=None, capture_tools=False, *, strict=F
                 target[0].append(fn.get("name") or "")
                 target[1].append(fn.get("arguments") or "")
             finish = choice.get("finish_reason") or finish
-    if not (first and done and usage and usage["completion_tokens"] > 0 and finish in ("stop", "tool_calls", "length")):
+    if not (done is not None and usage and usage["completion_tokens"] > 0 and finish in ("stop", "tool_calls", "length")):
         raise ValueError("incomplete replay response")
-    tools = [("".join(parts[0]), json.loads("".join(parts[1]))) for i, parts in sorted(calls.items())]
+    if first is None and not strict:
+        raise ValueError("incomplete replay response")
+    tools = [("".join(parts[0]), parse("".join(parts[1]))) for i, parts in sorted(calls.items())]
     if strict and (sorted(calls) != list(range(len(calls))) or
                    any(not name or not isinstance(args, dict) for name, args in tools)):
         raise ValueError("invalid tool call")
@@ -78,9 +135,11 @@ def read_stream(response, start, on_first=None, capture_tools=False, *, strict=F
         raise ValueError("missing tool call in completed response")
     def hash_text(parts):
         return digest("".join(parts).encode())
-    result = dict(start_ns=start, done_ns=done, first_ms=(first-start)/1e6, wall_ms=(done-start)/1e6,
-                  usage=usage, finish=finish, visible_sha256=hash_text(text), reasoning_sha256=hash_text(reasoning),
-                  tools_sha256=digest(json.dumps(tools, sort_keys=True).encode()), tool_names=[name for name, _ in tools])
+    result = dict(start_ns=start, done_ns=done, first_ms=(first-start)/1e6 if first is not None else None,
+                  wall_ms=(done-start)/1e6, usage=usage, finish=finish, visible_sha256=hash_text(text),
+                  reasoning_sha256=hash_text(reasoning),
+                  tools_sha256=digest(json.dumps(tools, sort_keys=True, allow_nan=not strict).encode()),
+                  tool_names=[name for name, _ in tools])
     if capture_tools:
         result["tool_calls"] = tools
     return result

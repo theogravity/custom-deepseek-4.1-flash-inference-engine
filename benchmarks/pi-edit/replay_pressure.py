@@ -60,7 +60,6 @@ def read_record(directory, source_clock):
         require(completed["done"] is True and type(end) is int and end >= stamp, "invalid completion marker")
         with (directory / "response.sse").open("rb") as stream:
             source["original"] = fingerprint(read_stream(stream, 0, strict=True))
-            require(not any(line.strip() for line in stream), "trailing data after DONE")
         source["source_completed_ns"] = end
     return Record(source, body)
 
@@ -141,12 +140,18 @@ def replay(rows, arm, base, key, timeout=180):
             events.put(s | identity | dict(event="dispatch", replay_origin_ns=origin, start_ns=start,
                        lag_ns=start-origin-s["planned_offset_ns"], active_at_send=len(active),
                        previous_outstanding=prev in active, previous_started=prev in started))
-        def wire_done(tick):
+        end = None
+
+        def close_interval():
+            nonlocal end
             with lock:
-                active.discard(seq)
+                if end is None:
+                    end = time.monotonic_ns()
+                    active.remove(seq)
+                return end
         try:
             with post(base, key, record.body, timeout) as response:
-                result = read_stream(response, start, strict=True, on_done=wire_done)
+                result = read_stream(response, start, strict=True, on_done=close_interval)
             actual = fingerprint(result)
             expected = s["original"]
             diff = [k for k in actual if expected[k] != actual[k]] if expected is not None else None
@@ -160,9 +165,8 @@ def replay(rows, arm, base, key, timeout=180):
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
             receipt = dict(outcome="protocol_error")
         finally:
-            with lock:
-                active.discard(seq)
-        events.put(identity | dict(event="completion", completed_ns=time.monotonic_ns(), **receipt))
+            close_interval()
+        events.put(identity | dict(event="completion", end_ns=end, completed_ns=time.monotonic_ns(), **receipt))
 
     def schedule():
         try:

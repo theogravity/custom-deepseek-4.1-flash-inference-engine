@@ -73,6 +73,86 @@ class ReplayPressureTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "^invalid capture record 5$"):
                     rp.load_fixture(Path(tmp))
 
+    def test_native_frame_boundaries_order_and_canonical_arguments(self):
+        valid = sse()
+        frames = valid.split(b"\n\n")
+        invalid = {
+            "missing event delimiters": valid.replace(b"\n\n", b"\n"),
+            "unterminated DONE line": valid.rstrip(),
+            "unterminated DONE frame": valid[:-1],
+            "post-DONE error": valid + b'data: {"error":"private-late"}\n\n',
+            "post-DONE partial": valid + b'data: ',
+            "usage before content": b"\n\n".join([frames[3], *frames[:3], *frames[4:]]),
+            "tool argument NaN": sse(args='{"a":NaN}'),
+            "duplicate argument key": sse(args='{"a":1,"a":2}'),
+            "nested duplicate": sse(args='{"a":{"b":1,"b":2}}'),
+        }
+        for defect, data in invalid.items():
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                rp.read_stream(io.BytesIO(data), 0, strict=True)
+        # Native keep-alives use SSE comments. Both LF and CRLF delimiters work.
+        stream = (b": heartbeat\n\n" + valid).replace(b"\n", b"\r\n")
+        self.assertEqual(rp.read_stream(io.BytesIO(stream), 0, strict=True)["finish"], "tool_calls")
+        with TemporaryDirectory() as tmp:
+            record(Path(tmp), 1, 1)
+            rows = rp.load_fixture(Path(tmp))
+        receipts = []
+        with patch.object(rp, "post", return_value=io.BytesIO(invalid["post-DONE error"])), \
+             patch.object(rp, "emit", receipts.append):
+            self.assertEqual(rp.replay(rows, "arm", None, "key"), 1)
+        self.assertEqual(receipts[-1]["outcome"], "protocol_error")
+        self.assertNotIn("private-late", json.dumps(receipts))
+
+    def test_native_immediate_eos(self):
+        frames = sse().split(b"\n\n")
+        initial = b'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}'
+        raw = b"\n\n".join([initial, frames[2].replace(b"tool_calls", b"stop"), *frames[3:]])
+        result = rp.read_stream(io.BytesIO(raw), 0, strict=True)
+        self.assertEqual(result["finish"], "stop")
+        self.assertEqual(result["visible_sha256"], rp.digest(b""))
+        self.assertIsNone(result["first_ms"])
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            rp.read_stream(io.BytesIO(raw), 0)
+
+    def test_end_timestamp_and_active_set_have_the_same_order(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            record(root, 1, 1)
+            record(root, 20_000_001, 2)
+            rows = rp.load_fixture(root)
+        receipts, parser = [], rp.read_stream
+        second_dispatch = threading.Event()
+
+        def emit(row):
+            receipts.append(row)
+            if row["event"] == "dispatch" and row["seq"] == 2:
+                second_dispatch.set()
+
+        @contextmanager
+        def fake_post(base, key, body, timeout):
+            response = io.BytesIO(sse())
+            response.turn = json.loads(body)["test_turn"]
+            yield response
+
+        def read(response, start, *, strict, on_done):
+            def preempted(*args):
+                if response.turn == 1:
+                    self.assertTrue(second_dispatch.wait(2))
+                return on_done(*args)
+            return parser(response, start, strict=strict, on_done=preempted)
+
+        with patch.object(rp, "read_stream", read), patch.object(rp, "post", fake_post), \
+             patch.object(rp, "emit", emit):
+            self.assertEqual(rp.replay(rows, "test", None, "key"), 0)
+        starts = {r["seq"]: r for r in receipts if r["event"] == "dispatch"}
+        ends = {r["seq"]: r for r in receipts if r["event"] == "completion"}
+        self.assertTrue(starts[2]["previous_outstanding"])
+        self.assertEqual(starts[2]["active_at_send"], 2)
+        self.assertGreater(ends[1]["done_ns"], starts[2]["start_ns"])
+        for row in ends.values():
+            self.assertEqual(row["done_ns"], row["end_ns"])
+            self.assertGreaterEqual(row["completed_ns"], row["end_ns"])
+
     def test_exact_bytes_independent_dispatch_incremental_results(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -195,6 +275,11 @@ class ReplayPressureTests(unittest.TestCase):
             self.assertEqual(rp.replay(rows, "test", None, "private-api-key"), 1)
         outcomes = sorted((r["seq"], r["outcome"]) for r in receipts if r["event"] == "completion")
         self.assertEqual([v for _, v in outcomes], ["http_error", "transport_error", "protocol_error", "uncompared"])
+        starts = {r["seq"]: r["start_ns"] for r in receipts if r["event"] == "dispatch"}
+        for row in receipts:
+            if row["event"] == "completion":
+                self.assertGreaterEqual(row["end_ns"], starts[row["seq"]])
+                self.assertGreaterEqual(row["completed_ns"], row["end_ns"])
         self.assertNotIn("private", json.dumps(receipts))
 
 
