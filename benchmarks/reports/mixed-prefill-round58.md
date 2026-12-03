@@ -22,6 +22,19 @@ Values are medians across the three fixture repeats at each load, always in disa
 
 The enabled scheduler bounded eight turns and deferred 15 individual prefill steps on each three-prompt run. At five prompts it bounded 14 turns and deferred 50 steps. Every warm and cold response matched both controls. Across individual fixtures the largest time increase against either control was 2.12% with three prompts and 2.75% with five. [Round 57 baseline](stream-gaps-round57.md)
 
+## Reasoning and visible answer timing
+
+A separate retrospective on the same 36 selected boots distinguishes reasoning deltas from visible answer text. The cold arrivals were triggered after the 32nd nonempty delta. On this fixed edit, all 27 loaded warm streams were still emitting reasoning during their longest gap in the arrival window. Every cold client had finished before the first visible answer text arrived. This fixture measures how continuously the model streams its reasoning under load. A client that hides reasoning waits for the first visible text shown below. [Phase-aware Pi benchmark](https://github.com/tobi/dgx-station-autoresearch/blob/fe3c0b7d625ab0025fafd5605436370d9e29d5f4/benchmarks/pi-coding-bench/src/metrics.ts)
+
+| Cold peers | Median seconds from warm request start to first visible text, disabled / enabled / disabled |
+|---:|---:|
+| 0 | 3.750 / 3.749 / 3.750 |
+| 1 | 6.433 / 6.460 / 6.500 |
+| 3 | 11.755 / 11.817 / 11.799 |
+| 5 | 17.080 / 17.066 / 17.084 |
+
+The five-peer gain in reasoning continuity coincided with a 14–18 ms difference in median time to first visible text. A distinct fixture that introduces cold peers after visible text starts would measure interruptions while users read the answer. The native captures provide total completion-token usage and per-channel event times. The summary reports stream events and durations for each channel. Run `python3 tools/stream_phases.py <trial>/wave/observation` against an audited capture to reproduce its row. For the complete JSON, pass `--round58-archive <round58-mixed-prefill-continuation-20261203>` to the same script. [Per-boot measurements](../results/agents/round58-stream-phases.json) · [Reader](../../tools/stream_phases.py)
+
 ## Excluded five-prompt comparison
 
 The original fixture 9 comparison failed both solo cold-prime timing checks. The prime decoded at 249.8 tok/s with the flag on and 281.1 tok/s in both controls. A separate 30 ms NVML sampler recorded four appearances of a RustDesk compute process on GPU 1 between 14:04:13.368 and 14:04:14.202 UTC. RustDesk logged four hardware codec checks during those intervals. The regular two-second polls fell on either side. From 2.811609 to 3.645000 seconds after the first prime output on each boot, the prime emitted 287 / 38 / 272 nonempty deltas. The five-prompt wave began after the last foreign observation. The complete triplicate is retained as excluded evidence.
