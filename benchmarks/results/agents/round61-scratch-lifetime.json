@@ -1,0 +1,48 @@
+[
+  {
+    "scenario": "normal",
+    "owner": 0,
+    "events": 38,
+    "frees": 1,
+    "reuses": 0,
+    "missing_peer_wait_detected": true
+  },
+  {
+    "scenario": "normal",
+    "owner": 1,
+    "events": 38,
+    "frees": 1,
+    "reuses": 0,
+    "missing_peer_wait_detected": true
+  },
+  {
+    "scenario": "cancel",
+    "owner": 0,
+    "events": 33,
+    "frees": 1,
+    "reuses": 0
+  },
+  {
+    "scenario": "cancel",
+    "owner": 1,
+    "events": 33,
+    "frees": 1,
+    "reuses": 0
+  },
+  {
+    "scenario": "generations",
+    "owner": 0,
+    "events": 85,
+    "frees": 2,
+    "reuses": 2,
+    "missing_new_generation_wait_detected": true
+  },
+  {
+    "scenario": "generations",
+    "owner": 1,
+    "events": 85,
+    "frees": 2,
+    "reuses": 2,
+    "missing_new_generation_wait_detected": true
+  }
+]

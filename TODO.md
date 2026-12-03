@@ -10,7 +10,7 @@ Repeat the paired scheduler comparison with cold arrivals triggered on the warm 
 
 ## 2. Check scratch-buffer lifetime across CUDA streams
 
-Build a small state model for scratch allocation, use, completion, free and reuse. Trace the engine’s main, prompt-staging, peer-transfer and expert-upload streams on both GPUs. For every free or reuse, check that the recorded dependencies cover every outstanding use of that allocation. Include normal completion, cancellation and partial submission. A CPU-only case with a missing reader dependency should fail the check.
+Round 61 checked normal retirement, partial submission and stream teardown, and two cached generations with either device owning the buffer. All six CPU traces passed and four missing-dependency controls were detected. Next, trace actual scratch uses on the engine’s main, prompt-staging, peer-transfer and expert-upload streams. Include the Rust cache query and batch-release paths and check that the dependencies at each free or reuse cover its actual readers. [Round 61 host model and results](benchmarks/reports/scratch-lifetime-round61.md)
 
 Compare the model against implementation traces before retesting async scratch under memory pressure. This targets the ownership bugs seen in Rounds 37–38. The allocation behind the later Round 47 virtual read is still unidentified. [Allocator history](benchmarks/experiment-ledger.md#rounds-34-to-42-memory-pressure-and-decode-trials) · [Round 48 peer-lifetime investigation](benchmarks/reports/peer-lifetime-round48.md) · [DGX trace-conformance tests](https://github.com/tobi/dgx-station-autoresearch/blob/fe3c0b7d625ab0025fafd5605436370d9e29d5f4/specs/README.md)
 
