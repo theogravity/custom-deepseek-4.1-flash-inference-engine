@@ -1,0 +1,762 @@
+{
+  "actual_restored_rows": 61440,
+  "case": "Frozen shared-reference sequence 26",
+  "case_file": "flags.go",
+  "exact_prefix": {
+    "R53_durable_catalog_sha256": "e343d8003610583adea776ae25c32c2585080c5aee3dad4a11b815ddd573108d",
+    "all_reference_sequences_sharing_restored_prefix": [
+      19,
+      23,
+      24,
+      25,
+      26,
+      27
+    ],
+    "draft": {
+      "content_key": "55e16ba8f534dc39d7f288a440ae5099a95448cff70439a37de226610a7a33b9",
+      "file_bytes": 393304,
+      "kind": "draft",
+      "payload_sha256": "67bf823c7746eb4de01f15d144db9ad92582c35313ee3475c12a468804e47025"
+    },
+    "file_bytes_include_72_byte_header": true,
+    "first_eligible_source_rows": 61751,
+    "first_eligible_source_sequence": 19,
+    "target": {
+      "content_key": "b89776c491da21e4433e0f5ccc550ed9ce3dba00cc2383a7ac7474e2f5ed5316",
+      "file_bytes": 115179608,
+      "kind": "target",
+      "payload_sha256": "73561173899fa286e8528e3b529cc75b65f09b3dd25e4c9e4882ebfaea62790d"
+    },
+    "verified_61440_files_per_run": 4
+  },
+  "fixture_manifest_sha256": "eff4d63e5659d81e950f6f833bae1a19fc1aba352f65d379474532c5b3fe72bd",
+  "limits": [
+    "The native log reports a RAM restore. Equal file checksums establish equality of the persisted source pair, while no in-memory restored-tensor digest was captured.",
+    "Speculation counters are associated by an exclusive finish-time window. The log labels no request ID. No per-step batch roster, verifier logits or token-frame timestamps were recorded.",
+    "Socket overlap and sampled decoding counts describe the workload. They cannot identify the exact peer sequence on every decode step or separate headroom from timing."
+  ],
+  "original_send_marker_sha256": "8200acfb6dffeab8e1d9d8b88c059e71d2b4423fe96cfcb8016427dda0a597b3",
+  "phase": "reference",
+  "producer_attribution": "Sequence 19 first contained these 61,440 rendered tokens. File ctimes for its matching target and draft keys fall inside sequence 19 in every run. The logs do not label the writer.",
+  "publisher_scope": "No response text, token IDs, request contents or credentials.",
+  "recomputed_rows": 10356,
+  "rendered_id_vector_sha256": "87eefa24b2fd2a7f3b385b7c8c996c53d40be2ebcfa2947dd18476a9eee2c16d",
+  "rendered_input_rows": 71796,
+  "request_body_sha256": "2ee7f2424fa36b6a4311faa7aa9e307d1b6c36d4a026a68b52aed137d42978a2",
+  "runs": [
+    {
+      "artifact_sha256": {
+        "arm_finish": "fa0709b2e0a755a8ea90329addf0ad97b6989a01a27cb1d946d71e2fc08473c1",
+        "arm_start": "8bff1077459163a29d029965fadf469096e5e0332fb64721cfbce90818bb062d",
+        "dispatch_and_completion": "757de3510fe3c101116c720778db8a4b3528fbbe67282dd79f80e89c40b62329",
+        "native_log": "5ec2b1e0372f386da1a87d96055fbdf3476b34eccfd2124b4d39033cdeab3459",
+        "native_samples": "cd868e2efb20d2791e42fa58d5394e48ad5bc0eb0be04770eb01bfecc9456d0f",
+        "settings": "f808fa464ca5bd63d060f52a874894b8b5d2f29c32a93503e94ce26a79aa7f9f",
+        "wire_26": "483aa0b5c12b68587789b1a7a8a2fbdad2a9b1cf37f3a5aea4e51c6238c683d8"
+      },
+      "client_done_ms": 1699.537,
+      "client_first_ms": null,
+      "client_overlap_sequences": [],
+      "cutoff_mib": 256,
+      "finish_attribution": {
+        "nearest_other_client_finish_ms": 2033.117,
+        "source_counters": {
+          "learned": {
+            "accepted": 50,
+            "ms_from_client_completion": 0.965,
+            "proposed": 83,
+            "rounds": 17
+          },
+          "lookup": {
+            "accepted": 9,
+            "ms_from_client_completion": 0.98,
+            "proposed": 32,
+            "rounds": 2
+          }
+        },
+        "start_to_end_clock_drift_ms": -0.005,
+        "window_ms": 5
+      },
+      "headroom_mib": 2048,
+      "image": "sha256:3320ec89787b66246d4a7ad4c4c92cee3333bb82ffa09f9eafaa960ae6c01751",
+      "label": "R52_live_original",
+      "native": {
+        "draft_restore_ms": 3.553,
+        "prefill_sample_times_ms": [
+          250.236,
+          651.022,
+          1051.897
+        ],
+        "reuse_counter_before": 1241088,
+        "reuse_counter_during": 1302528,
+        "sampled_other_decodes_during_target_prefill": [
+          0
+        ],
+        "target_prefill_end_ms": 1140.677,
+        "target_restore_ms": 3.322,
+        "wait_admission_deltas": {
+          "bypassed": 1,
+          "completed": 0,
+          "deferred": 0,
+          "matched_rows": 0
+        }
+      },
+      "other_open_clients_at_target_restore": [],
+      "peer_windows_ms": {
+        "23": {
+          "completion_tokens": 56,
+          "done": -19258.398,
+          "send": -20383.712
+        },
+        "24": {
+          "completion_tokens": 2429,
+          "done": -2810.626,
+          "send": -19252.438
+        },
+        "25": {
+          "completion_tokens": 514,
+          "done": -333.58,
+          "send": -2801.138
+        },
+        "27": {
+          "completion_tokens": 157,
+          "done": 4015.821,
+          "send": 1750.868
+        }
+      },
+      "run": "reference",
+      "target_and_draft_file_ctime_ms_after_seq19_send": [
+        1642.574,
+        1643.574
+      ],
+      "wire": {
+        "finish": "tool_calls",
+        "reasoning_sha256": "bd0fb4138686a74f675973848f1aa8fdd930c2cb2ffc71dd8aa7ff26c41f8a55",
+        "tool_names_sha256": "2d4e4fd3a999b340a805afbc8740a13fad92c278a25e18e69917c2d17c6240f2",
+        "tools_sha256": "6ed0ede8ed6f1d2a23a0e35eeb65adab1004556ab8cba1d51608de44d23ab765",
+        "usage": {
+          "completion_tokens": 79,
+          "prompt_tokens": 71796
+        },
+        "visible_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "artifact_sha256": {
+        "arm_finish": "1e109c85e77b38b717616a23db6c60ff04ffe4963d1972c5a81fc95f757d52bf",
+        "arm_start": "2faec2939bae4c235fb5142552bc8ba99ebecab8439b0a3eef6a7404ac6292fe",
+        "dispatch_and_completion": "d9c07f19266104c73ff5d20befbb6b9e05c099952d2b96dd2bbb7cfb93265dfa",
+        "native_log": "474150f55396675793ff34e1427157b62c2a14d94b31b3da76b6ae9a71a7bd7f",
+        "native_samples": "66f2a6ad4cbf5b69dba0671c932e7c3f8edbff9aa49bd006553327ce3a68d6cf",
+        "settings": "f443d674ea8705ef57b50ab21eb91f76cc20f2d355a6c15916343ee04737d44f",
+        "wire_26": "416be817b1a17de07d87535e69085506122ff455884dbbd76639b7baccb89ed1"
+      },
+      "client_done_ms": 4319.109,
+      "client_first_ms": 1504.054,
+      "client_overlap_sequences": [
+        24,
+        25,
+        27
+      ],
+      "cutoff_mib": 256,
+      "finish_attribution": {
+        "nearest_other_client_finish_ms": 743.556,
+        "source_counters": {
+          "learned": {
+            "accepted": 49,
+            "ms_from_client_completion": 1.29,
+            "proposed": 68,
+            "rounds": 19
+          },
+          "lookup": {
+            "accepted": 13,
+            "ms_from_client_completion": 1.312,
+            "proposed": 32,
+            "rounds": 2
+          }
+        },
+        "start_to_end_clock_drift_ms": 0.002,
+        "window_ms": 5
+      },
+      "headroom_mib": 2048,
+      "image": "sha256:f4fd9e195fc0b0a6de5b041af771b2f1642c02bd97e67f11d5b0720cc32bce12",
+      "label": "R56_opening",
+      "native": {
+        "draft_restore_ms": 11.592,
+        "prefill_sample_times_ms": [
+          402.52,
+          803.222,
+          1204.138
+        ],
+        "reuse_counter_before": 1241088,
+        "reuse_counter_during": 1302528,
+        "sampled_other_decodes_during_target_prefill": [
+          2
+        ],
+        "target_prefill_end_ms": 1467.17,
+        "target_restore_ms": 11.39,
+        "wait_admission_deltas": {
+          "bypassed": 1,
+          "completed": 0,
+          "deferred": 0,
+          "matched_rows": 0
+        }
+      },
+      "other_open_clients_at_target_restore": [
+        24,
+        25
+      ],
+      "peer_windows_ms": {
+        "23": {
+          "completion_tokens": 55,
+          "done": -17755.619,
+          "send": -20383.692
+        },
+        "24": {
+          "completion_tokens": 5498,
+          "done": 23027.655,
+          "send": -19252.41
+        },
+        "25": {
+          "completion_tokens": 515,
+          "done": 3575.552,
+          "send": -2801.146
+        },
+        "27": {
+          "completion_tokens": 157,
+          "done": 5273.138,
+          "send": 1750.885
+        }
+      },
+      "run": "reference-256.LXsLTg97",
+      "target_and_draft_file_ctime_ms_after_seq19_send": [
+        1674.641,
+        1675.641
+      ],
+      "wire": {
+        "finish": "tool_calls",
+        "reasoning_sha256": "5073e0474cde960fcb80efd6aa1a72f350524050dd2cb9f28ae58784985b2fdb",
+        "tool_names_sha256": "2d4e4fd3a999b340a805afbc8740a13fad92c278a25e18e69917c2d17c6240f2",
+        "tools_sha256": "6ed0ede8ed6f1d2a23a0e35eeb65adab1004556ab8cba1d51608de44d23ab765",
+        "usage": {
+          "completion_tokens": 84,
+          "prompt_tokens": 71796
+        },
+        "visible_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "artifact_sha256": {
+        "arm_finish": "47195568c3e6fd46bc67c16329d0ae9b651ea2bca6e46a378e29dcdbfa13872a",
+        "arm_start": "8fa9ed5a38e4ae9d1d4dbd93c2e72c3864fcad5dfceae588ae079fadfa4d0417",
+        "dispatch_and_completion": "29c67c23ed40ed691903fd66967c0d168c8810db2b6b9b85a86cb268550a5c75",
+        "native_log": "8aec2545a258cf11c9bc5aefe2654ce9970d96256e82d2ece7a31fcde16b62b6",
+        "native_samples": "6e62f36c464bf65bedcb46012ef62cc79c809d2b196ef49c473ade7037fc3f2f",
+        "settings": "b3e26311e075b5b37122ccc17c966cb081846464082b5ddec7306cffd5c9dcec",
+        "wire_26": "6f9ff514525e5bd79dec2b2e80b45d4599e5faf599cea06225b1aeeeab9c9f7c"
+      },
+      "client_done_ms": 4345.602,
+      "client_first_ms": 1559.541,
+      "client_overlap_sequences": [
+        24,
+        25,
+        27
+      ],
+      "cutoff_mib": 64,
+      "finish_attribution": {
+        "nearest_other_client_finish_ms": 820.718,
+        "source_counters": {
+          "learned": {
+            "accepted": 49,
+            "ms_from_client_completion": 1.01,
+            "proposed": 68,
+            "rounds": 19
+          },
+          "lookup": {
+            "accepted": 13,
+            "ms_from_client_completion": 1.039,
+            "proposed": 32,
+            "rounds": 2
+          }
+        },
+        "start_to_end_clock_drift_ms": 0.002,
+        "window_ms": 5
+      },
+      "headroom_mib": 2048,
+      "image": "sha256:f4fd9e195fc0b0a6de5b041af771b2f1642c02bd97e67f11d5b0720cc32bce12",
+      "label": "R56_treatment",
+      "native": {
+        "draft_restore_ms": 32.696,
+        "prefill_sample_times_ms": [
+          398.156,
+          799.01,
+          1199.811
+        ],
+        "reuse_counter_before": 1241088,
+        "reuse_counter_during": 1302528,
+        "sampled_other_decodes_during_target_prefill": [
+          2
+        ],
+        "target_prefill_end_ms": 1509.948,
+        "target_restore_ms": 32.465,
+        "wait_admission_deltas": {
+          "bypassed": 1,
+          "completed": 0,
+          "deferred": 0,
+          "matched_rows": 0
+        }
+      },
+      "other_open_clients_at_target_restore": [
+        24,
+        25
+      ],
+      "peer_windows_ms": {
+        "23": {
+          "completion_tokens": 55,
+          "done": -17742.254,
+          "send": -20383.742
+        },
+        "24": {
+          "completion_tokens": 5498,
+          "done": 22955.576,
+          "send": -19252.466
+        },
+        "25": {
+          "completion_tokens": 515,
+          "done": 3524.883,
+          "send": -2801.153
+        },
+        "27": {
+          "completion_tokens": 157,
+          "done": 5306.282,
+          "send": 1750.88
+        }
+      },
+      "run": "reference-64.IlrUPpnS",
+      "target_and_draft_file_ctime_ms_after_seq19_send": [
+        1719.53,
+        1720.53
+      ],
+      "wire": {
+        "finish": "tool_calls",
+        "reasoning_sha256": "5073e0474cde960fcb80efd6aa1a72f350524050dd2cb9f28ae58784985b2fdb",
+        "tool_names_sha256": "2d4e4fd3a999b340a805afbc8740a13fad92c278a25e18e69917c2d17c6240f2",
+        "tools_sha256": "6ed0ede8ed6f1d2a23a0e35eeb65adab1004556ab8cba1d51608de44d23ab765",
+        "usage": {
+          "completion_tokens": 84,
+          "prompt_tokens": 71796
+        },
+        "visible_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "artifact_sha256": {
+        "arm_finish": "067a02cf696c8b8791530d7bc04d742714f4f7a503528050aacedb4d30d7cd45",
+        "arm_start": "b55c66e6ce81e4ab749a1bd37545e9b3d4d87b23f9b4073ac162c160e93dd097",
+        "dispatch_and_completion": "49f481f62e442543d771d43e5e61b3e3ab361133b7ddf7fe08d63f239912e87f",
+        "native_log": "9741f35bef845a66577e913df966dfd7ac83685cbae6f2f9a20ec2ef193f6965",
+        "native_samples": "b07a7152a721db8ed5276d356a6d7442f8174857511d990cc2833220c0a6996a",
+        "settings": "57d7c88731668d7abf14c9eaf32b2b0360dcce2679fc82afd616954e47219f02",
+        "wire_26": "e20fef6d47cf244390676936874051b83a42796bff3bc81486e9b8827d588130"
+      },
+      "client_done_ms": 3862.02,
+      "client_first_ms": 1627.616,
+      "client_overlap_sequences": [
+        25,
+        27
+      ],
+      "cutoff_mib": 256,
+      "finish_attribution": {
+        "nearest_other_client_finish_ms": 668.585,
+        "source_counters": {
+          "learned": {
+            "accepted": 49,
+            "ms_from_client_completion": 1.052,
+            "proposed": 73,
+            "rounds": 19
+          },
+          "lookup": {
+            "accepted": 13,
+            "ms_from_client_completion": 1.082,
+            "proposed": 32,
+            "rounds": 2
+          }
+        },
+        "start_to_end_clock_drift_ms": 0.002,
+        "window_ms": 5
+      },
+      "headroom_mib": 2048,
+      "image": "sha256:f4fd9e195fc0b0a6de5b041af771b2f1642c02bd97e67f11d5b0720cc32bce12",
+      "label": "R56_closing",
+      "native": {
+        "draft_restore_ms": 150.244,
+        "prefill_sample_times_ms": [
+          405.011,
+          805.923,
+          1206.605
+        ],
+        "reuse_counter_before": 1241088,
+        "reuse_counter_during": 1302528,
+        "sampled_other_decodes_during_target_prefill": [
+          1
+        ],
+        "target_prefill_end_ms": 1596.496,
+        "target_restore_ms": 150.067,
+        "wait_admission_deltas": {
+          "bypassed": 1,
+          "completed": 0,
+          "deferred": 0,
+          "matched_rows": 0
+        }
+      },
+      "other_open_clients_at_target_restore": [
+        25
+      ],
+      "peer_windows_ms": {
+        "23": {
+          "completion_tokens": 56,
+          "done": -19252.122,
+          "send": -20383.725
+        },
+        "24": {
+          "completion_tokens": 2429,
+          "done": -960.994,
+          "send": -19252.413
+        },
+        "25": {
+          "completion_tokens": 515,
+          "done": 1703.541,
+          "send": -2801.117
+        },
+        "27": {
+          "completion_tokens": 157,
+          "done": 4530.605,
+          "send": 1750.917
+        }
+      },
+      "run": "reference-256.oiMpsAil",
+      "target_and_draft_file_ctime_ms_after_seq19_send": [
+        1660.267,
+        1660.936
+      ],
+      "wire": {
+        "finish": "tool_calls",
+        "reasoning_sha256": "5073e0474cde960fcb80efd6aa1a72f350524050dd2cb9f28ae58784985b2fdb",
+        "tool_names_sha256": "2d4e4fd3a999b340a805afbc8740a13fad92c278a25e18e69917c2d17c6240f2",
+        "tools_sha256": "6ed0ede8ed6f1d2a23a0e35eeb65adab1004556ab8cba1d51608de44d23ab765",
+        "usage": {
+          "completion_tokens": 84,
+          "prompt_tokens": 71796
+        },
+        "visible_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "artifact_sha256": {
+        "arm_finish": "df55366d136988a95e3af49d23b86ce792dd866ffda1098523ea36f1448a99c4",
+        "arm_start": "f60b3572cffb121259b4c3a60c2653f643efbff91e94e91c4ca7673c9450502f",
+        "dispatch_and_completion": "dc96ed683b4c55f98ca426b50fd456129669e75124268fd1add9c8b6abba3f25",
+        "native_log": "b0ba0682aa9203a33d6680183c0e8f988b623e3535d016da383dbf873a3d0879",
+        "native_samples": "6f202049aa8108c0f6dd5b9ec8f64254d596d10096b8e53e9843d1d83ceb8bc6",
+        "settings": "6605796be73b417d87bb63106c897aa479c14057e3dc6647f88df53890a9c401",
+        "wire_26": "62dad78f4ac44994179ec690a34d307cc388e74ef5392157defcffc4f52bc39f"
+      },
+      "client_done_ms": 4338.869,
+      "client_first_ms": 1550.238,
+      "client_overlap_sequences": [
+        24,
+        25,
+        27
+      ],
+      "cutoff_mib": 64,
+      "finish_attribution": {
+        "nearest_other_client_finish_ms": 819.835,
+        "source_counters": {
+          "learned": {
+            "accepted": 49,
+            "ms_from_client_completion": 1.111,
+            "proposed": 68,
+            "rounds": 19
+          },
+          "lookup": {
+            "accepted": 13,
+            "ms_from_client_completion": 1.137,
+            "proposed": 32,
+            "rounds": 2
+          }
+        },
+        "start_to_end_clock_drift_ms": 0.003,
+        "window_ms": 5
+      },
+      "headroom_mib": 2048,
+      "image": "sha256:f4fd9e195fc0b0a6de5b041af771b2f1642c02bd97e67f11d5b0720cc32bce12",
+      "label": "R56b_opening",
+      "native": {
+        "draft_restore_ms": 26.57,
+        "prefill_sample_times_ms": [
+          394.872,
+          795.834,
+          1196.714
+        ],
+        "reuse_counter_before": 1241088,
+        "reuse_counter_during": 1302528,
+        "sampled_other_decodes_during_target_prefill": [
+          2
+        ],
+        "target_prefill_end_ms": 1502.71,
+        "target_restore_ms": 26.394,
+        "wait_admission_deltas": {
+          "bypassed": 1,
+          "completed": 0,
+          "deferred": 0,
+          "matched_rows": 0
+        }
+      },
+      "other_open_clients_at_target_restore": [
+        24,
+        25
+      ],
+      "peer_windows_ms": {
+        "23": {
+          "completion_tokens": 55,
+          "done": -17759.033,
+          "send": -20383.727
+        },
+        "24": {
+          "completion_tokens": 5498,
+          "done": 23072.446,
+          "send": -19252.434
+        },
+        "25": {
+          "completion_tokens": 515,
+          "done": 3519.034,
+          "send": -2801.149
+        },
+        "27": {
+          "completion_tokens": 157,
+          "done": 5300.671,
+          "send": 1750.899
+        }
+      },
+      "run": "reference-2048.hIULXOX7",
+      "target_and_draft_file_ctime_ms_after_seq19_send": [
+        1764.079,
+        1765.079
+      ],
+      "wire": {
+        "finish": "tool_calls",
+        "reasoning_sha256": "5073e0474cde960fcb80efd6aa1a72f350524050dd2cb9f28ae58784985b2fdb",
+        "tool_names_sha256": "2d4e4fd3a999b340a805afbc8740a13fad92c278a25e18e69917c2d17c6240f2",
+        "tools_sha256": "6ed0ede8ed6f1d2a23a0e35eeb65adab1004556ab8cba1d51608de44d23ab765",
+        "usage": {
+          "completion_tokens": 84,
+          "prompt_tokens": 71796
+        },
+        "visible_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "artifact_sha256": {
+        "arm_finish": "7fc7985832ad39f041178790efbc6dcc0f7afb41a12d64f44ec2707e0a05c2ed",
+        "arm_start": "1b6e3180c2a3745bc4b903f95f2e0a80b0ba53144bc4a3db363d14586631fca3",
+        "dispatch_and_completion": "ce68dde0df49136ceb8ab92b39ea7621fbd3d283a8eaaf548b415bfddf88c223",
+        "native_log": "05c2d057a7162ebd32cc4df013349fd53bd2474f9ffb7e969275fbf6eaddb99f",
+        "native_samples": "c07b5e16537e5ed46a12e35f630c3e03f39795ab61a7ffb6c605373643f5ec6a",
+        "settings": "319ebc3b236a338603664c4184e1b6f39d20e9e4a8a7b6689613e5513d378e0b",
+        "wire_26": "41ba53c473484fa38b38ecf002433524ab646726c45c3c2ffbc1c4719f113112"
+      },
+      "client_done_ms": 1727.569,
+      "client_first_ms": 1185.791,
+      "client_overlap_sequences": [
+        25
+      ],
+      "cutoff_mib": 64,
+      "finish_attribution": {
+        "nearest_other_client_finish_ms": 1707.281,
+        "source_counters": {
+          "learned": {
+            "accepted": 50,
+            "ms_from_client_completion": 1.071,
+            "proposed": 83,
+            "rounds": 17
+          },
+          "lookup": {
+            "accepted": 9,
+            "ms_from_client_completion": 1.096,
+            "proposed": 32,
+            "rounds": 2
+          }
+        },
+        "start_to_end_clock_drift_ms": 0.003,
+        "window_ms": 5
+      },
+      "headroom_mib": 1536,
+      "image": "sha256:f4fd9e195fc0b0a6de5b041af771b2f1642c02bd97e67f11d5b0720cc32bce12",
+      "label": "R56b_treatment",
+      "native": {
+        "draft_restore_ms": 21.978,
+        "prefill_sample_times_ms": [
+          400.83,
+          801.733
+        ],
+        "reuse_counter_before": 1241088,
+        "reuse_counter_during": 1302528,
+        "sampled_other_decodes_during_target_prefill": [
+          0
+        ],
+        "target_prefill_end_ms": 1185.532,
+        "target_restore_ms": 21.776,
+        "wait_admission_deltas": {
+          "bypassed": 1,
+          "completed": 0,
+          "deferred": 0,
+          "matched_rows": 0
+        }
+      },
+      "other_open_clients_at_target_restore": [],
+      "peer_windows_ms": {
+        "23": {
+          "completion_tokens": 56,
+          "done": -19223.008,
+          "send": -20383.633
+        },
+        "24": {
+          "completion_tokens": 2429,
+          "done": -1324.282,
+          "send": -19252.381
+        },
+        "25": {
+          "completion_tokens": 515,
+          "done": 20.288,
+          "send": -2801.158
+        },
+        "27": {
+          "completion_tokens": 157,
+          "done": 3981.833,
+          "send": 1750.849
+        }
+      },
+      "run": "reference-1536.RiCXGBAb",
+      "target_and_draft_file_ctime_ms_after_seq19_send": [
+        1798.187,
+        1799.187
+      ],
+      "wire": {
+        "finish": "tool_calls",
+        "reasoning_sha256": "bd0fb4138686a74f675973848f1aa8fdd930c2cb2ffc71dd8aa7ff26c41f8a55",
+        "tool_names_sha256": "2d4e4fd3a999b340a805afbc8740a13fad92c278a25e18e69917c2d17c6240f2",
+        "tools_sha256": "6ed0ede8ed6f1d2a23a0e35eeb65adab1004556ab8cba1d51608de44d23ab765",
+        "usage": {
+          "completion_tokens": 79,
+          "prompt_tokens": 71796
+        },
+        "visible_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "artifact_sha256": {
+        "arm_finish": "b8dc6d281dfb30beb21c04fe7be100063503673fc6f8c22a3264700b346dcd1c",
+        "arm_start": "caa61752246c0b262d36e9e2fedb6abea86f6006aa6fe9789b8bbc014ebb84b5",
+        "dispatch_and_completion": "9061079316bdb5cc110bf0c9b5e3f9a7617f3375cafb19afb9ec5cf888ffc813",
+        "native_log": "fec594c080d570ead422e3b6f385d8ec2f550d9f0746ee4c75e3a18970b62a4b",
+        "native_samples": "e5d309bc777feb742f043e1c58d9bb00398d087078bbc6f9ef40329ca512d861",
+        "settings": "9240e9b5c7c2d04ec08d896265cff929b3b48597b43f15f36bf4ed714cc0732d",
+        "wire_26": "d0b4227d43d3540157b6f96acf3987bff148412b19a68307c29a7bffc14153a2"
+      },
+      "client_done_ms": 3762.253,
+      "client_first_ms": 1603.069,
+      "client_overlap_sequences": [
+        25,
+        27
+      ],
+      "cutoff_mib": 64,
+      "finish_attribution": {
+        "nearest_other_client_finish_ms": 736.486,
+        "source_counters": {
+          "learned": {
+            "accepted": 50,
+            "ms_from_client_completion": 1.124,
+            "proposed": 74,
+            "rounds": 18
+          },
+          "lookup": {
+            "accepted": 13,
+            "ms_from_client_completion": 1.15,
+            "proposed": 32,
+            "rounds": 2
+          }
+        },
+        "start_to_end_clock_drift_ms": 0.002,
+        "window_ms": 5
+      },
+      "headroom_mib": 2048,
+      "image": "sha256:f4fd9e195fc0b0a6de5b041af771b2f1642c02bd97e67f11d5b0720cc32bce12",
+      "label": "R56b_closing",
+      "native": {
+        "draft_restore_ms": 84.761,
+        "prefill_sample_times_ms": [
+          395.169,
+          795.83,
+          1196.713
+        ],
+        "reuse_counter_before": 1241088,
+        "reuse_counter_during": 1302528,
+        "sampled_other_decodes_during_target_prefill": [
+          1
+        ],
+        "target_prefill_end_ms": 1571.078,
+        "target_restore_ms": 84.582,
+        "wait_admission_deltas": {
+          "bypassed": 1,
+          "completed": 0,
+          "deferred": 0,
+          "matched_rows": 0
+        }
+      },
+      "other_open_clients_at_target_restore": [
+        25
+      ],
+      "peer_windows_ms": {
+        "23": {
+          "completion_tokens": 56,
+          "done": -19226.136,
+          "send": -20383.731
+        },
+        "24": {
+          "completion_tokens": 2429,
+          "done": -1097.115,
+          "send": -19252.504
+        },
+        "25": {
+          "completion_tokens": 515,
+          "done": 1678.753,
+          "send": -2801.193
+        },
+        "27": {
+          "completion_tokens": 157,
+          "done": 4498.739,
+          "send": 1750.865
+        }
+      },
+      "run": "reference-2048.yeHNm8br",
+      "target_and_draft_file_ctime_ms_after_seq19_send": [
+        1666.318,
+        1667.318
+      ],
+      "wire": {
+        "finish": "tool_calls",
+        "reasoning_sha256": "5073e0474cde960fcb80efd6aa1a72f350524050dd2cb9f28ae58784985b2fdb",
+        "tool_names_sha256": "2d4e4fd3a999b340a805afbc8740a13fad92c278a25e18e69917c2d17c6240f2",
+        "tools_sha256": "6ed0ede8ed6f1d2a23a0e35eeb65adab1004556ab8cba1d51608de44d23ab765",
+        "usage": {
+          "completion_tokens": 84,
+          "prompt_tokens": 71796
+        },
+        "visible_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    }
+  ],
+  "stored_payload_provenance": "The seven temporary private run directories contained both selected files. The durable R53 catalog stores checksums. The sealed R56/R56b inventories omit raw prefix cache files.",
+  "time_basis": "Milliseconds relative to the pre-send clock of sequence 26 in each run. Original completion uses its capture marker. Replay completion uses strict SSE DONE. Native logs use the per-arm wall/monotonic anchor.",
+  "turn": 10
+}
