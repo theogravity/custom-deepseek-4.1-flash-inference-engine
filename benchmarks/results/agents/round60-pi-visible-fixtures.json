@@ -37,5 +37,14 @@
         "final_visible_text_deltas": 292
       }
     }
+  },
+  "provider_replay": {
+    "package": "@earendil-works/pi-ai",
+    "version": "1.4.0",
+    "api": "openai-completions",
+    "turns_matching_reasoning_and_visible_counts_and_text_hashes": 50,
+    "reasoning_events": 39966,
+    "visible_text_events": 1136,
+    "final_turns_with_visible_32_before_server_sent_33": 6
   }
 }

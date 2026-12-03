@@ -10,7 +10,7 @@ Acceptance rule (from 2026-11-27): keep a change that gains on some metrics and 
 
 ## Round 60. Measuring pauses during a visible answer (2026-12-03)
 
-The 32nd visible delta was output event 715 in each of the 12 stored native baseline waves. Across six graded Round 56 Pi coding sessions, all six final answers reached this trigger, with 138–292 visible deltas. All 44 intermediate turns ended in tool calls and emitted zero visible text. A new comparison will introduce cold traffic while the final answer is streaming. [Fixture counts and comparison design](reports/visible-answer-round60.md)
+The 32nd visible delta was output event 715 in each of the 12 stored native baseline waves. Across six graded Round 56 Pi coding sessions, all six final answers reached this trigger, with 138–292 visible deltas. All 44 intermediate turns ended in tool calls and emitted zero visible text. A CPU replay through the installed Pi 1.4.0 provider delivered visible event 32 on each final answer before the replay server sent event 33. A new GPU comparison will introduce cold traffic while the final answer is streaming. [Fixture counts and comparison design](reports/visible-answer-round60.md)
 
 ## Round 59. Checking the one-peer scheduler cost (2026-12-03)
 

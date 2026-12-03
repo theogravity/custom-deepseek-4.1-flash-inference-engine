@@ -13,6 +13,8 @@ The two previously graded Round 56 Pi cohorts contain six real coding sessions. 
 | Ordinary edits | 22 | 19 | 138 / 153 / 210 |
 | Shared-reference edits | 28 | 25 | 182 / 161 / 292 |
 
+The same 50 saved responses were streamed over loopback through the installed Pi 1.4.0 OpenAI Completions provider. Its emitted updates reproduced the original reasoning and visible-text hashes and counts on every turn (39,966 reasoning and 1,136 visible updates in total). On each of the six final replies the replay server held back visible event 32 until Pi emitted event 31, then held back event 33 until Pi emitted event 32. This verifies incremental delivery to the Pi provider consumer. Terminal rendering and GPU latency require their own observations. The private workstation archive `~/.cache/ds4-flash-rs/profiles/round60-visible-pi-applicability-20261203` retains the replay scripts, provider profile, version and digests. Its manifest SHA-256 is `489ed25d2da60634132258972ebd54c44d1556bb238910afa081ef58bfc30c20`.
+
 ## Native comparison
 
 Use the same edit and frozen cold request bodies as Round 58, with three and five independent 24,640-token cold peers. At each load, repeat three fixtures with the mixed-prefill switch off / on / off on fresh boots of the same binary. The opening and closing controls bound each comparison. Record the time to first visible text as a pre-arrival baseline.
