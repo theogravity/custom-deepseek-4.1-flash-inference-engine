@@ -6,6 +6,12 @@ Early runs generally used two RTX PRO 6000 cards at 375 W, six measured code-edi
 
 Acceptance rule (from 2026-11-27): keep a change that gains on some metrics and is flat (inside the control spread) on the rest; reject only if it is net-flat or something regresses beyond noise. Always bracket a candidate with controls from the same session: this host drifted ~3.5% within one evening.
 
+## Cold prefix overlap screen (2026-12-02)
+
+The six published edit prompts request different rewrites of the same module. Tokenizing the user text of `tools/edit_scaling.py`'s `prompt(start)` for starts 50, 110, 170, 230, 290 and 350 with the pack's `tokenizer.json` and special-token insertion disabled gave **25,575 identical leading tokens out of 25,595** in each. The harness checks for 25,625 prompt tokens including chat formatting. If all six arrive before any reusable snapshot exists, computing the shared 24,576-token checkpoint once could avoid **122,880 prefill rows**, about 80% of the six inputs. This arithmetic excludes snapshot and restore costs. End-to-end latency and the frequency of comparable production bursts are unmeasured. [Edit workload](../tools/edit_scaling.py) · [Checkpoint boundaries and admission](../src/model.rs)
+
+The first requests in the three round 45 clean-build Pi captures shared 53,028 leading tokens of *user text*. Their system messages differed after two system-text tokens because the harness prepends a distinct session ID. The earlier difference in the rendered prompt prevents reuse of that common user text. The six-context long-decode benchmark also uses independent random inputs. Keep both as controls when testing a shared-prefix workload. [Pi capture setup](../benchmarks/pi-edit/trial.py) · [Archived workload description](reports/idle-prefill-round45.md) · [Independent-context client](../tools/long_ctx_decode.py)
+
 ## Round 45 idle prefill during agent tool calls (2026-12-02)
 
 | Experiment | Measurements | Decision |
