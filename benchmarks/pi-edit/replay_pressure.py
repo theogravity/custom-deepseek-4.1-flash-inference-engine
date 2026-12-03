@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 from queue import SimpleQueue
+import signal
 import sys
 import threading
 import time
@@ -123,6 +124,7 @@ def replay(rows, arm, base, key, timeout=180):
     # Keep stdout formatting/flushing out of the measured pre-send path.
     events = SimpleQueue()
     lock = threading.Lock()
+    cancelled = threading.Event()
     active = set()
     started = set()
     failed = False
@@ -133,6 +135,8 @@ def replay(rows, arm, base, key, timeout=180):
         seq = s["seq"]
         identity = dict(arm=arm, seq=seq, fixture_sha256=s["fixture_sha256"], request_sha256=s["request_sha256"])
         with lock:
+            if cancelled.is_set():
+                return
             start = time.monotonic_ns()
             active.add(seq)
             started.add(seq)
@@ -174,8 +178,8 @@ def replay(rows, arm, base, key, timeout=180):
                 jobs = []
                 for record in rows:
                     wait = (origin + record.source["planned_offset_ns"] - time.monotonic_ns()) / 1e9
-                    if wait > 0:
-                        time.sleep(wait)
+                    if cancelled.wait(max(0, wait)):
+                        break
                     jobs.append(pool.submit(one, record))
                 for job in jobs:
                     job.result()
@@ -186,13 +190,17 @@ def replay(rows, arm, base, key, timeout=180):
 
     thread = threading.Thread(target=schedule)
     thread.start()
-    while (row := events.get()) is not None:
-        if row is False:
-            failed = True
-        else:
-            emit(row)
-            failed |= row.get("outcome") in ("http_error", "transport_error", "protocol_error")
-    thread.join()
+    try:
+        while (row := events.get()) is not None:
+            if row is False:
+                failed = True
+            else:
+                emit(row)
+                failed |= row.get("outcome") in ("http_error", "transport_error", "protocol_error")
+    finally:
+        with lock:
+            cancelled.set()
+        thread.join()
     return int(failed)
 
 
@@ -226,4 +234,8 @@ def main():
 
 
 if __name__ == "__main__":
+    # Like SIGTERM from the guard, Ctrl-C closes every local socket immediately,
+    # including reads blocked inside HTTPConnection. Each prior receipt was flushed.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
     sys.exit(main())

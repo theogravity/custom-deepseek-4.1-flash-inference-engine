@@ -7,6 +7,11 @@ from tempfile import TemporaryDirectory
 import threading
 import os
 import stat
+import select
+import signal
+import subprocess
+import sys
+import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 from urllib.request import Request
@@ -192,6 +197,71 @@ class ReplayPressureTests(unittest.TestCase):
         self.assertEqual([ends[n]["outcome"] for n in (1, 2, 3)], ["match", "different", "uncompared"])
         self.assertEqual(ends[2]["source_differences"], ["reasoning_sha256"])
         self.assertNotIn("private", json.dumps(receipts))
+
+    def test_interrupted_writer_cancels_future_schedule(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            record(root, 1, 1)
+            record(root, 2_000_000_001, 2)
+            rows = rp.load_fixture(root)
+        sent = []
+        @contextmanager
+        def fake_post(base, key, body, timeout):
+            sent.append(body)
+            yield io.BytesIO(sse())
+
+        def interrupt(row):
+            if row["event"] == "completion":
+                raise KeyboardInterrupt
+
+        with patch.object(rp, "post", fake_post), patch.object(rp, "emit", interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                rp.replay(rows, "test", None, "key")
+        self.assertEqual(sent, [rows[0].body])
+
+    def test_cli_termination_closes_blocked_worker_before_next_send(self):
+        # Exercise the real CLI entry point and signal handling, with an HTTP
+        # double that records the exact send and then blocks awaiting headers.
+        script = """
+import http.client, runpy, sys, threading
+from pathlib import Path
+script, marker, fixture = sys.argv[1:]
+class Blocked:
+    def __init__(self, *args, **kwargs): pass
+    def request(self, *args, **kwargs):
+        with Path(marker).open("ab") as f: f.write(b"send\\n")
+    def getresponse(self): threading.Event().wait(60)
+    def close(self): pass
+http.client.HTTPConnection = Blocked
+sys.path.insert(0, str(Path(script).parent))
+sys.argv = [script, fixture]
+runpy.run_path(script, run_name="__main__")
+"""
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(sig=sig), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                record(root, 1, 1)
+                record(root, 4_000_000_001, 2)
+                marker = root / "sends"
+                child = subprocess.Popen([sys.executable, "-c", script, rp.__file__, str(marker), str(root)],
+                        env=os.environ | {"API_KEY": "test"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                try:
+                    deadline = time.monotonic() + 3
+                    while not (marker.exists() and marker.stat().st_size) and child.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.005)
+                    self.assertTrue(marker.exists(), "CLI never attempted the mocked POST")
+                    self.assertTrue(select.select([child.stdout], [], [], 2)[0], "missing flushed dispatch")
+                    first = json.loads(child.stdout.readline())
+                    self.assertEqual((first["event"], first["seq"]), ("dispatch", 1))
+                    child.send_signal(sig)
+                    stdout, stderr = child.communicate(timeout=2)
+                    self.assertEqual(child.returncode, -sig, stderr)
+                    self.assertEqual(marker.read_bytes(), b"send\n")
+                    self.assertTrue(all(json.loads(line)["seq"] == 1 for line in stdout.splitlines()))
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.communicate()
 
     def test_direct_native_post_and_default_capture_forwarder(self):
         base = urlsplit("http://127.0.0.1:8001")
