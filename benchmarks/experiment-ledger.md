@@ -6,7 +6,14 @@ Early runs generally used two RTX PRO 6000 cards at 375 W, six measured code-edi
 
 Acceptance rule (from 2026-11-27): keep a change that gains on some metrics and is flat (inside the control spread) on the rest; reject only if it is net-flat or something regresses beyond noise. Always bracket a candidate with controls from the same session: this host drifted ~3.5% within one evening.
 
-**Current checkpoint and backlog.** Round 43 is the qualified release. Rounds 44 and 45 retained the production expert placement and idle-prefill cap. Rounds 46–47 found a benefit when coding requests arrive together with a matching cold prefix. Round 48 repaired CUDA lifetime gaps and completed the known-client comparison at 4 GiB expert headroom. [Priorities and unresolved faults](../TODO.md)
+**Current checkpoint and backlog.** Round 43 is the qualified release. Rounds 44 and 45 retained the production expert placement and idle-prefill cap. Rounds 46–47 found a benefit when coding requests arrive together with a matching cold prefix. Round 48 repaired CUDA lifetime gaps and completed the known-client comparison at 4 GiB expert headroom. Round 49 reproduced the cold latency gain with real simultaneous arrivals and native scheduling. [Priorities and unresolved faults](../TODO.md)
+
+## Round 49 native bounded cold-prefix admission (2026-12-02)
+
+| Experiment | Measurements | Decision |
+|---|---|---|
+| Discover compatible cold prefixes on the server and wait through donor completion, 4 GiB expert headroom | Before / enabled / after three-client cold medians 16.145 / 8.293 / 16.246 s, first output 14.752 / 7.280 / 14.874 s. Partial restore 9.645 / 5.902 / 9.724 s. All 36 completed responses and all 114 cache payloads matched on every boot. | Native waiting saves about 49% of elapsed time when all three cold requests share the fixture prefix. Test whether it improves a complete coding task at the production reserve. |
+| Ordinary, distinct, warm, long prose, unrelated decode and donor disconnect | Zero holds in all bypass cases. Warm first output 199 / 214 / 196 ms. Both actual followers of the cancelled donor were released and completed. A 1,600 MiB scratch retry recovered once per boot, with zero Xids and zero worker restarts. | Keep the 10-second policy opt-in. Round 43 remains the qualified checkpoint. [Native comparison](reports/native-prefix-wait-round49.md) · [Raw receipts](results/agents/round49-native-prefix-wait.json) |
 
 ## Round 48 peer memory lifetime and cold-prefix replay (2026-12-02)
 

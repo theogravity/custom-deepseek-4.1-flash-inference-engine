@@ -31,7 +31,13 @@ def cohort(setup, label, attached):
             turns = run["turns"]
             return dict(case=name, passed=run["passed"], graded_correct=run.get("graded_correct"),
                         workflow=run.get("workflow"), complete_streams=run.get("complete_streams"),
-                        turns=len(turns), input_rows=sum(t.get("usage", {}).get("prompt_tokens", 0) for t in turns),
+                        turns=len(turns), first_request_sha256=turns[0]["request_sha256"] if turns else None,
+                        tree_sha256=run.get("tree_sha256"), patch_sha256=run.get("patch_sha256"),
+                        tool_receipts=[{key: value for key, value in tool.items()
+                                        if key in ("name", "error", "test_result", "result_sha256", "after_batch")}
+                                       for tool in run.get("tools", [])],
+                        turn_receipts=turns, grader_passed_tests=run.get("grader_passed_tests", []),
+                        input_rows=sum(t.get("usage", {}).get("prompt_tokens", 0) for t in turns),
                         wall_s=run.get("wall_s"), error=run.get("error", "").split(":")[0])
 
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
