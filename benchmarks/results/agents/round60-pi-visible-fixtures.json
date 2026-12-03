@@ -1,0 +1,41 @@
+{
+  "archive_manifest_sha256": "e43faac7412bd1e51f564d77dcf6bfdf88ef8ef98ad3ed5057646132099d2862",
+  "source_round": 56,
+  "scope": "Wire-event counts in the two graded three-task Pi qualification cohorts",
+  "cohorts": {
+    "ordinary": {
+      "flags.go": {
+        "turns": 7,
+        "tool_turns_without_visible_text": 6,
+        "final_visible_text_deltas": 138
+      },
+      "selfupdate.go": {
+        "turns": 7,
+        "tool_turns_without_visible_text": 6,
+        "final_visible_text_deltas": 153
+      },
+      "variant.go": {
+        "turns": 8,
+        "tool_turns_without_visible_text": 7,
+        "final_visible_text_deltas": 210
+      }
+    },
+    "reference": {
+      "flags.go": {
+        "turns": 11,
+        "tool_turns_without_visible_text": 10,
+        "final_visible_text_deltas": 182
+      },
+      "selfupdate.go": {
+        "turns": 6,
+        "tool_turns_without_visible_text": 5,
+        "final_visible_text_deltas": 161
+      },
+      "variant.go": {
+        "turns": 11,
+        "tool_turns_without_visible_text": 10,
+        "final_visible_text_deltas": 292
+      }
+    }
+  }
+}

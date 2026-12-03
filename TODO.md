@@ -6,7 +6,7 @@ These three investigations are ordered by priority. The [experiment ledger](benc
 
 With five simultaneous cold prompts, Round 58 cut the warm edit’s median longest reasoning pause from 6.44 s to 1.31 s. Its first visible answer text arrived at 17.080 / 17.066 / 17.084 s with the scheduler off / on / off. In all 27 loaded runs, the cold requests finished before the warm edit emitted any visible text. [Round 58 phase measurements](benchmarks/reports/mixed-prefill-round58.md#reasoning-and-visible-answer-timing) · [DGX Pi metrics](https://github.com/tobi/dgx-station-autoresearch/blob/fe3c0b7d625ab0025fafd5605436370d9e29d5f4/benchmarks/pi-coding-bench/src/metrics.ts)
 
-Repeat the paired scheduler comparison with cold arrivals triggered on the warm edit’s 32nd nonempty **visible text** delta. Compare the longest visible-text pause during the cold wave, cold-client time to first output and whole-wave time. Record time to first visible text as a pre-arrival baseline. Keep request bodies and output checks matched across modes. Record reasoning and visible text separately, in both the native stream and subsequent Pi validation.
+Repeat the paired scheduler comparison with cold arrivals triggered on the warm edit’s 32nd nonempty **visible text** delta. Compare the longest visible-text pause during the cold wave, cold-client time to first output and whole-wave time. Record time to first visible text as a pre-arrival baseline. Keep request bodies and output checks matched across modes. Record reasoning and visible text separately, in both the native stream and subsequent Pi validation. [Round 60 fixture evidence and design](benchmarks/reports/visible-answer-round60.md)
 
 ## 2. Check scratch-buffer lifetime across CUDA streams
 
