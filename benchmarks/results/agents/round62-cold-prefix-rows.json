@@ -1040,5 +1040,31 @@
         }
       ]
     }
+  },
+  "padding_effect": {
+    "layer2": {
+      "values": {
+        "prefix_rows_changed_by_padding": 8,
+        "prefix_rows_repaired": [
+          25,
+          35,
+          111,
+          289
+        ],
+        "prefix_rows_newly_different": [],
+        "suffix_bytes_changed_by_padding": 0
+      },
+      "index": {
+        "prefix_rows_changed_by_padding": 7,
+        "prefix_rows_repaired": [
+          35,
+          55,
+          280
+        ],
+        "prefix_rows_newly_different": [],
+        "suffix_bytes_changed_by_padding": 0
+      }
+    },
+    "layer1_window_bytes_changed_by_padding": 0
   }
 }

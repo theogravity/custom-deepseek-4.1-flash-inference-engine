@@ -73,6 +73,25 @@ def compare(left, right, *, same_position):
     return dict(windows=windows, packed=records)
 
 
+def padding_effect(natural, padded, cold):
+    """Direct three-way comparison at the shared 1,792-token snapshot boundary."""
+    fields = {}
+    for field in ("values", "index"):
+        key = (2, field)
+        n, p, c = (snapshot[1][key] for snapshot in (natural, padded, cold))
+        boundary = SHORT // 2
+        nb = (n[:boundary] != c[:boundary]).any(axis=1)
+        pb = (p[:boundary] != c[:boundary]).any(axis=1)
+        fields[field] = dict(
+            prefix_rows_changed_by_padding=int((n[:boundary] != p[:boundary]).any(axis=1).sum()),
+            prefix_rows_repaired=np.flatnonzero(nb & ~pb).tolist(),
+            prefix_rows_newly_different=np.flatnonzero(~nb & pb).tolist(),
+            suffix_bytes_changed_by_padding=int(np.count_nonzero(n[boundary:] != p[boundary:])),
+        )
+    return dict(layer2=fields, layer1_window_bytes_changed_by_padding=int(
+        np.count_nonzero(natural[0][1] != padded[0][1])))
+
+
 def analyze(receipt, archive):
     raw = receipt.read_bytes()
     require(hashlib.sha256(raw).hexdigest() == RECEIPT_SHA256, "wrong Round 55 receipt")
@@ -90,7 +109,8 @@ def analyze(receipt, archive):
         comparisons[label + "_producer_vs_cold"] = compare(snapshots[idx][SHORT], cold, same_position=False)
         comparisons[label + "_restore_vs_cold"] = compare(snapshots[idx][LONG], cold, same_position=True)
     return dict(source_receipt_sha256=RECEIPT_SHA256, producer_rows=SHORT, consumer_rows=LONG,
-                controls_checked=[r["run"] for r in runs], comparisons=comparisons)
+                controls_checked=[r["run"] for r in runs], comparisons=comparisons,
+                padding_effect=padding_effect(snapshots[0][LONG], snapshots[1][LONG], cold))
 
 
 if __name__ == "__main__":
