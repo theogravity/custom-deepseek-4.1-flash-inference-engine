@@ -24,3 +24,7 @@ Reproduce from the engine checkout with Python 3.11+ and NumPy, using the retain
 ```
 
 For the next device trace, capture the incoming layer 2 residual and prepared compressor input around rows 224–225, and the input and output of the layer 1 window projection around row 1,670. Compare these to the same rows in a full cold run, recording GEMM dimensions and selected kernels at each continuation length. This offline analysis used saved bytes and produced no new latency or throughput measurement.
+
+### Round 63 fixture selection
+
+Re-rendering ordinary `flags.go` request sequences 1, 4 and 7 with the archived engine renderer and model tokenizer reproduced the saved token IDs and native prompt usage for all three. Their lengths are 1,648, 1,839 and 2,576 tokens. Each longer prompt contains its entire predecessor as an exact token prefix. This gives the device comparison two genuine continuations of the same coding exchange. The fixture receipt records the input hashes and token counts. [Round 63 fixtures](../results/agents/round63-prefix-fixtures.json)
