@@ -6,7 +6,15 @@ Early runs generally used two RTX PRO 6000 cards at 375 W, six measured code-edi
 
 Acceptance rule (from 2026-11-27): keep a change that gains on some metrics and is flat (inside the control spread) on the rest; reject only if it is net-flat or something regresses beyond noise. Always bracket a candidate with controls from the same session: this host drifted ~3.5% within one evening.
 
-**Current checkpoint and backlog.** Round 43 is the qualified release. Round 44 retained the production expert placement and round 45 retained the 32,768-token idle-prefill cap. Round 46 measured concurrent cold-prefix overlap. Round 47 halved time for shared-attachment launches with completion-based release. The final immediate control exposed an open round 43 GPU fault. Dated verdicts below describe the configurations as tested. The active priorities and unmeasured follow-ups are in [TODO.md](../TODO.md). [Round 43 release and hybrid trials](#round-43-allocator-and-release-gates) · [Outcomes of earlier proposals](#outcomes-of-earlier-proposals)
+**Current checkpoint and backlog.** Round 43 is the qualified release. Rounds 44 and 45 retained the production expert placement and idle-prefill cap. Rounds 46–47 found a benefit when coding requests arrive together with a matching cold prefix. Round 48 repaired CUDA lifetime gaps and completed the known-client comparison at 4 GiB expert headroom. [Priorities and unresolved faults](../TODO.md)
+
+## Round 48 peer memory lifetime and cold-prefix replay (2026-12-02)
+
+| Experiment | Measurements | Decision |
+|---|---|---|
+| Fence recycled peer attention buffers and partial CUDA submissions, `7c2d170` | The old attention mirror failed a host test that gives its destination a later peer-stream user. The repaired mirror passed. Plain retirement, descriptor uploads and cold expert error paths passed injected failures. Two GPU checks passed. | Retain the repairs. The historical Xid has a GPU address but no allocation or faulting kernel identity. |
+| Repeat the ten-wave completion comparison at 1,024 and 2,048 MiB expert headroom | At 1,024 MiB the three cold medians were 16.10 / 8.22 / 16.07 s. The last control stopped at 110 MiB free on its partial wave. At 2,048 MiB a control stopped at 100 MiB on the priming wave. Both stayed up, had zero Xids and matched the historical replies on all completed waves. | Preserve both incomplete trials. Expert-cache headroom did not guarantee physical free memory throughout prefill. [Guard receipts](results/agents/round48-prefix-guard-stops.json) |
+| Complete the comparison at 4,096 MiB on three fresh boots | Cold shared median **16.31 / 8.33 / 16.13 s**. Partial **9.70 / 5.93 / 9.75 s**. All 28 responses and all 80 target/draft files matched across the three arms. Zero Xids or worker restarts. | Proceed to native admission with the same benchmark headroom. The coordinated client holds only known matches. [Report](reports/peer-lifetime-round48.md) · [Receipts](results/agents/round48-prefix-replay.json) |
 
 ## Round 47 timing cold prefix sharing (2026-12-02)
 
