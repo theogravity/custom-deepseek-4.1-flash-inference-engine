@@ -6,7 +6,18 @@ Early runs generally used two RTX PRO 6000 cards at 375 W, six measured code-edi
 
 Acceptance rule (from 2026-11-27): keep a change that gains on some metrics and is flat (inside the control spread) on the rest; reject only if it is net-flat or something regresses beyond noise. Always bracket a candidate with controls from the same session: this host drifted ~3.5% within one evening.
 
-**Current checkpoint and backlog.** Round 43 is the qualified release. Rounds 44 and 45 retained the production expert placement and idle-prefill cap. Rounds 46–49 measured a cold shared-prefix gain and repaired CUDA lifetime gaps. Round 50 found a memory dip on initially successful scratch allocations. Round 51 protected large plain scratch allocations on both frozen Pi fixtures. Round 52 reproduced the cold-prefix benefit and captured pressure on smaller allocations during live edits. Rounds 53–54 found a substantial tool-return latency gain from earlier snapshots, but the live lookup changed greedy tool choices. Round 55 reproduced the change with an in-memory split and traced the tool decision to two shape-sensitive compressor projections on one exchange. [Priorities and unresolved faults](../TODO.md)
+**Current checkpoint and backlog.** Round 43 is the qualified release. Rounds 44 and 45 retained the production expert placement and idle-prefill cap. Rounds 46–49 measured a cold shared-prefix gain and repaired CUDA lifetime gaps. Round 50 found a memory dip on initially successful scratch allocations. Round 51 protected large plain scratch allocations on both frozen Pi fixtures. Round 52 reproduced the cold-prefix benefit and captured pressure on smaller allocations during live edits. Rounds 53–54 found a substantial tool-return latency gain from earlier snapshots, but the live lookup changed greedy tool choices. Round 55 reproduced the change with an in-memory split and traced the tool decision to two shape-sensitive compressor projections on one exchange. Round 56 prevented the observed frozen-replay scratch OOMs and passed six live task grades, but the 2 GiB configuration missed one long-decode comparison. [Priorities and unresolved faults](../TODO.md)
+
+## Round 56. Smaller scratch preflight with 2 GiB expert headroom (2026-12-03)
+
+Lowering the plain-scratch preflight cutoff from 256 to 64 MiB eliminated observed first-allocation OOMs on the frozen ordinary and shared-reference workloads. All 14 ordinary responses matched both controls. The treatment matched all 27 opening shared-reference responses and all 22 on which both controls agreed. Six fresh live Pi tasks passed their workflows and held-out grades. The original ordinary session had stopped at 128 MiB free. This live ordinary run finished all 22 requests and sampled at least 706 MiB free on GPU 1.
+
+| Six-client trace-off test | Round 43 before | 2 GiB with 64 MiB cutoff | Round 43 after |
+|---|---:|---:|---:|
+| Long-context decode (aggregate tok/s) | 224.8 | **219.4** | 226.4 |
+| Warm editing (shared tok/s) | 535.38 | **531.55** | 530.31 |
+
+All 68 essay, prime, decode and edit output receipts matched across the three runs. Long decode missed the 3% allowance against the closing control by 0.09 percentage points. Keep Round 43 as the default and test a 1.5 GiB reserve as a separate configuration. An earlier candidate attempt stopped on an unrelated GPU ownership observation and produced no complete decode wave. [Report](reports/scratch-threshold-round56.md) · [Frozen allocation and output receipts](results/agents/round56-scratch-threshold.json) · [Live grading and throughput](results/agents/round56-qualification.json)
 
 ## Round 55. Why a prefix split changed a greedy tool call (2026-12-03)
 
