@@ -1,0 +1,3155 @@
+{
+  "control_image": "sha256:e11549c6be62aeee9f2b26f725ed15c2a2c464b79f56b48afb434d5b718f1588",
+  "gap_definition": "Full duration between successive nonempty sentinel output deltas whose interval intersects the window; overlap is clipped to the window. A window beyond the sentinel's final delta is censored.",
+  "group_inclusion": "Solo controls and cold waves with verified full native admission and common role-to-first overlap. Matched controls use the same repeat and trigger-relative interval.",
+  "nominal_order": [
+    0,
+    1,
+    3,
+    5,
+    1,
+    3,
+    5,
+    0,
+    3,
+    5,
+    0,
+    1
+  ],
+  "plan_sha256": "6cffc9dce2adda6ea43b280258765cdefc92e6df766e0d966400f8fd851d59e6",
+  "queues": [
+    {
+      "attempts": 12,
+      "groups": {
+        "0": {
+          "included_indices": [
+            0,
+            7,
+            10
+          ],
+          "included_waves": 3,
+          "metrics": {
+            "role_skew_ms": {
+              "count": 0,
+              "maximum": null,
+              "median": null,
+              "minimum": null
+            },
+            "send_skew_ms": {
+              "count": 0,
+              "maximum": null,
+              "median": null,
+              "minimum": null
+            },
+            "sentinel_whole_max_gap_ms": {
+              "count": 3,
+              "maximum": 99.916499,
+              "median": 98.575468,
+              "minimum": 97.968601
+            },
+            "sentinel_whole_p95_gap_ms": {
+              "count": 3,
+              "maximum": 24.704133,
+              "median": 24.636274,
+              "minimum": 24.583853
+            },
+            "trigger_to_last_cold_done_ms": {
+              "count": 0,
+              "maximum": null,
+              "median": null,
+              "minimum": null
+            },
+            "trigger_to_last_cold_first_ms": {
+              "count": 0,
+              "maximum": null,
+              "median": null,
+              "minimum": null
+            },
+            "whole_wave_ms": {
+              "count": 3,
+              "maximum": 5052.884565,
+              "median": 5050.866064,
+              "minimum": 5032.846641
+            }
+          },
+          "partial_exposures": 0,
+          "verified_waves": 3
+        },
+        "1": {
+          "included_indices": [
+            1,
+            4,
+            11
+          ],
+          "included_waves": 3,
+          "metrics": {
+            "role_skew_ms": {
+              "count": 3,
+              "maximum": 0.0,
+              "median": 0.0,
+              "minimum": 0.0
+            },
+            "send_skew_ms": {
+              "count": 3,
+              "maximum": 0.0,
+              "median": 0.0,
+              "minimum": 0.0
+            },
+            "sentinel_whole_max_gap_ms": {
+              "count": 3,
+              "maximum": 1316.214371,
+              "median": 1315.426803,
+              "minimum": 1310.766901
+            },
+            "sentinel_whole_p95_gap_ms": {
+              "count": 3,
+              "maximum": 24.953275,
+              "median": 24.894135,
+              "minimum": 24.886503
+            },
+            "through_last_cold_done": {
+              "largest_gap_overlap_with_window_ms": {
+                "count": 3,
+                "maximum": 1316.214371,
+                "median": 1315.426803,
+                "minimum": 1310.766901
+              },
+              "longest_intersecting_gap_ms": {
+                "count": 3,
+                "maximum": 1316.214371,
+                "median": 1315.426803,
+                "minimum": 1310.766901
+              },
+              "p95_intersecting_gap_ms": {
+                "count": 3,
+                "maximum": 1298.406653,
+                "median": 1297.825685,
+                "minimum": 1285.493354
+              }
+            },
+            "through_last_cold_first": {
+              "largest_gap_overlap_with_window_ms": {
+                "count": 3,
+                "maximum": 1316.214371,
+                "median": 1315.426803,
+                "minimum": 1310.766901
+              },
+              "longest_intersecting_gap_ms": {
+                "count": 3,
+                "maximum": 1316.214371,
+                "median": 1315.426803,
+                "minimum": 1310.766901
+              },
+              "p95_intersecting_gap_ms": {
+                "count": 3,
+                "maximum": 1298.406653,
+                "median": 1297.825685,
+                "minimum": 1285.493354
+              }
+            },
+            "trigger_to_last_cold_done_ms": {
+              "count": 3,
+              "maximum": 2974.133344,
+              "median": 2963.331802,
+              "minimum": 2936.976767
+            },
+            "trigger_to_last_cold_first_ms": {
+              "count": 3,
+              "maximum": 2787.63113,
+              "median": 2785.736502,
+              "minimum": 2767.677121
+            },
+            "whole_wave_ms": {
+              "count": 3,
+              "maximum": 7768.806749,
+              "median": 7762.972689,
+              "minimum": 7727.417738
+            }
+          },
+          "partial_exposures": 0,
+          "verified_waves": 3
+        },
+        "3": {
+          "included_indices": [
+            2,
+            5,
+            8
+          ],
+          "included_waves": 3,
+          "metrics": {
+            "role_skew_ms": {
+              "count": 3,
+              "maximum": 1.637528,
+              "median": 1.473428,
+              "minimum": 1.424147
+            },
+            "send_skew_ms": {
+              "count": 3,
+              "maximum": 0.281722,
+              "median": 0.155551,
+              "minimum": 0.151321
+            },
+            "sentinel_whole_max_gap_ms": {
+              "count": 3,
+              "maximum": 3876.846705,
+              "median": 3870.463949,
+              "minimum": 3864.383103
+            },
+            "sentinel_whole_p95_gap_ms": {
+              "count": 3,
+              "maximum": 24.938525,
+              "median": 24.872794,
+              "minimum": 24.842614
+            },
+            "through_last_cold_done": {
+              "largest_gap_overlap_with_window_ms": {
+                "count": 3,
+                "maximum": 3876.846705,
+                "median": 3870.463949,
+                "minimum": 3864.383103
+              },
+              "longest_intersecting_gap_ms": {
+                "count": 3,
+                "maximum": 3876.846705,
+                "median": 3870.463949,
+                "minimum": 3864.383103
+              },
+              "p95_intersecting_gap_ms": {
+                "count": 3,
+                "maximum": 3839.158796,
+                "median": 3833.610628,
+                "minimum": 3831.287193
+              }
+            },
+            "through_last_cold_first": {
+              "largest_gap_overlap_with_window_ms": {
+                "count": 3,
+                "maximum": 3876.846705,
+                "median": 3870.463949,
+                "minimum": 3864.383103
+              },
+              "longest_intersecting_gap_ms": {
+                "count": 3,
+                "maximum": 3876.846705,
+                "median": 3870.463949,
+                "minimum": 3864.383103
+              },
+              "p95_intersecting_gap_ms": {
+                "count": 3,
+                "maximum": 3839.158796,
+                "median": 3833.610628,
+                "minimum": 3831.287193
+              }
+            },
+            "trigger_to_last_cold_done_ms": {
+              "count": 3,
+              "maximum": 8277.111144,
+              "median": 8268.476032,
+              "minimum": 8262.819524
+            },
+            "trigger_to_last_cold_first_ms": {
+              "count": 3,
+              "maximum": 8046.453762,
+              "median": 8037.331453,
+              "minimum": 8033.389457
+            },
+            "whole_wave_ms": {
+              "count": 3,
+              "maximum": 13077.116912,
+              "median": 13059.259493,
+              "minimum": 13056.751571
+            }
+          },
+          "partial_exposures": 0,
+          "verified_waves": 3
+        },
+        "5": {
+          "included_indices": [
+            3,
+            6,
+            9
+          ],
+          "included_waves": 3,
+          "metrics": {
+            "role_skew_ms": {
+              "count": 3,
+              "maximum": 3.485357,
+              "median": 3.229866,
+              "minimum": 2.889295
+            },
+            "send_skew_ms": {
+              "count": 3,
+              "maximum": 0.539572,
+              "median": 0.435533,
+              "minimum": 0.238531
+            },
+            "sentinel_whole_max_gap_ms": {
+              "count": 3,
+              "maximum": 6446.748639,
+              "median": 6438.885348,
+              "minimum": 6428.786058
+            },
+            "sentinel_whole_p95_gap_ms": {
+              "count": 3,
+              "maximum": 25.265406,
+              "median": 24.930475,
+              "minimum": 24.917004
+            },
+            "through_last_cold_done": {
+              "largest_gap_overlap_with_window_ms": {
+                "count": 3,
+                "maximum": 6446.748639,
+                "median": 6438.885348,
+                "minimum": 6428.786058
+              },
+              "longest_intersecting_gap_ms": {
+                "count": 3,
+                "maximum": 6446.748639,
+                "median": 6438.885348,
+                "minimum": 6428.786058
+              },
+              "p95_intersecting_gap_ms": {
+                "count": 3,
+                "maximum": 6385.606757,
+                "median": 6378.212905,
+                "minimum": 6377.304401
+              }
+            },
+            "through_last_cold_first": {
+              "largest_gap_overlap_with_window_ms": {
+                "count": 3,
+                "maximum": 6446.748639,
+                "median": 6438.885348,
+                "minimum": 6428.786058
+              },
+              "longest_intersecting_gap_ms": {
+                "count": 3,
+                "maximum": 6446.748639,
+                "median": 6438.885348,
+                "minimum": 6428.786058
+              },
+              "p95_intersecting_gap_ms": {
+                "count": 3,
+                "maximum": 6385.606757,
+                "median": 6378.212905,
+                "minimum": 6377.304401
+              }
+            },
+            "trigger_to_last_cold_done_ms": {
+              "count": 3,
+              "maximum": 13660.803441,
+              "median": 13629.093471,
+              "minimum": 13576.218867
+            },
+            "trigger_to_last_cold_first_ms": {
+              "count": 3,
+              "maximum": 13342.901256,
+              "median": 13315.320233,
+              "minimum": 13305.240062
+            },
+            "whole_wave_ms": {
+              "count": 3,
+              "maximum": 18470.959882,
+              "median": 18446.676187,
+              "minimum": 18370.963438
+            }
+          },
+          "partial_exposures": 0,
+          "verified_waves": 3
+        }
+      },
+      "matched_solo_windows": [
+        {
+          "comparable_full_coverage": true,
+          "index": 1,
+          "matched_solo": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 2785.736502,
+            "intersecting_gaps": 377,
+            "largest_gap_overlap_with_window_ms": 29.755359,
+            "longest_end_from_trigger_ms": 2565.90095,
+            "longest_intersecting_gap_ms": 29.755359,
+            "longest_start_from_trigger_ms": 2536.145591,
+            "nonempty_deltas": 376,
+            "p95_intersecting_gap_ms": 25.320757,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.284581,
+            "window_ms": 2785.451921
+          },
+          "nominal_cold_requests": 1,
+          "qualified_concurrent": true,
+          "repeat": 0,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 2785.736502,
+            "intersecting_gaps": 20,
+            "largest_gap_overlap_with_window_ms": 1315.426803,
+            "longest_end_from_trigger_ms": 2657.254758,
+            "longest_intersecting_gap_ms": 1315.426803,
+            "longest_start_from_trigger_ms": 1341.827955,
+            "nonempty_deltas": 19,
+            "p95_intersecting_gap_ms": 1297.825685,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.284581,
+            "window_ms": 2785.451921
+          },
+          "window": "through_last_cold_first"
+        },
+        {
+          "comparable_full_coverage": true,
+          "index": 1,
+          "matched_solo": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 2963.331802,
+            "intersecting_gaps": 444,
+            "largest_gap_overlap_with_window_ms": 40.272051,
+            "longest_end_from_trigger_ms": 3004.996161,
+            "longest_intersecting_gap_ms": 55.780689,
+            "longest_start_from_trigger_ms": 2949.215472,
+            "nonempty_deltas": 443,
+            "p95_intersecting_gap_ms": 25.320757,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.284581,
+            "window_ms": 2963.047221
+          },
+          "nominal_cold_requests": 1,
+          "qualified_concurrent": true,
+          "repeat": 0,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 2963.331802,
+            "intersecting_gaps": 36,
+            "largest_gap_overlap_with_window_ms": 1315.426803,
+            "longest_end_from_trigger_ms": 2657.254758,
+            "longest_intersecting_gap_ms": 1315.426803,
+            "longest_start_from_trigger_ms": 1341.827955,
+            "nonempty_deltas": 35,
+            "p95_intersecting_gap_ms": 1297.825685,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.284581,
+            "window_ms": 2963.047221
+          },
+          "window": "through_last_cold_done"
+        },
+        {
+          "comparable_full_coverage": false,
+          "index": 2,
+          "matched_solo": {
+            "complete_sentinel_coverage": false,
+            "end_from_trigger_ms": 8037.331453,
+            "intersecting_gaps": 1466,
+            "largest_gap_overlap_with_window_ms": 97.968601,
+            "longest_end_from_trigger_ms": 4637.664524,
+            "longest_intersecting_gap_ms": 97.968601,
+            "longest_start_from_trigger_ms": 4539.695923,
+            "nonempty_deltas": 1466,
+            "p95_intersecting_gap_ms": 24.578433,
+            "sentinel_last_delta_before_window_end": true,
+            "start_from_trigger_ms": 0.351362,
+            "window_ms": 8036.980091
+          },
+          "nominal_cold_requests": 3,
+          "qualified_concurrent": true,
+          "repeat": 0,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 8037.331453,
+            "intersecting_gaps": 20,
+            "largest_gap_overlap_with_window_ms": 3870.463949,
+            "longest_end_from_trigger_ms": 7744.260495,
+            "longest_intersecting_gap_ms": 3870.463949,
+            "longest_start_from_trigger_ms": 3873.796546,
+            "nonempty_deltas": 19,
+            "p95_intersecting_gap_ms": 3831.287193,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.351362,
+            "window_ms": 8036.980091
+          },
+          "window": "through_last_cold_first"
+        },
+        {
+          "comparable_full_coverage": false,
+          "index": 2,
+          "matched_solo": {
+            "complete_sentinel_coverage": false,
+            "end_from_trigger_ms": 8262.819524,
+            "intersecting_gaps": 1466,
+            "largest_gap_overlap_with_window_ms": 97.968601,
+            "longest_end_from_trigger_ms": 4637.664524,
+            "longest_intersecting_gap_ms": 97.968601,
+            "longest_start_from_trigger_ms": 4539.695923,
+            "nonempty_deltas": 1466,
+            "p95_intersecting_gap_ms": 24.578433,
+            "sentinel_last_delta_before_window_end": true,
+            "start_from_trigger_ms": 0.351362,
+            "window_ms": 8262.468162
+          },
+          "nominal_cold_requests": 3,
+          "qualified_concurrent": true,
+          "repeat": 0,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 8262.819524,
+            "intersecting_gaps": 36,
+            "largest_gap_overlap_with_window_ms": 3870.463949,
+            "longest_end_from_trigger_ms": 7744.260495,
+            "longest_intersecting_gap_ms": 3870.463949,
+            "longest_start_from_trigger_ms": 3873.796546,
+            "nonempty_deltas": 35,
+            "p95_intersecting_gap_ms": 3831.287193,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.351362,
+            "window_ms": 8262.468162
+          },
+          "window": "through_last_cold_done"
+        },
+        {
+          "comparable_full_coverage": false,
+          "index": 3,
+          "matched_solo": {
+            "complete_sentinel_coverage": false,
+            "end_from_trigger_ms": 13315.320233,
+            "intersecting_gaps": 1466,
+            "largest_gap_overlap_with_window_ms": 97.968601,
+            "longest_end_from_trigger_ms": 4637.664524,
+            "longest_intersecting_gap_ms": 97.968601,
+            "longest_start_from_trigger_ms": 4539.695923,
+            "nonempty_deltas": 1466,
+            "p95_intersecting_gap_ms": 24.578433,
+            "sentinel_last_delta_before_window_end": true,
+            "start_from_trigger_ms": 0.305372,
+            "window_ms": 13315.014861
+          },
+          "nominal_cold_requests": 5,
+          "qualified_concurrent": true,
+          "repeat": 0,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 13315.320233,
+            "intersecting_gaps": 20,
+            "largest_gap_overlap_with_window_ms": 6438.885348,
+            "longest_end_from_trigger_ms": 12859.007083,
+            "longest_intersecting_gap_ms": 6438.885348,
+            "longest_start_from_trigger_ms": 6420.121735,
+            "nonempty_deltas": 19,
+            "p95_intersecting_gap_ms": 6377.304401,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.305372,
+            "window_ms": 13315.014861
+          },
+          "window": "through_last_cold_first"
+        },
+        {
+          "comparable_full_coverage": false,
+          "index": 3,
+          "matched_solo": {
+            "complete_sentinel_coverage": false,
+            "end_from_trigger_ms": 13629.093471,
+            "intersecting_gaps": 1466,
+            "largest_gap_overlap_with_window_ms": 97.968601,
+            "longest_end_from_trigger_ms": 4637.664524,
+            "longest_intersecting_gap_ms": 97.968601,
+            "longest_start_from_trigger_ms": 4539.695923,
+            "nonempty_deltas": 1466,
+            "p95_intersecting_gap_ms": 24.578433,
+            "sentinel_last_delta_before_window_end": true,
+            "start_from_trigger_ms": 0.305372,
+            "window_ms": 13628.788099
+          },
+          "nominal_cold_requests": 5,
+          "qualified_concurrent": true,
+          "repeat": 0,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 13629.093471,
+            "intersecting_gaps": 38,
+            "largest_gap_overlap_with_window_ms": 6438.885348,
+            "longest_end_from_trigger_ms": 12859.007083,
+            "longest_intersecting_gap_ms": 6438.885348,
+            "longest_start_from_trigger_ms": 6420.121735,
+            "nonempty_deltas": 37,
+            "p95_intersecting_gap_ms": 6377.304401,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.305372,
+            "window_ms": 13628.788099
+          },
+          "window": "through_last_cold_done"
+        },
+        {
+          "comparable_full_coverage": true,
+          "index": 4,
+          "matched_solo": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 2767.677121,
+            "intersecting_gaps": 377,
+            "largest_gap_overlap_with_window_ms": 28.474672,
+            "longest_end_from_trigger_ms": 560.997113,
+            "longest_intersecting_gap_ms": 28.474672,
+            "longest_start_from_trigger_ms": 532.522441,
+            "nonempty_deltas": 376,
+            "p95_intersecting_gap_ms": 25.238156,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.270111,
+            "window_ms": 2767.40701
+          },
+          "nominal_cold_requests": 1,
+          "qualified_concurrent": true,
+          "repeat": 1,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 2767.677121,
+            "intersecting_gaps": 20,
+            "largest_gap_overlap_with_window_ms": 1310.766901,
+            "longest_end_from_trigger_ms": 2638.744177,
+            "longest_intersecting_gap_ms": 1310.766901,
+            "longest_start_from_trigger_ms": 1327.977276,
+            "nonempty_deltas": 19,
+            "p95_intersecting_gap_ms": 1285.493354,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.270111,
+            "window_ms": 2767.40701
+          },
+          "window": "through_last_cold_first"
+        },
+        {
+          "comparable_full_coverage": true,
+          "index": 4,
+          "matched_solo": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 2936.976767,
+            "intersecting_gaps": 444,
+            "largest_gap_overlap_with_window_ms": 36.176431,
+            "longest_end_from_trigger_ms": 2989.66041,
+            "longest_intersecting_gap_ms": 55.758938,
+            "longest_start_from_trigger_ms": 2933.901472,
+            "nonempty_deltas": 443,
+            "p95_intersecting_gap_ms": 25.378307,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.270111,
+            "window_ms": 2936.706656
+          },
+          "nominal_cold_requests": 1,
+          "qualified_concurrent": true,
+          "repeat": 1,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 2936.976767,
+            "intersecting_gaps": 36,
+            "largest_gap_overlap_with_window_ms": 1310.766901,
+            "longest_end_from_trigger_ms": 2638.744177,
+            "longest_intersecting_gap_ms": 1310.766901,
+            "longest_start_from_trigger_ms": 1327.977276,
+            "nonempty_deltas": 35,
+            "p95_intersecting_gap_ms": 1285.493354,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.270111,
+            "window_ms": 2936.706656
+          },
+          "window": "through_last_cold_done"
+        },
+        {
+          "comparable_full_coverage": false,
+          "index": 5,
+          "matched_solo": {
+            "complete_sentinel_coverage": false,
+            "end_from_trigger_ms": 8033.389457,
+            "intersecting_gaps": 1466,
+            "largest_gap_overlap_with_window_ms": 99.916499,
+            "longest_end_from_trigger_ms": 4753.476485,
+            "longest_intersecting_gap_ms": 99.916499,
+            "longest_start_from_trigger_ms": 4653.559986,
+            "nonempty_deltas": 1466,
+            "p95_intersecting_gap_ms": 24.552773,
+            "sentinel_last_delta_before_window_end": true,
+            "start_from_trigger_ms": 0.324392,
+            "window_ms": 8033.065065
+          },
+          "nominal_cold_requests": 3,
+          "qualified_concurrent": true,
+          "repeat": 1,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 8033.389457,
+            "intersecting_gaps": 20,
+            "largest_gap_overlap_with_window_ms": 3864.383103,
+            "longest_end_from_trigger_ms": 7746.580194,
+            "longest_intersecting_gap_ms": 3864.383103,
+            "longest_start_from_trigger_ms": 3882.197091,
+            "nonempty_deltas": 19,
+            "p95_intersecting_gap_ms": 3839.158796,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.324392,
+            "window_ms": 8033.065065
+          },
+          "window": "through_last_cold_first"
+        },
+        {
+          "comparable_full_coverage": false,
+          "index": 5,
+          "matched_solo": {
+            "complete_sentinel_coverage": false,
+            "end_from_trigger_ms": 8268.476032,
+            "intersecting_gaps": 1466,
+            "largest_gap_overlap_with_window_ms": 99.916499,
+            "longest_end_from_trigger_ms": 4753.476485,
+            "longest_intersecting_gap_ms": 99.916499,
+            "longest_start_from_trigger_ms": 4653.559986,
+            "nonempty_deltas": 1466,
+            "p95_intersecting_gap_ms": 24.552773,
+            "sentinel_last_delta_before_window_end": true,
+            "start_from_trigger_ms": 0.324392,
+            "window_ms": 8268.15164
+          },
+          "nominal_cold_requests": 3,
+          "qualified_concurrent": true,
+          "repeat": 1,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 8268.476032,
+            "intersecting_gaps": 38,
+            "largest_gap_overlap_with_window_ms": 3864.383103,
+            "longest_end_from_trigger_ms": 7746.580194,
+            "longest_intersecting_gap_ms": 3864.383103,
+            "longest_start_from_trigger_ms": 3882.197091,
+            "nonempty_deltas": 37,
+            "p95_intersecting_gap_ms": 3839.158796,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.324392,
+            "window_ms": 8268.15164
+          },
+          "window": "through_last_cold_done"
+        },
+        {
+          "comparable_full_coverage": false,
+          "index": 6,
+          "matched_solo": {
+            "complete_sentinel_coverage": false,
+            "end_from_trigger_ms": 13305.240062,
+            "intersecting_gaps": 1466,
+            "largest_gap_overlap_with_window_ms": 99.916499,
+            "longest_end_from_trigger_ms": 4753.476485,
+            "longest_intersecting_gap_ms": 99.916499,
+            "longest_start_from_trigger_ms": 4653.559986,
+            "nonempty_deltas": 1466,
+            "p95_intersecting_gap_ms": 24.552773,
+            "sentinel_last_delta_before_window_end": true,
+            "start_from_trigger_ms": 0.396942,
+            "window_ms": 13304.84312
+          },
+          "nominal_cold_requests": 5,
+          "qualified_concurrent": true,
+          "repeat": 1,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 13305.240062,
+            "intersecting_gaps": 20,
+            "largest_gap_overlap_with_window_ms": 6428.786058,
+            "longest_end_from_trigger_ms": 12850.4994,
+            "longest_intersecting_gap_ms": 6428.786058,
+            "longest_start_from_trigger_ms": 6421.713342,
+            "nonempty_deltas": 19,
+            "p95_intersecting_gap_ms": 6378.212905,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.396942,
+            "window_ms": 13304.84312
+          },
+          "window": "through_last_cold_first"
+        },
+        {
+          "comparable_full_coverage": false,
+          "index": 6,
+          "matched_solo": {
+            "complete_sentinel_coverage": false,
+            "end_from_trigger_ms": 13576.218867,
+            "intersecting_gaps": 1466,
+            "largest_gap_overlap_with_window_ms": 99.916499,
+            "longest_end_from_trigger_ms": 4753.476485,
+            "longest_intersecting_gap_ms": 99.916499,
+            "longest_start_from_trigger_ms": 4653.559986,
+            "nonempty_deltas": 1466,
+            "p95_intersecting_gap_ms": 24.552773,
+            "sentinel_last_delta_before_window_end": true,
+            "start_from_trigger_ms": 0.396942,
+            "window_ms": 13575.821925
+          },
+          "nominal_cold_requests": 5,
+          "qualified_concurrent": true,
+          "repeat": 1,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 13576.218867,
+            "intersecting_gaps": 36,
+            "largest_gap_overlap_with_window_ms": 6428.786058,
+            "longest_end_from_trigger_ms": 12850.4994,
+            "longest_intersecting_gap_ms": 6428.786058,
+            "longest_start_from_trigger_ms": 6421.713342,
+            "nonempty_deltas": 35,
+            "p95_intersecting_gap_ms": 6378.212905,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.396942,
+            "window_ms": 13575.821925
+          },
+          "window": "through_last_cold_done"
+        },
+        {
+          "comparable_full_coverage": false,
+          "index": 8,
+          "matched_solo": {
+            "complete_sentinel_coverage": false,
+            "end_from_trigger_ms": 8046.453762,
+            "intersecting_gaps": 1466,
+            "largest_gap_overlap_with_window_ms": 98.575468,
+            "longest_end_from_trigger_ms": 4771.034247,
+            "longest_intersecting_gap_ms": 98.575468,
+            "longest_start_from_trigger_ms": 4672.458779,
+            "nonempty_deltas": 1466,
+            "p95_intersecting_gap_ms": 24.699353,
+            "sentinel_last_delta_before_window_end": true,
+            "start_from_trigger_ms": 0.274191,
+            "window_ms": 8046.179571
+          },
+          "nominal_cold_requests": 3,
+          "qualified_concurrent": true,
+          "repeat": 2,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 8046.453762,
+            "intersecting_gaps": 20,
+            "largest_gap_overlap_with_window_ms": 3876.846705,
+            "longest_end_from_trigger_ms": 7753.499358,
+            "longest_intersecting_gap_ms": 3876.846705,
+            "longest_start_from_trigger_ms": 3876.652653,
+            "nonempty_deltas": 19,
+            "p95_intersecting_gap_ms": 3833.610628,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.274191,
+            "window_ms": 8046.179571
+          },
+          "window": "through_last_cold_first"
+        },
+        {
+          "comparable_full_coverage": false,
+          "index": 8,
+          "matched_solo": {
+            "complete_sentinel_coverage": false,
+            "end_from_trigger_ms": 8277.111144,
+            "intersecting_gaps": 1466,
+            "largest_gap_overlap_with_window_ms": 98.575468,
+            "longest_end_from_trigger_ms": 4771.034247,
+            "longest_intersecting_gap_ms": 98.575468,
+            "longest_start_from_trigger_ms": 4672.458779,
+            "nonempty_deltas": 1466,
+            "p95_intersecting_gap_ms": 24.699353,
+            "sentinel_last_delta_before_window_end": true,
+            "start_from_trigger_ms": 0.274191,
+            "window_ms": 8276.836953
+          },
+          "nominal_cold_requests": 3,
+          "qualified_concurrent": true,
+          "repeat": 2,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 8277.111144,
+            "intersecting_gaps": 36,
+            "largest_gap_overlap_with_window_ms": 3876.846705,
+            "longest_end_from_trigger_ms": 7753.499358,
+            "longest_intersecting_gap_ms": 3876.846705,
+            "longest_start_from_trigger_ms": 3876.652653,
+            "nonempty_deltas": 35,
+            "p95_intersecting_gap_ms": 3833.610628,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.274191,
+            "window_ms": 8276.836953
+          },
+          "window": "through_last_cold_done"
+        },
+        {
+          "comparable_full_coverage": false,
+          "index": 9,
+          "matched_solo": {
+            "complete_sentinel_coverage": false,
+            "end_from_trigger_ms": 13342.901256,
+            "intersecting_gaps": 1466,
+            "largest_gap_overlap_with_window_ms": 98.575468,
+            "longest_end_from_trigger_ms": 4771.034247,
+            "longest_intersecting_gap_ms": 98.575468,
+            "longest_start_from_trigger_ms": 4672.458779,
+            "nonempty_deltas": 1466,
+            "p95_intersecting_gap_ms": 24.699353,
+            "sentinel_last_delta_before_window_end": true,
+            "start_from_trigger_ms": 0.427972,
+            "window_ms": 13342.473284
+          },
+          "nominal_cold_requests": 5,
+          "qualified_concurrent": true,
+          "repeat": 2,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 13342.901256,
+            "intersecting_gaps": 20,
+            "largest_gap_overlap_with_window_ms": 6446.748639,
+            "longest_end_from_trigger_ms": 12874.881837,
+            "longest_intersecting_gap_ms": 6446.748639,
+            "longest_start_from_trigger_ms": 6428.133198,
+            "nonempty_deltas": 19,
+            "p95_intersecting_gap_ms": 6385.606757,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.427972,
+            "window_ms": 13342.473284
+          },
+          "window": "through_last_cold_first"
+        },
+        {
+          "comparable_full_coverage": false,
+          "index": 9,
+          "matched_solo": {
+            "complete_sentinel_coverage": false,
+            "end_from_trigger_ms": 13660.803441,
+            "intersecting_gaps": 1466,
+            "largest_gap_overlap_with_window_ms": 98.575468,
+            "longest_end_from_trigger_ms": 4771.034247,
+            "longest_intersecting_gap_ms": 98.575468,
+            "longest_start_from_trigger_ms": 4672.458779,
+            "nonempty_deltas": 1466,
+            "p95_intersecting_gap_ms": 24.699353,
+            "sentinel_last_delta_before_window_end": true,
+            "start_from_trigger_ms": 0.427972,
+            "window_ms": 13660.375469
+          },
+          "nominal_cold_requests": 5,
+          "qualified_concurrent": true,
+          "repeat": 2,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 13660.803441,
+            "intersecting_gaps": 38,
+            "largest_gap_overlap_with_window_ms": 6446.748639,
+            "longest_end_from_trigger_ms": 12874.881837,
+            "longest_intersecting_gap_ms": 6446.748639,
+            "longest_start_from_trigger_ms": 6428.133198,
+            "nonempty_deltas": 37,
+            "p95_intersecting_gap_ms": 6385.606757,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.427972,
+            "window_ms": 13660.375469
+          },
+          "window": "through_last_cold_done"
+        },
+        {
+          "comparable_full_coverage": true,
+          "index": 11,
+          "matched_solo": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 2787.63113,
+            "intersecting_gaps": 377,
+            "largest_gap_overlap_with_window_ms": 40.950463,
+            "longest_end_from_trigger_ms": 2029.010782,
+            "longest_intersecting_gap_ms": 40.950463,
+            "longest_start_from_trigger_ms": 1988.060319,
+            "nonempty_deltas": 376,
+            "p95_intersecting_gap_ms": 25.399286,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.267541,
+            "window_ms": 2787.363589
+          },
+          "nominal_cold_requests": 1,
+          "qualified_concurrent": true,
+          "repeat": 2,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 2787.63113,
+            "intersecting_gaps": 20,
+            "largest_gap_overlap_with_window_ms": 1316.214371,
+            "longest_end_from_trigger_ms": 2657.541006,
+            "longest_intersecting_gap_ms": 1316.214371,
+            "longest_start_from_trigger_ms": 1341.326635,
+            "nonempty_deltas": 19,
+            "p95_intersecting_gap_ms": 1298.406653,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.267541,
+            "window_ms": 2787.363589
+          },
+          "window": "through_last_cold_first"
+        },
+        {
+          "comparable_full_coverage": true,
+          "index": 11,
+          "matched_solo": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 2974.133344,
+            "intersecting_gaps": 444,
+            "largest_gap_overlap_with_window_ms": 40.950463,
+            "longest_end_from_trigger_ms": 3004.219124,
+            "longest_intersecting_gap_ms": 52.125619,
+            "longest_start_from_trigger_ms": 2952.093505,
+            "nonempty_deltas": 443,
+            "p95_intersecting_gap_ms": 25.458726,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.267541,
+            "window_ms": 2973.865803
+          },
+          "nominal_cold_requests": 1,
+          "qualified_concurrent": true,
+          "repeat": 2,
+          "treatment": {
+            "complete_sentinel_coverage": true,
+            "end_from_trigger_ms": 2974.133344,
+            "intersecting_gaps": 38,
+            "largest_gap_overlap_with_window_ms": 1316.214371,
+            "longest_end_from_trigger_ms": 2657.541006,
+            "longest_intersecting_gap_ms": 1316.214371,
+            "longest_start_from_trigger_ms": 1341.326635,
+            "nonempty_deltas": 37,
+            "p95_intersecting_gap_ms": 1298.406653,
+            "sentinel_last_delta_before_window_end": false,
+            "start_from_trigger_ms": 0.267541,
+            "window_ms": 2973.865803
+          },
+          "window": "through_last_cold_done"
+        }
+      ],
+      "outcome": "complete",
+      "rejections": [],
+      "unobserved_indices": [],
+      "verified_waves": [
+        {
+          "cold": [],
+          "exposure": {
+            "all_resident_snapshots": 0,
+            "all_sides_prefilling_and_sentinel_decoding_snapshots": 0,
+            "classification": "solo",
+            "common_window_ms": null,
+            "common_window_samples": 0,
+            "monitor_samples": 100,
+            "native_peak": 1,
+            "native_prefilling_histogram_in_common": {},
+            "qualified": true
+          },
+          "first_role_crossing": null,
+          "first_send_crossing": null,
+          "index": 0,
+          "nominal_cold_requests": 0,
+          "prime_matches_warm": true,
+          "repeat": 0,
+          "roles_before_first_cold_output": null,
+          "roles_before_sentinel_done": null,
+          "sentinel": {
+            "begin_from_trigger_ms": -235.43767,
+            "done_from_trigger_ms": 4817.446895,
+            "finish": "length",
+            "first_from_trigger_ms": -182.610715,
+            "from_first_to_done_ms": 5000.05761,
+            "name": "sentinel",
+            "nonempty_deltas": 1499,
+            "role_from_trigger_ms": -235.032638,
+            "send_from_trigger_ms": -235.37302,
+            "ttft_ms": 52.826955,
+            "usage": {
+              "completion_tokens": 1500,
+              "prompt_tokens": 25625,
+              "total_tokens": 27125
+            }
+          },
+          "sentinel_matches_first_warm": true,
+          "timings": {
+            "role_skew_ms": null,
+            "send_skew_ms": null,
+            "send_to_last_cold_done_ms": null,
+            "send_to_last_cold_first_ms": null,
+            "sentinel_whole_max_gap_ms": 97.968601,
+            "sentinel_whole_p95_gap_ms": 24.636274,
+            "trigger_to_last_cold_done_ms": null,
+            "trigger_to_last_cold_first_ms": null,
+            "whole_wave_ms": 5052.884565
+          },
+          "watchdog": {
+            "maximum_gap_ms": 2078.443937,
+            "minimum_gpu_free_mib": [
+              5490.0,
+              5688.0
+            ],
+            "samples": 9
+          },
+          "windows": {
+            "role_through_last_cold_done": null,
+            "role_through_last_cold_first": null,
+            "sentinel_after_trigger": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 4817.393935,
+              "intersecting_gaps": 1467,
+              "largest_gap_overlap_with_window_ms": 97.968601,
+              "longest_end_from_trigger_ms": 4637.664524,
+              "longest_intersecting_gap_ms": 97.968601,
+              "longest_start_from_trigger_ms": 4539.695923,
+              "nonempty_deltas": 1468,
+              "p95_intersecting_gap_ms": 24.578433,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.0,
+              "window_ms": 4817.393935
+            },
+            "through_last_cold_done": null,
+            "through_last_cold_first": null
+          },
+          "work": {
+            "cold_prompt_tokens": [],
+            "cold_total_restored_tokens": 0,
+            "cold_total_uncached_tokens": 0,
+            "native_peak_logical_active": 1,
+            "sampled_peak_logical_active": 1,
+            "sampled_peak_prefilling": 0,
+            "sentinel_prompt_tokens": 25625,
+            "sentinel_restored_tokens": 25600
+          }
+        },
+        {
+          "cold": [
+            {
+              "begin_from_trigger_ms": 0.08475,
+              "done_from_trigger_ms": 2963.331802,
+              "finish": "length",
+              "first_from_trigger_ms": 2785.736502,
+              "from_first_to_done_ms": 177.5953,
+              "name": "cold-0",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 44.065611,
+              "send_from_trigger_ms": 0.284581,
+              "ttft_ms": 2785.651752,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            }
+          ],
+          "exposure": {
+            "all_resident_snapshots": 54,
+            "all_sides_prefilling_and_sentinel_decoding_snapshots": 54,
+            "classification": "verified_concurrent",
+            "common_window_ms": 2741.670891,
+            "common_window_samples": 54,
+            "monitor_samples": 153,
+            "native_peak": 2,
+            "native_prefilling_histogram_in_common": {
+              "1": 54
+            },
+            "qualified": true
+          },
+          "first_role_crossing": {
+            "after_from_trigger_ms": 1341.827955,
+            "before_from_trigger_ms": 44.00227,
+            "gap_ms": 1297.825685
+          },
+          "first_send_crossing": {
+            "after_from_trigger_ms": 21.98217,
+            "before_from_trigger_ms": 0.03999,
+            "gap_ms": 21.94218
+          },
+          "index": 1,
+          "nominal_cold_requests": 1,
+          "prime_matches_warm": true,
+          "repeat": 0,
+          "roles_before_first_cold_output": 1,
+          "roles_before_sentinel_done": 1,
+          "sentinel": {
+            "begin_from_trigger_ms": -234.510926,
+            "done_from_trigger_ms": 7528.461763,
+            "finish": "length",
+            "first_from_trigger_ms": -181.692201,
+            "from_first_to_done_ms": 7710.153964,
+            "name": "sentinel",
+            "nonempty_deltas": 1499,
+            "role_from_trigger_ms": -233.833542,
+            "send_from_trigger_ms": -234.359835,
+            "ttft_ms": 52.818725,
+            "usage": {
+              "completion_tokens": 1500,
+              "prompt_tokens": 25625,
+              "total_tokens": 27125
+            }
+          },
+          "sentinel_matches_first_warm": true,
+          "timings": {
+            "role_skew_ms": 0.0,
+            "send_skew_ms": 0.0,
+            "send_to_last_cold_done_ms": 2963.047221,
+            "send_to_last_cold_first_ms": 2785.451921,
+            "sentinel_whole_max_gap_ms": 1315.426803,
+            "sentinel_whole_p95_gap_ms": 24.953275,
+            "trigger_to_last_cold_done_ms": 2963.331802,
+            "trigger_to_last_cold_first_ms": 2785.736502,
+            "whole_wave_ms": 7762.972689
+          },
+          "watchdog": {
+            "maximum_gap_ms": 2076.98019,
+            "minimum_gpu_free_mib": [
+              1658.0,
+              4760.0
+            ],
+            "samples": 10
+          },
+          "windows": {
+            "role_through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 2963.331802,
+              "intersecting_gaps": 30,
+              "largest_gap_overlap_with_window_ms": 1315.426803,
+              "longest_end_from_trigger_ms": 2657.254758,
+              "longest_intersecting_gap_ms": 1315.426803,
+              "longest_start_from_trigger_ms": 1341.827955,
+              "nonempty_deltas": 29,
+              "p95_intersecting_gap_ms": 1297.825685,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 44.065611,
+              "window_ms": 2919.266191
+            },
+            "role_through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 2785.736502,
+              "intersecting_gaps": 14,
+              "largest_gap_overlap_with_window_ms": 1315.426803,
+              "longest_end_from_trigger_ms": 2657.254758,
+              "longest_intersecting_gap_ms": 1315.426803,
+              "longest_start_from_trigger_ms": 1341.827955,
+              "nonempty_deltas": 13,
+              "p95_intersecting_gap_ms": 1315.426803,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 44.065611,
+              "window_ms": 2741.670891
+            },
+            "sentinel_after_trigger": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 7528.413813,
+              "intersecting_gaps": 1467,
+              "largest_gap_overlap_with_window_ms": 1315.426803,
+              "longest_end_from_trigger_ms": 2657.254758,
+              "longest_intersecting_gap_ms": 1315.426803,
+              "longest_start_from_trigger_ms": 1341.827955,
+              "nonempty_deltas": 1468,
+              "p95_intersecting_gap_ms": 24.941955,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.0,
+              "window_ms": 7528.413813
+            },
+            "through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 2963.331802,
+              "intersecting_gaps": 36,
+              "largest_gap_overlap_with_window_ms": 1315.426803,
+              "longest_end_from_trigger_ms": 2657.254758,
+              "longest_intersecting_gap_ms": 1315.426803,
+              "longest_start_from_trigger_ms": 1341.827955,
+              "nonempty_deltas": 35,
+              "p95_intersecting_gap_ms": 1297.825685,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.284581,
+              "window_ms": 2963.047221
+            },
+            "through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 2785.736502,
+              "intersecting_gaps": 20,
+              "largest_gap_overlap_with_window_ms": 1315.426803,
+              "longest_end_from_trigger_ms": 2657.254758,
+              "longest_intersecting_gap_ms": 1315.426803,
+              "longest_start_from_trigger_ms": 1341.827955,
+              "nonempty_deltas": 19,
+              "p95_intersecting_gap_ms": 1297.825685,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.284581,
+              "window_ms": 2785.451921
+            }
+          },
+          "work": {
+            "cold_prompt_tokens": [
+              24640
+            ],
+            "cold_total_restored_tokens": 0,
+            "cold_total_uncached_tokens": 24640,
+            "native_peak_logical_active": 2,
+            "sampled_peak_logical_active": 2,
+            "sampled_peak_prefilling": 1,
+            "sentinel_prompt_tokens": 25625,
+            "sentinel_restored_tokens": 25600
+          }
+        },
+        {
+          "cold": [
+            {
+              "begin_from_trigger_ms": 0.273321,
+              "done_from_trigger_ms": 8262.819524,
+              "finish": "length",
+              "first_from_trigger_ms": 8037.331453,
+              "from_first_to_done_ms": 225.488071,
+              "name": "cold-0",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 44.049261,
+              "send_from_trigger_ms": 0.445122,
+              "ttft_ms": 8037.058132,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.07051,
+              "done_from_trigger_ms": 8260.516522,
+              "finish": "length",
+              "first_from_trigger_ms": 8037.046432,
+              "from_first_to_done_ms": 223.47009,
+              "name": "cold-1",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 42.575833,
+              "send_from_trigger_ms": 0.351362,
+              "ttft_ms": 8036.975922,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.185481,
+              "done_from_trigger_ms": 8261.567707,
+              "finish": "length",
+              "first_from_trigger_ms": 8037.197293,
+              "from_first_to_done_ms": 224.370414,
+              "name": "cold-2",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 43.284257,
+              "send_from_trigger_ms": 0.506913,
+              "ttft_ms": 8037.011812,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            }
+          ],
+          "exposure": {
+            "all_resident_snapshots": 158,
+            "all_sides_prefilling_and_sentinel_decoding_snapshots": 158,
+            "classification": "verified_concurrent",
+            "common_window_ms": 7992.997171,
+            "common_window_samples": 158,
+            "monitor_samples": 258,
+            "native_peak": 4,
+            "native_prefilling_histogram_in_common": {
+              "3": 158
+            },
+            "qualified": true
+          },
+          "first_role_crossing": {
+            "after_from_trigger_ms": 3873.796546,
+            "before_from_trigger_ms": 42.509353,
+            "gap_ms": 3831.287193
+          },
+          "first_send_crossing": {
+            "after_from_trigger_ms": 20.672984,
+            "before_from_trigger_ms": 0.03409,
+            "gap_ms": 20.638894
+          },
+          "index": 2,
+          "nominal_cold_requests": 3,
+          "prime_matches_warm": true,
+          "repeat": 0,
+          "roles_before_first_cold_output": 3,
+          "roles_before_sentinel_done": 3,
+          "sentinel": {
+            "begin_from_trigger_ms": -233.137689,
+            "done_from_trigger_ms": 12823.613882,
+            "finish": "length",
+            "first_from_trigger_ms": -180.086983,
+            "from_first_to_done_ms": 13003.700865,
+            "name": "sentinel",
+            "nonempty_deltas": 1499,
+            "role_from_trigger_ms": -232.673226,
+            "send_from_trigger_ms": -233.021998,
+            "ttft_ms": 53.050706,
+            "usage": {
+              "completion_tokens": 1500,
+              "prompt_tokens": 25625,
+              "total_tokens": 27125
+            }
+          },
+          "sentinel_matches_first_warm": true,
+          "timings": {
+            "role_skew_ms": 1.473428,
+            "send_skew_ms": 0.155551,
+            "send_to_last_cold_done_ms": 8262.468162,
+            "send_to_last_cold_first_ms": 8036.980091,
+            "sentinel_whole_max_gap_ms": 3870.463949,
+            "sentinel_whole_p95_gap_ms": 24.842614,
+            "trigger_to_last_cold_done_ms": 8262.819524,
+            "trigger_to_last_cold_first_ms": 8037.331453,
+            "whole_wave_ms": 13056.751571
+          },
+          "watchdog": {
+            "maximum_gap_ms": 2078.511528,
+            "minimum_gpu_free_mib": [
+              1444.0,
+              4232.0
+            ],
+            "samples": 12
+          },
+          "windows": {
+            "role_through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 8262.819524,
+              "intersecting_gaps": 30,
+              "largest_gap_overlap_with_window_ms": 3870.463949,
+              "longest_end_from_trigger_ms": 7744.260495,
+              "longest_intersecting_gap_ms": 3870.463949,
+              "longest_start_from_trigger_ms": 3873.796546,
+              "nonempty_deltas": 29,
+              "p95_intersecting_gap_ms": 3831.287193,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 42.575833,
+              "window_ms": 8220.243691
+            },
+            "role_through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 8037.331453,
+              "intersecting_gaps": 14,
+              "largest_gap_overlap_with_window_ms": 3870.463949,
+              "longest_end_from_trigger_ms": 7744.260495,
+              "longest_intersecting_gap_ms": 3870.463949,
+              "longest_start_from_trigger_ms": 3873.796546,
+              "nonempty_deltas": 13,
+              "p95_intersecting_gap_ms": 3870.463949,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 42.575833,
+              "window_ms": 7994.75562
+            },
+            "sentinel_after_trigger": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 12823.565982,
+              "intersecting_gaps": 1467,
+              "largest_gap_overlap_with_window_ms": 3870.463949,
+              "longest_end_from_trigger_ms": 7744.260495,
+              "longest_intersecting_gap_ms": 3870.463949,
+              "longest_start_from_trigger_ms": 3873.796546,
+              "nonempty_deltas": 1468,
+              "p95_intersecting_gap_ms": 24.807674,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.0,
+              "window_ms": 12823.565982
+            },
+            "through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 8262.819524,
+              "intersecting_gaps": 36,
+              "largest_gap_overlap_with_window_ms": 3870.463949,
+              "longest_end_from_trigger_ms": 7744.260495,
+              "longest_intersecting_gap_ms": 3870.463949,
+              "longest_start_from_trigger_ms": 3873.796546,
+              "nonempty_deltas": 35,
+              "p95_intersecting_gap_ms": 3831.287193,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.351362,
+              "window_ms": 8262.468162
+            },
+            "through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 8037.331453,
+              "intersecting_gaps": 20,
+              "largest_gap_overlap_with_window_ms": 3870.463949,
+              "longest_end_from_trigger_ms": 7744.260495,
+              "longest_intersecting_gap_ms": 3870.463949,
+              "longest_start_from_trigger_ms": 3873.796546,
+              "nonempty_deltas": 19,
+              "p95_intersecting_gap_ms": 3831.287193,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.351362,
+              "window_ms": 8036.980091
+            }
+          },
+          "work": {
+            "cold_prompt_tokens": [
+              24640,
+              24640,
+              24640
+            ],
+            "cold_total_restored_tokens": 0,
+            "cold_total_uncached_tokens": 73920,
+            "native_peak_logical_active": 4,
+            "sampled_peak_logical_active": 4,
+            "sampled_peak_prefilling": 3,
+            "sentinel_prompt_tokens": 25625,
+            "sentinel_restored_tokens": 25600
+          }
+        },
+        {
+          "cold": [
+            {
+              "begin_from_trigger_ms": 0.217791,
+              "done_from_trigger_ms": 13626.634199,
+              "finish": "length",
+              "first_from_trigger_ms": 13315.094362,
+              "from_first_to_done_ms": 311.539837,
+              "name": "cold-0",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 44.00381,
+              "send_from_trigger_ms": 0.585563,
+              "ttft_ms": 13314.876571,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.127251,
+              "done_from_trigger_ms": 13629.093471,
+              "finish": "length",
+              "first_from_trigger_ms": 13315.320233,
+              "from_first_to_done_ms": 313.773238,
+              "name": "cold-1",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 46.341672,
+              "send_from_trigger_ms": 0.680874,
+              "ttft_ms": 13315.192982,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.484823,
+              "done_from_trigger_ms": 13600.046286,
+              "finish": "length",
+              "first_from_trigger_ms": 13315.026962,
+              "from_first_to_done_ms": 285.019324,
+              "name": "cold-2",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 45.570858,
+              "send_from_trigger_ms": 0.844944,
+              "ttft_ms": 13314.542139,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.059681,
+              "done_from_trigger_ms": 13598.7593,
+              "finish": "length",
+              "first_from_trigger_ms": 13315.142652,
+              "from_first_to_done_ms": 283.616648,
+              "name": "cold-3",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 42.856315,
+              "send_from_trigger_ms": 0.305372,
+              "ttft_ms": 13315.082971,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.351892,
+              "done_from_trigger_ms": 13627.837725,
+              "finish": "length",
+              "first_from_trigger_ms": 13315.218653,
+              "from_first_to_done_ms": 312.619072,
+              "name": "cold-4",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 44.773104,
+              "send_from_trigger_ms": 0.781924,
+              "ttft_ms": 13314.866761,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            }
+          ],
+          "exposure": {
+            "all_resident_snapshots": 263,
+            "all_sides_prefilling_and_sentinel_decoding_snapshots": 263,
+            "classification": "verified_concurrent",
+            "common_window_ms": 13268.68529,
+            "common_window_samples": 263,
+            "monitor_samples": 365,
+            "native_peak": 6,
+            "native_prefilling_histogram_in_common": {
+              "5": 263
+            },
+            "qualified": true
+          },
+          "first_role_crossing": {
+            "after_from_trigger_ms": 6420.121735,
+            "before_from_trigger_ms": 42.817334,
+            "gap_ms": 6377.304401
+          },
+          "first_send_crossing": {
+            "after_from_trigger_ms": 20.855364,
+            "before_from_trigger_ms": 0.03638,
+            "gap_ms": 20.818984
+          },
+          "index": 3,
+          "nominal_cold_requests": 5,
+          "prime_matches_warm": true,
+          "repeat": 0,
+          "roles_before_first_cold_output": 5,
+          "roles_before_sentinel_done": 5,
+          "sentinel": {
+            "begin_from_trigger_ms": -233.295776,
+            "done_from_trigger_ms": 18213.380411,
+            "finish": "length",
+            "first_from_trigger_ms": -180.497392,
+            "from_first_to_done_ms": 18393.877803,
+            "name": "sentinel",
+            "nonempty_deltas": 1499,
+            "role_from_trigger_ms": -232.778813,
+            "send_from_trigger_ms": -233.142595,
+            "ttft_ms": 52.798384,
+            "usage": {
+              "completion_tokens": 1500,
+              "prompt_tokens": 25625,
+              "total_tokens": 27125
+            }
+          },
+          "sentinel_matches_first_warm": true,
+          "timings": {
+            "role_skew_ms": 3.485357,
+            "send_skew_ms": 0.539572,
+            "send_to_last_cold_done_ms": 13628.788099,
+            "send_to_last_cold_first_ms": 13315.014861,
+            "sentinel_whole_max_gap_ms": 6438.885348,
+            "sentinel_whole_p95_gap_ms": 24.917004,
+            "trigger_to_last_cold_done_ms": 13629.093471,
+            "trigger_to_last_cold_first_ms": 13315.320233,
+            "whole_wave_ms": 18446.676187
+          },
+          "watchdog": {
+            "maximum_gap_ms": 2078.141896,
+            "minimum_gpu_free_mib": [
+              1324.0,
+              3898.0
+            ],
+            "samples": 15
+          },
+          "windows": {
+            "role_through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 13629.093471,
+              "intersecting_gaps": 32,
+              "largest_gap_overlap_with_window_ms": 6438.885348,
+              "longest_end_from_trigger_ms": 12859.007083,
+              "longest_intersecting_gap_ms": 6438.885348,
+              "longest_start_from_trigger_ms": 6420.121735,
+              "nonempty_deltas": 31,
+              "p95_intersecting_gap_ms": 6377.304401,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 42.856315,
+              "window_ms": 13586.237156
+            },
+            "role_through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 13315.320233,
+              "intersecting_gaps": 14,
+              "largest_gap_overlap_with_window_ms": 6438.885348,
+              "longest_end_from_trigger_ms": 12859.007083,
+              "longest_intersecting_gap_ms": 6438.885348,
+              "longest_start_from_trigger_ms": 6420.121735,
+              "nonempty_deltas": 13,
+              "p95_intersecting_gap_ms": 6438.885348,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 42.856315,
+              "window_ms": 13272.463918
+            },
+            "sentinel_after_trigger": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 18213.329861,
+              "intersecting_gaps": 1467,
+              "largest_gap_overlap_with_window_ms": 6438.885348,
+              "longest_end_from_trigger_ms": 12859.007083,
+              "longest_intersecting_gap_ms": 6438.885348,
+              "longest_start_from_trigger_ms": 6420.121735,
+              "nonempty_deltas": 1468,
+              "p95_intersecting_gap_ms": 24.914124,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.0,
+              "window_ms": 18213.329861
+            },
+            "through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 13629.093471,
+              "intersecting_gaps": 38,
+              "largest_gap_overlap_with_window_ms": 6438.885348,
+              "longest_end_from_trigger_ms": 12859.007083,
+              "longest_intersecting_gap_ms": 6438.885348,
+              "longest_start_from_trigger_ms": 6420.121735,
+              "nonempty_deltas": 37,
+              "p95_intersecting_gap_ms": 6377.304401,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.305372,
+              "window_ms": 13628.788099
+            },
+            "through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 13315.320233,
+              "intersecting_gaps": 20,
+              "largest_gap_overlap_with_window_ms": 6438.885348,
+              "longest_end_from_trigger_ms": 12859.007083,
+              "longest_intersecting_gap_ms": 6438.885348,
+              "longest_start_from_trigger_ms": 6420.121735,
+              "nonempty_deltas": 19,
+              "p95_intersecting_gap_ms": 6377.304401,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.305372,
+              "window_ms": 13315.014861
+            }
+          },
+          "work": {
+            "cold_prompt_tokens": [
+              24640,
+              24640,
+              24640,
+              24640,
+              24640
+            ],
+            "cold_total_restored_tokens": 0,
+            "cold_total_uncached_tokens": 123200,
+            "native_peak_logical_active": 6,
+            "sampled_peak_logical_active": 6,
+            "sampled_peak_prefilling": 5,
+            "sentinel_prompt_tokens": 25625,
+            "sentinel_restored_tokens": 25600
+          }
+        },
+        {
+          "cold": [
+            {
+              "begin_from_trigger_ms": 0.06648,
+              "done_from_trigger_ms": 2936.976767,
+              "finish": "length",
+              "first_from_trigger_ms": 2767.677121,
+              "from_first_to_done_ms": 169.299646,
+              "name": "cold-0",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 42.553603,
+              "send_from_trigger_ms": 0.270111,
+              "ttft_ms": 2767.610641,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            }
+          ],
+          "exposure": {
+            "all_resident_snapshots": 54,
+            "all_sides_prefilling_and_sentinel_decoding_snapshots": 54,
+            "classification": "verified_concurrent",
+            "common_window_ms": 2725.123518,
+            "common_window_samples": 54,
+            "monitor_samples": 153,
+            "native_peak": 2,
+            "native_prefilling_histogram_in_common": {
+              "1": 54
+            },
+            "qualified": true
+          },
+          "first_role_crossing": {
+            "after_from_trigger_ms": 1327.977276,
+            "before_from_trigger_ms": 42.483922,
+            "gap_ms": 1285.493354
+          },
+          "first_send_crossing": {
+            "after_from_trigger_ms": 20.792974,
+            "before_from_trigger_ms": 0.03042,
+            "gap_ms": 20.762554
+          },
+          "index": 4,
+          "nominal_cold_requests": 1,
+          "prime_matches_warm": true,
+          "repeat": 1,
+          "roles_before_first_cold_output": 1,
+          "roles_before_sentinel_done": 1,
+          "sentinel": {
+            "begin_from_trigger_ms": -233.633618,
+            "done_from_trigger_ms": 7493.78412,
+            "finish": "length",
+            "first_from_trigger_ms": -181.010605,
+            "from_first_to_done_ms": 7674.794725,
+            "name": "sentinel",
+            "nonempty_deltas": 1499,
+            "role_from_trigger_ms": -233.211066,
+            "send_from_trigger_ms": -233.572087,
+            "ttft_ms": 52.623013,
+            "usage": {
+              "completion_tokens": 1500,
+              "prompt_tokens": 25625,
+              "total_tokens": 27125
+            }
+          },
+          "sentinel_matches_first_warm": true,
+          "timings": {
+            "role_skew_ms": 0.0,
+            "send_skew_ms": 0.0,
+            "send_to_last_cold_done_ms": 2936.706656,
+            "send_to_last_cold_first_ms": 2767.40701,
+            "sentinel_whole_max_gap_ms": 1310.766901,
+            "sentinel_whole_p95_gap_ms": 24.894135,
+            "trigger_to_last_cold_done_ms": 2936.976767,
+            "trigger_to_last_cold_first_ms": 2767.677121,
+            "whole_wave_ms": 7727.417738
+          },
+          "watchdog": {
+            "maximum_gap_ms": 2078.692888,
+            "minimum_gpu_free_mib": [
+              1628.0,
+              4748.0
+            ],
+            "samples": 10
+          },
+          "windows": {
+            "role_through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 2936.976767,
+              "intersecting_gaps": 30,
+              "largest_gap_overlap_with_window_ms": 1310.766901,
+              "longest_end_from_trigger_ms": 2638.744177,
+              "longest_intersecting_gap_ms": 1310.766901,
+              "longest_start_from_trigger_ms": 1327.977276,
+              "nonempty_deltas": 29,
+              "p95_intersecting_gap_ms": 1285.493354,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 42.553603,
+              "window_ms": 2894.423164
+            },
+            "role_through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 2767.677121,
+              "intersecting_gaps": 14,
+              "largest_gap_overlap_with_window_ms": 1310.766901,
+              "longest_end_from_trigger_ms": 2638.744177,
+              "longest_intersecting_gap_ms": 1310.766901,
+              "longest_start_from_trigger_ms": 1327.977276,
+              "nonempty_deltas": 13,
+              "p95_intersecting_gap_ms": 1310.766901,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 42.553603,
+              "window_ms": 2725.123518
+            },
+            "sentinel_after_trigger": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 7493.75984,
+              "intersecting_gaps": 1467,
+              "largest_gap_overlap_with_window_ms": 1310.766901,
+              "longest_end_from_trigger_ms": 2638.744177,
+              "longest_intersecting_gap_ms": 1310.766901,
+              "longest_start_from_trigger_ms": 1327.977276,
+              "nonempty_deltas": 1468,
+              "p95_intersecting_gap_ms": 24.886885,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.0,
+              "window_ms": 7493.75984
+            },
+            "through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 2936.976767,
+              "intersecting_gaps": 36,
+              "largest_gap_overlap_with_window_ms": 1310.766901,
+              "longest_end_from_trigger_ms": 2638.744177,
+              "longest_intersecting_gap_ms": 1310.766901,
+              "longest_start_from_trigger_ms": 1327.977276,
+              "nonempty_deltas": 35,
+              "p95_intersecting_gap_ms": 1285.493354,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.270111,
+              "window_ms": 2936.706656
+            },
+            "through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 2767.677121,
+              "intersecting_gaps": 20,
+              "largest_gap_overlap_with_window_ms": 1310.766901,
+              "longest_end_from_trigger_ms": 2638.744177,
+              "longest_intersecting_gap_ms": 1310.766901,
+              "longest_start_from_trigger_ms": 1327.977276,
+              "nonempty_deltas": 19,
+              "p95_intersecting_gap_ms": 1285.493354,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.270111,
+              "window_ms": 2767.40701
+            }
+          },
+          "work": {
+            "cold_prompt_tokens": [
+              24640
+            ],
+            "cold_total_restored_tokens": 0,
+            "cold_total_uncached_tokens": 24640,
+            "native_peak_logical_active": 2,
+            "sampled_peak_logical_active": 2,
+            "sampled_peak_prefilling": 1,
+            "sentinel_prompt_tokens": 25625,
+            "sentinel_restored_tokens": 25600
+          }
+        },
+        {
+          "cold": [
+            {
+              "begin_from_trigger_ms": 0.064501,
+              "done_from_trigger_ms": 8267.385616,
+              "finish": "length",
+              "first_from_trigger_ms": 8032.972685,
+              "from_first_to_done_ms": 234.412931,
+              "name": "cold-0",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 42.888515,
+              "send_from_trigger_ms": 0.324392,
+              "ttft_ms": 8032.908184,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.236661,
+              "done_from_trigger_ms": 8217.247446,
+              "finish": "length",
+              "first_from_trigger_ms": 8033.281716,
+              "from_first_to_done_ms": 183.96573,
+              "name": "cold-1",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 44.526043,
+              "send_from_trigger_ms": 0.408972,
+              "ttft_ms": 8033.045055,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.175331,
+              "done_from_trigger_ms": 8268.476032,
+              "finish": "length",
+              "first_from_trigger_ms": 8033.389457,
+              "from_first_to_done_ms": 235.086575,
+              "name": "cold-2",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 43.764769,
+              "send_from_trigger_ms": 0.475713,
+              "ttft_ms": 8033.214126,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            }
+          ],
+          "exposure": {
+            "all_resident_snapshots": 158,
+            "all_sides_prefilling_and_sentinel_decoding_snapshots": 158,
+            "classification": "verified_concurrent",
+            "common_window_ms": 7988.446642,
+            "common_window_samples": 158,
+            "monitor_samples": 258,
+            "native_peak": 4,
+            "native_prefilling_histogram_in_common": {
+              "3": 158
+            },
+            "qualified": true
+          },
+          "first_role_crossing": {
+            "after_from_trigger_ms": 42.944215,
+            "before_from_trigger_ms": 21.076536,
+            "gap_ms": 21.867679
+          },
+          "first_send_crossing": {
+            "after_from_trigger_ms": 21.050096,
+            "before_from_trigger_ms": 0.03191,
+            "gap_ms": 21.018186
+          },
+          "index": 5,
+          "nominal_cold_requests": 3,
+          "prime_matches_warm": true,
+          "repeat": 1,
+          "roles_before_first_cold_output": 3,
+          "roles_before_sentinel_done": 3,
+          "sentinel": {
+            "begin_from_trigger_ms": -235.141025,
+            "done_from_trigger_ms": 12824.118468,
+            "finish": "length",
+            "first_from_trigger_ms": -181.967529,
+            "from_first_to_done_ms": 13006.085997,
+            "name": "sentinel",
+            "nonempty_deltas": 1499,
+            "role_from_trigger_ms": -234.576652,
+            "send_from_trigger_ms": -235.020424,
+            "ttft_ms": 53.173496,
+            "usage": {
+              "completion_tokens": 1500,
+              "prompt_tokens": 25625,
+              "total_tokens": 27125
+            }
+          },
+          "sentinel_matches_first_warm": true,
+          "timings": {
+            "role_skew_ms": 1.637528,
+            "send_skew_ms": 0.151321,
+            "send_to_last_cold_done_ms": 8268.15164,
+            "send_to_last_cold_first_ms": 8033.065065,
+            "sentinel_whole_max_gap_ms": 3864.383103,
+            "sentinel_whole_p95_gap_ms": 24.872794,
+            "trigger_to_last_cold_done_ms": 8268.476032,
+            "trigger_to_last_cold_first_ms": 8033.389457,
+            "whole_wave_ms": 13059.259493
+          },
+          "watchdog": {
+            "maximum_gap_ms": 2075.261401,
+            "minimum_gpu_free_mib": [
+              1420.0,
+              4328.0
+            ],
+            "samples": 12
+          },
+          "windows": {
+            "role_through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 8268.476032,
+              "intersecting_gaps": 36,
+              "largest_gap_overlap_with_window_ms": 3864.383103,
+              "longest_end_from_trigger_ms": 7746.580194,
+              "longest_intersecting_gap_ms": 3864.383103,
+              "longest_start_from_trigger_ms": 3882.197091,
+              "nonempty_deltas": 35,
+              "p95_intersecting_gap_ms": 3839.158796,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 42.888515,
+              "window_ms": 8225.587517
+            },
+            "role_through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 8033.389457,
+              "intersecting_gaps": 18,
+              "largest_gap_overlap_with_window_ms": 3864.383103,
+              "longest_end_from_trigger_ms": 7746.580194,
+              "longest_intersecting_gap_ms": 3864.383103,
+              "longest_start_from_trigger_ms": 3882.197091,
+              "nonempty_deltas": 17,
+              "p95_intersecting_gap_ms": 3864.383103,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 42.888515,
+              "window_ms": 7990.500942
+            },
+            "sentinel_after_trigger": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 12824.070298,
+              "intersecting_gaps": 1467,
+              "largest_gap_overlap_with_window_ms": 3864.383103,
+              "longest_end_from_trigger_ms": 7746.580194,
+              "longest_intersecting_gap_ms": 3864.383103,
+              "longest_start_from_trigger_ms": 3882.197091,
+              "nonempty_deltas": 1468,
+              "p95_intersecting_gap_ms": 24.842684,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.0,
+              "window_ms": 12824.070298
+            },
+            "through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 8268.476032,
+              "intersecting_gaps": 38,
+              "largest_gap_overlap_with_window_ms": 3864.383103,
+              "longest_end_from_trigger_ms": 7746.580194,
+              "longest_intersecting_gap_ms": 3864.383103,
+              "longest_start_from_trigger_ms": 3882.197091,
+              "nonempty_deltas": 37,
+              "p95_intersecting_gap_ms": 3839.158796,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.324392,
+              "window_ms": 8268.15164
+            },
+            "through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 8033.389457,
+              "intersecting_gaps": 20,
+              "largest_gap_overlap_with_window_ms": 3864.383103,
+              "longest_end_from_trigger_ms": 7746.580194,
+              "longest_intersecting_gap_ms": 3864.383103,
+              "longest_start_from_trigger_ms": 3882.197091,
+              "nonempty_deltas": 19,
+              "p95_intersecting_gap_ms": 3839.158796,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.324392,
+              "window_ms": 8033.065065
+            }
+          },
+          "work": {
+            "cold_prompt_tokens": [
+              24640,
+              24640,
+              24640
+            ],
+            "cold_total_restored_tokens": 0,
+            "cold_total_uncached_tokens": 73920,
+            "native_peak_logical_active": 4,
+            "sampled_peak_logical_active": 4,
+            "sampled_peak_prefilling": 3,
+            "sentinel_prompt_tokens": 25625,
+            "sentinel_restored_tokens": 25600
+          }
+        },
+        {
+          "cold": [
+            {
+              "begin_from_trigger_ms": 0.270171,
+              "done_from_trigger_ms": 13571.376773,
+              "finish": "length",
+              "first_from_trigger_ms": 13305.200112,
+              "from_first_to_done_ms": 266.176661,
+              "name": "cold-0",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 43.535938,
+              "send_from_trigger_ms": 0.635473,
+              "ttft_ms": 13304.929941,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.06008,
+              "done_from_trigger_ms": 13573.675424,
+              "finish": "length",
+              "first_from_trigger_ms": 13305.130142,
+              "from_first_to_done_ms": 268.545282,
+              "name": "cold-1",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 45.212816,
+              "send_from_trigger_ms": 0.396942,
+              "ttft_ms": 13305.070062,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.225441,
+              "done_from_trigger_ms": 13572.345767,
+              "finish": "length",
+              "first_from_trigger_ms": 13305.240062,
+              "from_first_to_done_ms": 267.105705,
+              "name": "cold-2",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 44.349202,
+              "send_from_trigger_ms": 0.558943,
+              "ttft_ms": 13305.014621,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.12364,
+              "done_from_trigger_ms": 13574.93501,
+              "finish": "length",
+              "first_from_trigger_ms": 13304.943281,
+              "from_first_to_done_ms": 269.991729,
+              "name": "cold-3",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 46.00246,
+              "send_from_trigger_ms": 0.440602,
+              "ttft_ms": 13304.819641,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.176151,
+              "done_from_trigger_ms": 13576.218867,
+              "finish": "length",
+              "first_from_trigger_ms": 13305.038541,
+              "from_first_to_done_ms": 271.180326,
+              "name": "cold-4",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 46.765804,
+              "send_from_trigger_ms": 0.480272,
+              "ttft_ms": 13304.86239,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            }
+          ],
+          "exposure": {
+            "all_resident_snapshots": 263,
+            "all_sides_prefilling_and_sentinel_decoding_snapshots": 263,
+            "classification": "verified_concurrent",
+            "common_window_ms": 13258.177477,
+            "common_window_samples": 263,
+            "monitor_samples": 364,
+            "native_peak": 6,
+            "native_prefilling_histogram_in_common": {
+              "5": 263
+            },
+            "qualified": true
+          },
+          "first_role_crossing": {
+            "after_from_trigger_ms": 6421.713342,
+            "before_from_trigger_ms": 43.500437,
+            "gap_ms": 6378.212905
+          },
+          "first_send_crossing": {
+            "after_from_trigger_ms": 20.812734,
+            "before_from_trigger_ms": 0.02827,
+            "gap_ms": 20.784464
+          },
+          "index": 6,
+          "nominal_cold_requests": 5,
+          "prime_matches_warm": true,
+          "repeat": 1,
+          "roles_before_first_cold_output": 5,
+          "roles_before_sentinel_done": 5,
+          "sentinel": {
+            "begin_from_trigger_ms": -232.974514,
+            "done_from_trigger_ms": 18137.988924,
+            "finish": "length",
+            "first_from_trigger_ms": -180.00239,
+            "from_first_to_done_ms": 18317.991314,
+            "name": "sentinel",
+            "nonempty_deltas": 1499,
+            "role_from_trigger_ms": -232.275141,
+            "send_from_trigger_ms": -232.793243,
+            "ttft_ms": 52.972124,
+            "usage": {
+              "completion_tokens": 1500,
+              "prompt_tokens": 25625,
+              "total_tokens": 27125
+            }
+          },
+          "sentinel_matches_first_warm": true,
+          "timings": {
+            "role_skew_ms": 3.229866,
+            "send_skew_ms": 0.238531,
+            "send_to_last_cold_done_ms": 13575.821925,
+            "send_to_last_cold_first_ms": 13304.84312,
+            "sentinel_whole_max_gap_ms": 6428.786058,
+            "sentinel_whole_p95_gap_ms": 24.930475,
+            "trigger_to_last_cold_done_ms": 13576.218867,
+            "trigger_to_last_cold_first_ms": 13305.240062,
+            "whole_wave_ms": 18370.963438
+          },
+          "watchdog": {
+            "maximum_gap_ms": 2078.876309,
+            "minimum_gpu_free_mib": [
+              1314.0,
+              3834.0
+            ],
+            "samples": 15
+          },
+          "windows": {
+            "role_through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 13576.218867,
+              "intersecting_gaps": 30,
+              "largest_gap_overlap_with_window_ms": 6428.786058,
+              "longest_end_from_trigger_ms": 12850.4994,
+              "longest_intersecting_gap_ms": 6428.786058,
+              "longest_start_from_trigger_ms": 6421.713342,
+              "nonempty_deltas": 29,
+              "p95_intersecting_gap_ms": 6378.212905,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 43.535938,
+              "window_ms": 13532.682929
+            },
+            "role_through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 13305.240062,
+              "intersecting_gaps": 14,
+              "largest_gap_overlap_with_window_ms": 6428.786058,
+              "longest_end_from_trigger_ms": 12850.4994,
+              "longest_intersecting_gap_ms": 6428.786058,
+              "longest_start_from_trigger_ms": 6421.713342,
+              "nonempty_deltas": 13,
+              "p95_intersecting_gap_ms": 6428.786058,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 43.535938,
+              "window_ms": 13261.704124
+            },
+            "sentinel_after_trigger": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 18137.939954,
+              "intersecting_gaps": 1467,
+              "largest_gap_overlap_with_window_ms": 6428.786058,
+              "longest_end_from_trigger_ms": 12850.4994,
+              "longest_intersecting_gap_ms": 6428.786058,
+              "longest_start_from_trigger_ms": 6421.713342,
+              "nonempty_deltas": 1468,
+              "p95_intersecting_gap_ms": 24.926234,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.0,
+              "window_ms": 18137.939954
+            },
+            "through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 13576.218867,
+              "intersecting_gaps": 36,
+              "largest_gap_overlap_with_window_ms": 6428.786058,
+              "longest_end_from_trigger_ms": 12850.4994,
+              "longest_intersecting_gap_ms": 6428.786058,
+              "longest_start_from_trigger_ms": 6421.713342,
+              "nonempty_deltas": 35,
+              "p95_intersecting_gap_ms": 6378.212905,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.396942,
+              "window_ms": 13575.821925
+            },
+            "through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 13305.240062,
+              "intersecting_gaps": 20,
+              "largest_gap_overlap_with_window_ms": 6428.786058,
+              "longest_end_from_trigger_ms": 12850.4994,
+              "longest_intersecting_gap_ms": 6428.786058,
+              "longest_start_from_trigger_ms": 6421.713342,
+              "nonempty_deltas": 19,
+              "p95_intersecting_gap_ms": 6378.212905,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.396942,
+              "window_ms": 13304.84312
+            }
+          },
+          "work": {
+            "cold_prompt_tokens": [
+              24640,
+              24640,
+              24640,
+              24640,
+              24640
+            ],
+            "cold_total_restored_tokens": 0,
+            "cold_total_uncached_tokens": 123200,
+            "native_peak_logical_active": 6,
+            "sampled_peak_logical_active": 6,
+            "sampled_peak_prefilling": 5,
+            "sentinel_prompt_tokens": 25625,
+            "sentinel_restored_tokens": 25600
+          }
+        },
+        {
+          "cold": [],
+          "exposure": {
+            "all_resident_snapshots": 0,
+            "all_sides_prefilling_and_sentinel_decoding_snapshots": 0,
+            "classification": "solo",
+            "common_window_ms": null,
+            "common_window_samples": 0,
+            "monitor_samples": 99,
+            "native_peak": 1,
+            "native_prefilling_histogram_in_common": {},
+            "qualified": true
+          },
+          "first_role_crossing": null,
+          "first_send_crossing": null,
+          "index": 7,
+          "nominal_cold_requests": 0,
+          "prime_matches_warm": true,
+          "repeat": 1,
+          "roles_before_first_cold_output": null,
+          "roles_before_sentinel_done": null,
+          "sentinel": {
+            "begin_from_trigger_ms": -234.15018,
+            "done_from_trigger_ms": 4798.696461,
+            "finish": "length",
+            "first_from_trigger_ms": -181.481997,
+            "from_first_to_done_ms": 4980.178458,
+            "name": "sentinel",
+            "nonempty_deltas": 1499,
+            "role_from_trigger_ms": -233.707558,
+            "send_from_trigger_ms": -234.08777,
+            "ttft_ms": 52.668183,
+            "usage": {
+              "completion_tokens": 1500,
+              "prompt_tokens": 25625,
+              "total_tokens": 27125
+            }
+          },
+          "sentinel_matches_first_warm": true,
+          "timings": {
+            "role_skew_ms": null,
+            "send_skew_ms": null,
+            "send_to_last_cold_done_ms": null,
+            "send_to_last_cold_first_ms": null,
+            "sentinel_whole_max_gap_ms": 99.916499,
+            "sentinel_whole_p95_gap_ms": 24.583853,
+            "trigger_to_last_cold_done_ms": null,
+            "trigger_to_last_cold_first_ms": null,
+            "whole_wave_ms": 5032.846641
+          },
+          "watchdog": {
+            "maximum_gap_ms": 2078.407067,
+            "minimum_gpu_free_mib": [
+              5490.0,
+              5688.0
+            ],
+            "samples": 9
+          },
+          "windows": {
+            "role_through_last_cold_done": null,
+            "role_through_last_cold_first": null,
+            "sentinel_after_trigger": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 4798.644301,
+              "intersecting_gaps": 1467,
+              "largest_gap_overlap_with_window_ms": 99.916499,
+              "longest_end_from_trigger_ms": 4753.476485,
+              "longest_intersecting_gap_ms": 99.916499,
+              "longest_start_from_trigger_ms": 4653.559986,
+              "nonempty_deltas": 1468,
+              "p95_intersecting_gap_ms": 24.552773,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.0,
+              "window_ms": 4798.644301
+            },
+            "through_last_cold_done": null,
+            "through_last_cold_first": null
+          },
+          "work": {
+            "cold_prompt_tokens": [],
+            "cold_total_restored_tokens": 0,
+            "cold_total_uncached_tokens": 0,
+            "native_peak_logical_active": 1,
+            "sampled_peak_logical_active": 1,
+            "sampled_peak_prefilling": 0,
+            "sentinel_prompt_tokens": 25625,
+            "sentinel_restored_tokens": 25600
+          }
+        },
+        {
+          "cold": [
+            {
+              "begin_from_trigger_ms": 0.12701,
+              "done_from_trigger_ms": 8275.962539,
+              "finish": "length",
+              "first_from_trigger_ms": 8046.337931,
+              "from_first_to_done_ms": 229.624608,
+              "name": "cold-0",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 43.743718,
+              "send_from_trigger_ms": 0.359902,
+              "ttft_ms": 8046.210921,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.06302,
+              "done_from_trigger_ms": 8274.874603,
+              "finish": "length",
+              "first_from_trigger_ms": 8046.453762,
+              "from_first_to_done_ms": 228.420841,
+              "name": "cold-1",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 43.093595,
+              "send_from_trigger_ms": 0.274191,
+              "ttft_ms": 8046.390742,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.210941,
+              "done_from_trigger_ms": 8277.111144,
+              "finish": "length",
+              "first_from_trigger_ms": 8046.398791,
+              "from_first_to_done_ms": 230.712353,
+              "name": "cold-2",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 44.517742,
+              "send_from_trigger_ms": 0.555913,
+              "ttft_ms": 8046.18785,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            }
+          ],
+          "exposure": {
+            "all_resident_snapshots": 158,
+            "all_sides_prefilling_and_sentinel_decoding_snapshots": 158,
+            "classification": "verified_concurrent",
+            "common_window_ms": 8001.820189,
+            "common_window_samples": 158,
+            "monitor_samples": 259,
+            "native_peak": 4,
+            "native_prefilling_histogram_in_common": {
+              "3": 158
+            },
+            "qualified": true
+          },
+          "first_role_crossing": {
+            "after_from_trigger_ms": 3876.652653,
+            "before_from_trigger_ms": 43.042025,
+            "gap_ms": 3833.610628
+          },
+          "first_send_crossing": {
+            "after_from_trigger_ms": 20.930205,
+            "before_from_trigger_ms": 0.03358,
+            "gap_ms": 20.896625
+          },
+          "index": 8,
+          "nominal_cold_requests": 3,
+          "prime_matches_warm": true,
+          "repeat": 2,
+          "roles_before_first_cold_output": 3,
+          "roles_before_sentinel_done": 3,
+          "sentinel": {
+            "begin_from_trigger_ms": -232.857214,
+            "done_from_trigger_ms": 12844.259698,
+            "finish": "length",
+            "first_from_trigger_ms": -180.214021,
+            "from_first_to_done_ms": 13024.473719,
+            "name": "sentinel",
+            "nonempty_deltas": 1499,
+            "role_from_trigger_ms": -232.01348,
+            "send_from_trigger_ms": -232.797314,
+            "ttft_ms": 52.643193,
+            "usage": {
+              "completion_tokens": 1500,
+              "prompt_tokens": 25625,
+              "total_tokens": 27125
+            }
+          },
+          "sentinel_matches_first_warm": true,
+          "timings": {
+            "role_skew_ms": 1.424147,
+            "send_skew_ms": 0.281722,
+            "send_to_last_cold_done_ms": 8276.836953,
+            "send_to_last_cold_first_ms": 8046.179571,
+            "sentinel_whole_max_gap_ms": 3876.846705,
+            "sentinel_whole_p95_gap_ms": 24.938525,
+            "trigger_to_last_cold_done_ms": 8277.111144,
+            "trigger_to_last_cold_first_ms": 8046.453762,
+            "whole_wave_ms": 13077.116912
+          },
+          "watchdog": {
+            "maximum_gap_ms": 2078.742239,
+            "minimum_gpu_free_mib": [
+              1422.0,
+              4382.0
+            ],
+            "samples": 12
+          },
+          "windows": {
+            "role_through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 8277.111144,
+              "intersecting_gaps": 30,
+              "largest_gap_overlap_with_window_ms": 3876.846705,
+              "longest_end_from_trigger_ms": 7753.499358,
+              "longest_intersecting_gap_ms": 3876.846705,
+              "longest_start_from_trigger_ms": 3876.652653,
+              "nonempty_deltas": 29,
+              "p95_intersecting_gap_ms": 3833.610628,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 43.093595,
+              "window_ms": 8234.017549
+            },
+            "role_through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 8046.453762,
+              "intersecting_gaps": 14,
+              "largest_gap_overlap_with_window_ms": 3876.846705,
+              "longest_end_from_trigger_ms": 7753.499358,
+              "longest_intersecting_gap_ms": 3876.846705,
+              "longest_start_from_trigger_ms": 3876.652653,
+              "nonempty_deltas": 13,
+              "p95_intersecting_gap_ms": 3876.846705,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 43.093595,
+              "window_ms": 8003.360167
+            },
+            "sentinel_after_trigger": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 12844.231598,
+              "intersecting_gaps": 1467,
+              "largest_gap_overlap_with_window_ms": 3876.846705,
+              "longest_end_from_trigger_ms": 7753.499358,
+              "longest_intersecting_gap_ms": 3876.846705,
+              "longest_start_from_trigger_ms": 3876.652653,
+              "nonempty_deltas": 1468,
+              "p95_intersecting_gap_ms": 24.931425,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.0,
+              "window_ms": 12844.231598
+            },
+            "through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 8277.111144,
+              "intersecting_gaps": 36,
+              "largest_gap_overlap_with_window_ms": 3876.846705,
+              "longest_end_from_trigger_ms": 7753.499358,
+              "longest_intersecting_gap_ms": 3876.846705,
+              "longest_start_from_trigger_ms": 3876.652653,
+              "nonempty_deltas": 35,
+              "p95_intersecting_gap_ms": 3833.610628,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.274191,
+              "window_ms": 8276.836953
+            },
+            "through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 8046.453762,
+              "intersecting_gaps": 20,
+              "largest_gap_overlap_with_window_ms": 3876.846705,
+              "longest_end_from_trigger_ms": 7753.499358,
+              "longest_intersecting_gap_ms": 3876.846705,
+              "longest_start_from_trigger_ms": 3876.652653,
+              "nonempty_deltas": 19,
+              "p95_intersecting_gap_ms": 3833.610628,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.274191,
+              "window_ms": 8046.179571
+            }
+          },
+          "work": {
+            "cold_prompt_tokens": [
+              24640,
+              24640,
+              24640
+            ],
+            "cold_total_restored_tokens": 0,
+            "cold_total_uncached_tokens": 73920,
+            "native_peak_logical_active": 4,
+            "sampled_peak_logical_active": 4,
+            "sampled_peak_prefilling": 3,
+            "sentinel_prompt_tokens": 25625,
+            "sentinel_restored_tokens": 25600
+          }
+        },
+        {
+          "cold": [
+            {
+              "begin_from_trigger_ms": 0.113221,
+              "done_from_trigger_ms": 13657.996747,
+              "finish": "length",
+              "first_from_trigger_ms": 13342.416494,
+              "from_first_to_done_ms": 315.580253,
+              "name": "cold-0",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 43.937708,
+              "send_from_trigger_ms": 0.556713,
+              "ttft_ms": 13342.303273,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.351182,
+              "done_from_trigger_ms": 13660.803441,
+              "finish": "length",
+              "first_from_trigger_ms": 13342.901256,
+              "from_first_to_done_ms": 317.902185,
+              "name": "cold-1",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 45.480046,
+              "send_from_trigger_ms": 0.668774,
+              "ttft_ms": 13342.550074,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.181051,
+              "done_from_trigger_ms": 13659.376564,
+              "finish": "length",
+              "first_from_trigger_ms": 13342.680395,
+              "from_first_to_done_ms": 316.696169,
+              "name": "cold-2",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 44.706422,
+              "send_from_trigger_ms": 0.427972,
+              "ttft_ms": 13342.499344,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.058331,
+              "done_from_trigger_ms": 13656.50748,
+              "finish": "length",
+              "first_from_trigger_ms": 13342.795656,
+              "from_first_to_done_ms": 313.711824,
+              "name": "cold-3",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 42.590751,
+              "send_from_trigger_ms": 0.863505,
+              "ttft_ms": 13342.737325,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            },
+            {
+              "begin_from_trigger_ms": 0.284642,
+              "done_from_trigger_ms": 13619.885898,
+              "finish": "length",
+              "first_from_trigger_ms": 13342.547254,
+              "from_first_to_done_ms": 277.338644,
+              "name": "cold-4",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 43.166914,
+              "send_from_trigger_ms": 0.802084,
+              "ttft_ms": 13342.262612,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            }
+          ],
+          "exposure": {
+            "all_resident_snapshots": 264,
+            "all_sides_prefilling_and_sentinel_decoding_snapshots": 264,
+            "classification": "verified_concurrent",
+            "common_window_ms": 13296.936448,
+            "common_window_samples": 264,
+            "monitor_samples": 366,
+            "native_peak": 6,
+            "native_prefilling_histogram_in_common": {
+              "5": 264
+            },
+            "qualified": true
+          },
+          "first_role_crossing": {
+            "after_from_trigger_ms": 6428.133198,
+            "before_from_trigger_ms": 42.526441,
+            "gap_ms": 6385.606757
+          },
+          "first_send_crossing": {
+            "after_from_trigger_ms": 20.745083,
+            "before_from_trigger_ms": 0.03317,
+            "gap_ms": 20.711913
+          },
+          "index": 9,
+          "nominal_cold_requests": 5,
+          "prime_matches_warm": true,
+          "repeat": 2,
+          "roles_before_first_cold_output": 5,
+          "roles_before_sentinel_done": 5,
+          "sentinel": {
+            "begin_from_trigger_ms": -232.611732,
+            "done_from_trigger_ms": 18238.34815,
+            "finish": "length",
+            "first_from_trigger_ms": -179.999261,
+            "from_first_to_done_ms": 18418.347411,
+            "name": "sentinel",
+            "nonempty_deltas": 1499,
+            "role_from_trigger_ms": -231.936179,
+            "send_from_trigger_ms": -232.471411,
+            "ttft_ms": 52.612471,
+            "usage": {
+              "completion_tokens": 1500,
+              "prompt_tokens": 25625,
+              "total_tokens": 27125
+            }
+          },
+          "sentinel_matches_first_warm": true,
+          "timings": {
+            "role_skew_ms": 2.889295,
+            "send_skew_ms": 0.435533,
+            "send_to_last_cold_done_ms": 13660.375469,
+            "send_to_last_cold_first_ms": 13342.473284,
+            "sentinel_whole_max_gap_ms": 6446.748639,
+            "sentinel_whole_p95_gap_ms": 25.265406,
+            "trigger_to_last_cold_done_ms": 13660.803441,
+            "trigger_to_last_cold_first_ms": 13342.901256,
+            "whole_wave_ms": 18470.959882
+          },
+          "watchdog": {
+            "maximum_gap_ms": 2078.9876,
+            "minimum_gpu_free_mib": [
+              1330.0,
+              3776.0
+            ],
+            "samples": 15
+          },
+          "windows": {
+            "role_through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 13660.803441,
+              "intersecting_gaps": 32,
+              "largest_gap_overlap_with_window_ms": 6446.748639,
+              "longest_end_from_trigger_ms": 12874.881837,
+              "longest_intersecting_gap_ms": 6446.748639,
+              "longest_start_from_trigger_ms": 6428.133198,
+              "nonempty_deltas": 31,
+              "p95_intersecting_gap_ms": 6385.606757,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 42.590751,
+              "window_ms": 13618.21269
+            },
+            "role_through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 13342.901256,
+              "intersecting_gaps": 14,
+              "largest_gap_overlap_with_window_ms": 6446.748639,
+              "longest_end_from_trigger_ms": 12874.881837,
+              "longest_intersecting_gap_ms": 6446.748639,
+              "longest_start_from_trigger_ms": 6428.133198,
+              "nonempty_deltas": 13,
+              "p95_intersecting_gap_ms": 6446.748639,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 42.590751,
+              "window_ms": 13300.310505
+            },
+            "sentinel_after_trigger": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 18238.31975,
+              "intersecting_gaps": 1467,
+              "largest_gap_overlap_with_window_ms": 6446.748639,
+              "longest_end_from_trigger_ms": 12874.881837,
+              "longest_intersecting_gap_ms": 6446.748639,
+              "longest_start_from_trigger_ms": 6428.133198,
+              "nonempty_deltas": 1468,
+              "p95_intersecting_gap_ms": 25.265406,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.0,
+              "window_ms": 18238.31975
+            },
+            "through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 13660.803441,
+              "intersecting_gaps": 38,
+              "largest_gap_overlap_with_window_ms": 6446.748639,
+              "longest_end_from_trigger_ms": 12874.881837,
+              "longest_intersecting_gap_ms": 6446.748639,
+              "longest_start_from_trigger_ms": 6428.133198,
+              "nonempty_deltas": 37,
+              "p95_intersecting_gap_ms": 6385.606757,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.427972,
+              "window_ms": 13660.375469
+            },
+            "through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 13342.901256,
+              "intersecting_gaps": 20,
+              "largest_gap_overlap_with_window_ms": 6446.748639,
+              "longest_end_from_trigger_ms": 12874.881837,
+              "longest_intersecting_gap_ms": 6446.748639,
+              "longest_start_from_trigger_ms": 6428.133198,
+              "nonempty_deltas": 19,
+              "p95_intersecting_gap_ms": 6385.606757,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.427972,
+              "window_ms": 13342.473284
+            }
+          },
+          "work": {
+            "cold_prompt_tokens": [
+              24640,
+              24640,
+              24640,
+              24640,
+              24640
+            ],
+            "cold_total_restored_tokens": 0,
+            "cold_total_uncached_tokens": 123200,
+            "native_peak_logical_active": 6,
+            "sampled_peak_logical_active": 6,
+            "sampled_peak_prefilling": 5,
+            "sentinel_prompt_tokens": 25625,
+            "sentinel_restored_tokens": 25600
+          }
+        },
+        {
+          "cold": [],
+          "exposure": {
+            "all_resident_snapshots": 0,
+            "all_sides_prefilling_and_sentinel_decoding_snapshots": 0,
+            "classification": "solo",
+            "common_window_ms": null,
+            "common_window_samples": 0,
+            "monitor_samples": 100,
+            "native_peak": 1,
+            "native_prefilling_histogram_in_common": {},
+            "qualified": true
+          },
+          "first_role_crossing": null,
+          "first_send_crossing": null,
+          "index": 10,
+          "nominal_cold_requests": 0,
+          "prime_matches_warm": true,
+          "repeat": 2,
+          "roles_before_first_cold_output": null,
+          "roles_before_sentinel_done": null,
+          "sentinel": {
+            "begin_from_trigger_ms": -232.962745,
+            "done_from_trigger_ms": 4817.903319,
+            "finish": "length",
+            "first_from_trigger_ms": -180.085202,
+            "from_first_to_done_ms": 4997.988521,
+            "name": "sentinel",
+            "nonempty_deltas": 1499,
+            "role_from_trigger_ms": -232.500102,
+            "send_from_trigger_ms": -232.897484,
+            "ttft_ms": 52.877543,
+            "usage": {
+              "completion_tokens": 1500,
+              "prompt_tokens": 25625,
+              "total_tokens": 27125
+            }
+          },
+          "sentinel_matches_first_warm": true,
+          "timings": {
+            "role_skew_ms": null,
+            "send_skew_ms": null,
+            "send_to_last_cold_done_ms": null,
+            "send_to_last_cold_first_ms": null,
+            "sentinel_whole_max_gap_ms": 98.575468,
+            "sentinel_whole_p95_gap_ms": 24.704133,
+            "trigger_to_last_cold_done_ms": null,
+            "trigger_to_last_cold_first_ms": null,
+            "whole_wave_ms": 5050.866064
+          },
+          "watchdog": {
+            "maximum_gap_ms": 2079.241951,
+            "minimum_gpu_free_mib": [
+              5490.0,
+              5688.0
+            ],
+            "samples": 9
+          },
+          "windows": {
+            "role_through_last_cold_done": null,
+            "role_through_last_cold_first": null,
+            "sentinel_after_trigger": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 4817.836259,
+              "intersecting_gaps": 1467,
+              "largest_gap_overlap_with_window_ms": 98.575468,
+              "longest_end_from_trigger_ms": 4771.034247,
+              "longest_intersecting_gap_ms": 98.575468,
+              "longest_start_from_trigger_ms": 4672.458779,
+              "nonempty_deltas": 1468,
+              "p95_intersecting_gap_ms": 24.699353,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.0,
+              "window_ms": 4817.836259
+            },
+            "through_last_cold_done": null,
+            "through_last_cold_first": null
+          },
+          "work": {
+            "cold_prompt_tokens": [],
+            "cold_total_restored_tokens": 0,
+            "cold_total_uncached_tokens": 0,
+            "native_peak_logical_active": 1,
+            "sampled_peak_logical_active": 1,
+            "sampled_peak_prefilling": 0,
+            "sentinel_prompt_tokens": 25625,
+            "sentinel_restored_tokens": 25600
+          }
+        },
+        {
+          "cold": [
+            {
+              "begin_from_trigger_ms": 0.05758,
+              "done_from_trigger_ms": 2974.133344,
+              "finish": "length",
+              "first_from_trigger_ms": 2787.63113,
+              "from_first_to_done_ms": 186.502214,
+              "name": "cold-0",
+              "nonempty_deltas": 16,
+              "role_from_trigger_ms": 42.988402,
+              "send_from_trigger_ms": 0.267541,
+              "ttft_ms": 2787.57355,
+              "usage": {
+                "completion_tokens": 16,
+                "prompt_tokens": 24640,
+                "total_tokens": 24656
+              }
+            }
+          ],
+          "exposure": {
+            "all_resident_snapshots": 54,
+            "all_sides_prefilling_and_sentinel_decoding_snapshots": 54,
+            "classification": "verified_concurrent",
+            "common_window_ms": 2744.642728,
+            "common_window_samples": 54,
+            "monitor_samples": 154,
+            "native_peak": 2,
+            "native_prefilling_histogram_in_common": {
+              "1": 54
+            },
+            "qualified": true
+          },
+          "first_role_crossing": {
+            "after_from_trigger_ms": 1341.326635,
+            "before_from_trigger_ms": 42.919982,
+            "gap_ms": 1298.406653
+          },
+          "first_send_crossing": {
+            "after_from_trigger_ms": 21.113794,
+            "before_from_trigger_ms": 0.01851,
+            "gap_ms": 21.095284
+          },
+          "index": 11,
+          "nominal_cold_requests": 1,
+          "prime_matches_warm": true,
+          "repeat": 2,
+          "roles_before_first_cold_output": 1,
+          "roles_before_sentinel_done": 1,
+          "sentinel": {
+            "begin_from_trigger_ms": -233.525427,
+            "done_from_trigger_ms": 7535.281322,
+            "finish": "length",
+            "first_from_trigger_ms": -180.946147,
+            "from_first_to_done_ms": 7716.227469,
+            "name": "sentinel",
+            "nonempty_deltas": 1499,
+            "role_from_trigger_ms": -233.015285,
+            "send_from_trigger_ms": -233.454457,
+            "ttft_ms": 52.57928,
+            "usage": {
+              "completion_tokens": 1500,
+              "prompt_tokens": 25625,
+              "total_tokens": 27125
+            }
+          },
+          "sentinel_matches_first_warm": true,
+          "timings": {
+            "role_skew_ms": 0.0,
+            "send_skew_ms": 0.0,
+            "send_to_last_cold_done_ms": 2973.865803,
+            "send_to_last_cold_first_ms": 2787.363589,
+            "sentinel_whole_max_gap_ms": 1316.214371,
+            "sentinel_whole_p95_gap_ms": 24.886503,
+            "trigger_to_last_cold_done_ms": 2974.133344,
+            "trigger_to_last_cold_first_ms": 2787.63113,
+            "whole_wave_ms": 7768.806749
+          },
+          "watchdog": {
+            "maximum_gap_ms": 2078.669678,
+            "minimum_gpu_free_mib": [
+              1656.0,
+              4812.0
+            ],
+            "samples": 10
+          },
+          "windows": {
+            "role_through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 2974.133344,
+              "intersecting_gaps": 32,
+              "largest_gap_overlap_with_window_ms": 1316.214371,
+              "longest_end_from_trigger_ms": 2657.541006,
+              "longest_intersecting_gap_ms": 1316.214371,
+              "longest_start_from_trigger_ms": 1341.326635,
+              "nonempty_deltas": 31,
+              "p95_intersecting_gap_ms": 1298.406653,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 42.988402,
+              "window_ms": 2931.144942
+            },
+            "role_through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 2787.63113,
+              "intersecting_gaps": 14,
+              "largest_gap_overlap_with_window_ms": 1316.214371,
+              "longest_end_from_trigger_ms": 2657.541006,
+              "longest_intersecting_gap_ms": 1316.214371,
+              "longest_start_from_trigger_ms": 1341.326635,
+              "nonempty_deltas": 13,
+              "p95_intersecting_gap_ms": 1316.214371,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 42.988402,
+              "window_ms": 2744.642728
+            },
+            "sentinel_after_trigger": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 7535.249582,
+              "intersecting_gaps": 1467,
+              "largest_gap_overlap_with_window_ms": 1316.214371,
+              "longest_end_from_trigger_ms": 2657.541006,
+              "longest_intersecting_gap_ms": 1316.214371,
+              "longest_start_from_trigger_ms": 1341.326635,
+              "nonempty_deltas": 1468,
+              "p95_intersecting_gap_ms": 24.832773,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.0,
+              "window_ms": 7535.249582
+            },
+            "through_last_cold_done": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 2974.133344,
+              "intersecting_gaps": 38,
+              "largest_gap_overlap_with_window_ms": 1316.214371,
+              "longest_end_from_trigger_ms": 2657.541006,
+              "longest_intersecting_gap_ms": 1316.214371,
+              "longest_start_from_trigger_ms": 1341.326635,
+              "nonempty_deltas": 37,
+              "p95_intersecting_gap_ms": 1298.406653,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.267541,
+              "window_ms": 2973.865803
+            },
+            "through_last_cold_first": {
+              "complete_sentinel_coverage": true,
+              "end_from_trigger_ms": 2787.63113,
+              "intersecting_gaps": 20,
+              "largest_gap_overlap_with_window_ms": 1316.214371,
+              "longest_end_from_trigger_ms": 2657.541006,
+              "longest_intersecting_gap_ms": 1316.214371,
+              "longest_start_from_trigger_ms": 1341.326635,
+              "nonempty_deltas": 19,
+              "p95_intersecting_gap_ms": 1298.406653,
+              "sentinel_last_delta_before_window_end": false,
+              "start_from_trigger_ms": 0.267541,
+              "window_ms": 2787.363589
+            }
+          },
+          "work": {
+            "cold_prompt_tokens": [
+              24640
+            ],
+            "cold_total_restored_tokens": 0,
+            "cold_total_uncached_tokens": 24640,
+            "native_peak_logical_active": 2,
+            "sampled_peak_logical_active": 2,
+            "sampled_peak_prefilling": 1,
+            "sentinel_prompt_tokens": 25625,
+            "sentinel_restored_tokens": 25600
+          }
+        }
+      ]
+    }
+  ],
+  "repeats": 3,
+  "round": 57,
+  "runner_manifest_sha256": "6cbeb362a28c535e198cdc30db2e54b1e73a2fb55132a2e1760ace5588ed1a3c",
+  "scope": "client-observed nonempty SSE output-delta gaps under cold-prefill traffic",
+  "seed": 57,
+  "sentinel_prompt_tokens": 25625,
+  "trigger_delta": 32
+}
