@@ -3,7 +3,8 @@ from __future__ import annotations
 import re, stat, hashlib, http.server, json, os, shutil, socketserver, subprocess as sp, sys, tempfile, threading, time
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.request import urlopen, Request
+from urllib.request import Request
+from pressure_capture import open_request
 from setup import box, p, release, launcher, node_runtime
 
 model='DeepSeek V4.1 Flash'
@@ -68,7 +69,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if srv.case.capture_directory is not None:srv.bodies.append(body)
   srv.rows.append(row); start=time.perf_counter();first=None;last=None
   req=Request('http://127.0.0.1:8001/v1/chat/completions',data=json.dumps(body).encode(),headers={'Authorization':'Bearer '+srv.key,'Content-Type':'application/json'})
-  with urlopen(req,timeout=180) as upstream:
+  with open_request(req,srv.case,row['turn']) as upstream:
    self.send_response(200);self.send_header('Content-Type','text/event-stream');self.end_headers()
    for line in upstream:
     done_line=line.startswith(b'data:') and line[5:].strip()==b'[DONE]'

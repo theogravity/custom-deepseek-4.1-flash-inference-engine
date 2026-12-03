@@ -18,38 +18,62 @@ def stream(base, key, payload, barrier=None, on_first=None, capture_tools=False)
     if barrier is not None:
         barrier.wait(timeout=15)
     start = time.monotonic_ns()
+    with urlopen(req, timeout=180) as response:
+        return read_stream(response, start, on_first, capture_tools)
+
+
+def read_stream(response, start, on_first=None, capture_tools=False, *, strict=False, on_done=None):
+    """Consume native single-choice SSE from either HTTP or a captured byte stream."""
     first = done = finish = usage = None
     text, reasoning, calls = [], [], {}
-    with urlopen(req, timeout=180) as response:
-        for line in response:
-            if not line.startswith(b"data:"):
-                continue
-            data = line[5:].strip()
-            if data == b"[DONE]":
-                done = time.monotonic_ns()
-                break
-            packet = json.loads(data)
-            if packet.get("error"):
-                raise ValueError(f"replay stream error: {packet['error']}")
-            if packet.get("usage"):
-                usage = {k: packet["usage"][k] for k in ("prompt_tokens", "completion_tokens")}
-            for choice in packet.get("choices", []):
-                d = choice.get("delta", {})
-                if first is None and any(d.get(k) for k in ("content", "reasoning_content", "tool_calls")):
-                    first = time.monotonic_ns()
-                    if on_first is not None:
-                        on_first()
-                text.append(d.get("content") or "")
-                reasoning.append(d.get("reasoning_content") or "")
-                for call in d.get("tool_calls") or []:
-                    target = calls.setdefault(call["index"], [[], []])
-                    fn = call.get("function") or {}
-                    target[0].append(fn.get("name") or "")
-                    target[1].append(fn.get("arguments") or "")
-                finish = choice.get("finish_reason") or finish
+    for line in response:
+        if not line.startswith(b"data:"):
+            continue
+        data = line[5:].strip()
+        if data == b"[DONE]":
+            done = time.monotonic_ns()
+            if on_done is not None:
+                on_done(done)
+            break
+        packet = json.loads(data)
+        if packet.get("error"):
+            raise ValueError("replay stream error")
+        if strict and not isinstance(packet.get("choices"), list):
+            raise ValueError("missing choices")
+        if packet.get("usage"):
+            if strict:
+                counts = packet["usage"]
+                if usage is not None or any(type(counts.get(k)) is not int or counts[k] <= 0
+                                            for k in ("prompt_tokens", "completion_tokens")):
+                    raise ValueError("invalid usage counts")
+                if "total_tokens" in counts and (type(counts["total_tokens"]) is not int or
+                        counts["total_tokens"] != counts["prompt_tokens"] + counts["completion_tokens"]):
+                    raise ValueError("invalid usage total")
+            usage = {k: packet["usage"][k] for k in ("prompt_tokens", "completion_tokens")}
+        for choice in packet.get("choices", []):
+            if strict and (choice.get("index") != 0 or finish is not None):
+                raise ValueError("unexpected choice or delta after finish")
+            d = choice.get("delta", {})
+            if first is None and any(d.get(k) for k in ("content", "reasoning_content", "tool_calls")):
+                first = time.monotonic_ns()
+                if on_first is not None:
+                    on_first()
+            text.append(d.get("content") or "")
+            reasoning.append(d.get("reasoning_content") or "")
+            for call in d.get("tool_calls") or []:
+                if strict and (type(call["index"]) is not int or call["index"] < 0):
+                    raise ValueError("invalid tool index")
+                target = calls.setdefault(call["index"], [[], []])
+                fn = call.get("function") or {}
+                target[0].append(fn.get("name") or "")
+                target[1].append(fn.get("arguments") or "")
+            finish = choice.get("finish_reason") or finish
     if not (first and done and usage and usage["completion_tokens"] > 0 and finish in ("stop", "tool_calls", "length")):
         raise ValueError("incomplete replay response")
     tools = [("".join(parts[0]), json.loads("".join(parts[1]))) for i, parts in sorted(calls.items())]
+    if strict and (sorted(calls) != list(range(len(calls))) or
+                   any(not name or not isinstance(args, dict) for name, args in tools)):
+        raise ValueError("invalid tool call")
     if finish == "tool_calls" and not tools:
         raise ValueError("missing tool call in completed response")
     def hash_text(parts):

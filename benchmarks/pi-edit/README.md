@@ -92,3 +92,22 @@ python3 native_prefix_wait.py --compare before.jsonl on.jsonl after.jsonl > comp
 ```
 
 The ten timing waves send their cohort together over HTTP, use the captured 64,000-token budget and four tools, and leave donor selection to the server. Three additional waves establish a long, tool-free prose donor, an unrelated active decoder, and cancellation of an identifiable donor with two followers. The first two require at least 8,192 pending draft-compatible rows alongside zero holds and zero restores. The cancellation arm observes both followers held before the disconnect and checks both were released. At most four clients run at once. Each JSONL row includes wire hashes, output and usage receipts, timing from the group release, native wait counters and actual accumulated hold time. The comparison reports unstable controls separately from candidate output drift and exits unsuccessfully on invalid protocol, unequal outputs, or missing completed shared and partial reuse.
+
+### Replay a recorded native pressure window
+
+Set `DS4_PI_PRESSURE_CAPTURE_DIR` to a **new directory path** when running the Pi trial or `prefix_fanout.py`. Its parent must exist. The forwarding process creates a mode-0700 directory and records the exact outgoing POST body, response bytes, pre-send timestamp and completion marker in private per-turn directories. It omits the authorization header. The same process can run distinct cases and phases into one fixture on one server boot. A second process needs a fresh directory. Use one fixture per independent source boot and keep the original live Pi grading and system receipts alongside it.
+
+Run the following from this directory. Repeat the replay command on each fresh, isolated arm with its own arm label and receipt file. The replay key is read from `API_KEY`.
+
+```sh
+python3 replay_pressure.py "$FIXTURE" --inspect > source.jsonl
+python3 replay_pressure.py "$FIXTURE" --arm before --base http://127.0.0.1:8001 > before.jsonl
+```
+
+`--inspect` works offline. Each row gives the phase, case, turn, body length and SHA-256, source timing, and completion status. A completion requires both a valid marker and a complete native SSE stream with usage, finish reason and `[DONE]`. An interrupted original contributes its exact request with `source_complete=false` and `original=null`. Count the two populations with `jq -s 'group_by(.source_complete) | map({source_complete: .[0].source_complete, count: length})' source.jsonl`.
+
+Replay preloads and verifies the entire sequence, including any earlier warm-up cohort in that fixture. The first send sets the time origin for the fixed open-loop schedule. Sources with `send.ns` use its pre-send sample throughout. Older captures use `meta.json.dispatch_ns` throughout. Both clocks precede the network send. Capture bookkeeping, host scheduling, socket setup and server processing can all affect the interval between a sample and native admission.
+
+The client flushes a `dispatch` row at each local pre-send sample and a `completion` row as each response finishes. Join the events by `fixture_sha256`, `arm` and `seq`. `planned_offset_ns`, `start_ns`, `replay_origin_ns` and signed `lag_ns` expose dispatch drift. `active_at_send` counts locally outstanding requests including the new send. `previous_seq`, `previous_started` and `previous_outstanding` show whether a prior turn in the same phase and case overlapped. A later frozen request may include tool results while its previous replay response is still running. A live Pi session waits for its own streaming response and subsequent tool execution. The replay sends the recorded histories on schedule and never executes proposed tools.
+
+A valid completion reports token counts, finish reason, visible and reasoning hashes, an ordered tool-name hash and a hash of the ordered names and parsed, key-sorted arguments. Generated call IDs do not participate. `source_differences` identifies changed fields. Outcomes are `match`, `different`, `uncompared` (original interrupted), `http_error`, `transport_error` and `protocol_error`. Output differences allow the full schedule to run. HTTP, transport or protocol failures set a nonzero exit status after the other requests finish. `--timeout` controls the socket timeout in seconds (default 180). If an external guard terminates replay, a dispatch without a completion identifies an outstanding or interrupted replay request. Keep these JSONL receipts together with native metrics, safety samples and the unfrozen live comparison for that arm.
