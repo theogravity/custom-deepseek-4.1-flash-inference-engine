@@ -60,3 +60,22 @@ To measure complete agent sessions, use the private Pi copy and Go cache prepare
 python3 prefix_fanout.py "$SETUP_REPO" ordinary-run-1 > ordinary-live.json
 python3 prefix_fanout.py "$SETUP_REPO" reference-run-1 --with-reference > reference-live.json
 ```
+
+### Timing the wait for a shared cold prefix
+
+Use three fresh, exclusive round 43 boots with the same settings and a separate empty prefix directory per boot. Set `CAPTURES` and the replay API key as above. Run these commands in order, switching boots between the first three.
+
+```sh
+python3 prefix_wait.py "$CAPTURES" immediate > before.jsonl
+python3 prefix_wait.py "$CAPTURES" wait > wait.jsonl
+python3 prefix_wait.py "$CAPTURES" immediate > after.jsonl
+python3 compare_prefix_wait.py before.jsonl wait.jsonl after.jsonl
+```
+
+Each boot repeats the cold shared-reference burst three times with fresh prefixes and rotates the leader. In the wait arm two clients hold their requests until the leader streams its first substantive output. The program measures all latencies from a common arrival time, including that wait. Each burst is then repeated warm. The driver also exercises independent requests, partial restoration and disconnecting a leader during prefill. The cancellation wave in all arms holds followers until the connection closes. A 30-second fallback releases waiting clients if the leader stalls. Any timed fallback marks the wave invalid for measuring the intervention.
+
+The workload sets a 512-token output limit. The comparison checks payload identity, expected restored rows, dispatch and completion times, finish reason, usage and hashes of visible text, reasoning and canonical tool calls against both controls. It allows up to 50 ms after the common arrival or release event for local thread dispatch. It prints the full comparison and exits nonzero on a protocol error or output difference. This client coordinates known fixtures. The unchanged paths for independent and warm inputs provide controls for run-to-run variation.
+
+For the completion-release variant, use another three empty boots. The follow-up uses `--skip-cancel` on all three runs and on the comparator. Run the middle boot with `python3 prefix_wait.py "$CAPTURES" wait-finish --skip-cancel` and compare with `python3 compare_prefix_wait.py --mode wait-finish --skip-cancel before.jsonl finish.jsonl after.jsonl`. This holds the followers through the leader’s SSE completion, including its decode time.
+
+For action inspection, start the same release with a copy of a measured arm’s completed prefix tier. Run `python3 prefix_wait.py "$CAPTURES" inspect-tools` in a private directory and redirect stdout to a private JSONL file. This captures the proposed tool names and arguments without executing them. Compare request and output hashes to that arm before attributing any difference. To isolate the shared checkpoint, seed a fresh tier with only the control files for position 49,152, including both target and drafter payloads. Run `inspect-shared-only` with that tier. All three requests then arrive together without a separate leader and must each restore exactly 49,152 rows. The file payload’s first eight bytes identify its type, and the following eight little-endian bytes give the row count. The outer cache header occupies the first 72 bytes of each file. [Snapshot comparison tool](../harness/analysis/prefix_snapshot_diff.py)

@@ -12,7 +12,7 @@ from tool_gaps import measurement
 from trial import digest
 
 
-def stream(base, key, payload, barrier=None):
+def stream(base, key, payload, barrier=None, on_first=None, capture_tools=False):
     req = Request(base + "/v1/chat/completions", data=payload,
                   headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     if barrier is not None:
@@ -37,6 +37,8 @@ def stream(base, key, payload, barrier=None):
                 d = choice.get("delta", {})
                 if first is None and any(d.get(k) for k in ("content", "reasoning_content", "tool_calls")):
                     first = time.monotonic_ns()
+                    if on_first is not None:
+                        on_first()
                 text.append(d.get("content") or "")
                 reasoning.append(d.get("reasoning_content") or "")
                 for call in d.get("tool_calls") or []:
@@ -52,9 +54,12 @@ def stream(base, key, payload, barrier=None):
         raise ValueError("missing tool call in completed response")
     def hash_text(parts):
         return digest("".join(parts).encode())
-    return dict(start_ns=start, done_ns=done, first_ms=(first-start)/1e6, wall_ms=(done-start)/1e6,
-                usage=usage, finish=finish, visible_sha256=hash_text(text), reasoning_sha256=hash_text(reasoning),
-                tools_sha256=digest(json.dumps(tools, sort_keys=True).encode()), tool_names=[name for name, _ in tools])
+    result = dict(start_ns=start, done_ns=done, first_ms=(first-start)/1e6, wall_ms=(done-start)/1e6,
+                  usage=usage, finish=finish, visible_sha256=hash_text(text), reasoning_sha256=hash_text(reasoning),
+                  tools_sha256=digest(json.dumps(tools, sort_keys=True).encode()), tool_names=[name for name, _ in tools])
+    if capture_tools:
+        result["tool_calls"] = tools
+    return result
 
 
 def probes(base, key, label, turn):

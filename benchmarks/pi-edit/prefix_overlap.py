@@ -46,10 +46,14 @@ def load_body(captures, case, variant):
     return json.dumps(body).encode()
 
 
-def counters(base, key):
+def metrics(base, key):
     req = Request(base + "/metrics", headers={"Authorization": "Bearer " + key})
     with urlopen(req, timeout=20) as response:
-        m = json.load(response)
+        return json.load(response)
+
+
+def counters(base, key):
+    m = metrics(base, key)
     return {k: m[k] for k in ("requests_started", "prefix_reused_tokens")} | m.get("prefix_overlap", {})
 
 
