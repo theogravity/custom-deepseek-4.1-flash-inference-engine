@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re, stat, hashlib, http.server, json, os, shutil, socketserver, subprocess as sp, sys, tempfile, threading, time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.request import Request
 from pressure_capture import open_request
@@ -21,7 +21,8 @@ class EditCase:
  reference: str = ''
  cold_build_cache: bool = False
  capture_directory: Path | None = None
- relay_timing: RelayTiming | None = None
+ relay_timing: RelayTiming | None = field(default=None, compare=False)
+ red_snapshot_directory: Path | None = field(default=None, compare=False)
 
 def digest(b):return hashlib.sha256(b).hexdigest()
 class UnixServer(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):
@@ -55,7 +56,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
    return content if isinstance(content,str) else '\n'.join(x.get('text','') for x in (content or []) if isinstance(x,dict))
   if srv.case==EditCase() and body['messages'][-1]['role']=='tool' and '--- FAIL: TestFlagValues' in textcontent(body['messages'][-1]):
    try:
-    with (p/'frozen-red-turn.json').open('x') as snapshot:json.dump(body,snapshot,ensure_ascii=False)
+    with ((srv.case.red_snapshot_directory or p)/'frozen-red-turn.json').open('x') as snapshot:json.dump(body,snapshot,ensure_ascii=False)
    except FileExistsError:pass
   f=srv.work/srv.case.implementation
   implementation_sha=digest(f.read_bytes()) if not f.is_symlink() and f.is_file() and f.stat().st_size<1000000 else None
@@ -78,10 +79,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     if timed is not None:
      self.wfile.write(line);self.wfile.flush()
      packet,done_line=timed.flushed(line)
+     has_packet=packet is not None
     else:
      done_line=line.startswith(b'data:') and line[5:].strip()==b'[DONE]'
-     packet=json.loads(line[5:]) if line.startswith(b'data:') and not done_line else None
-    if packet is not None:
+     has_packet=line.startswith(b'data:') and not done_line
+     packet=json.loads(line[5:]) if has_packet else None
+    if has_packet:
      if packet.get('usage'):row['usage']={k:packet['usage'].get(k,0) for k in ('completion_tokens','prompt_tokens')}
      for c in packet.get('choices',[]):
       delta=c.get('delta',{})

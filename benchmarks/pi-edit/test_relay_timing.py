@@ -73,6 +73,20 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(visible["max_gap_ns"], cb[1][2]-cb[0][2])
         self.assertLess(cb[-1][2], r["event_ns"][-1])
 
+    def test_observing_an_ordinary_task_preserves_case_identity(self):
+        ordinary = trial.EditCase()
+        timed = replace(ordinary, relay_timing=RelayTiming(), red_snapshot_directory=Path("trial-private"))
+        self.assertEqual(ordinary, timed)
+        self.assertNotEqual(ordinary, replace(timed, reference="attached"))
+
+    def test_legacy_null_packet_stops_before_forwarding(self):
+        prefix = event({"content":"v"})
+        with patch.object(trial.UnixServer,"handle_error") as handler:
+            row,_ = self.relay(prefix, False, io.BytesIO(prefix+b"data: null\n\n"+END))
+        handler.assert_called_once()
+        self.assertFalse(row["done"])
+        self.assertNotIn("wall_s",row)
+
     def test_tool_only_and_eof(self):
         wire = event({"tool_calls":[{"id":"abc"}]}) + event(finish="tool_calls",usage={"completion_tokens":2}) + DONE
         row, cb = self.relay(wire)
