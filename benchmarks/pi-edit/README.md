@@ -111,3 +111,24 @@ Replay preloads and verifies the entire sequence, including any earlier warm-up 
 The client flushes a `dispatch` row at each local pre-send sample and a `completion` row as each response finishes. The client records the local end of each active interval as `end_ns` under the dispatch lock. For a valid stream this is the fully framed `[DONE]` event. `completed_ns` follows response validation. An immediate EOS has no first content event and yields `first_ms=null`. Join the events by `fixture_sha256`, `arm` and `seq`. `planned_offset_ns`, `start_ns`, `replay_origin_ns` and signed `lag_ns` expose dispatch drift. `active_at_send` counts locally outstanding requests including the new send. `previous_seq`, `previous_started` and `previous_outstanding` show whether a prior turn in the same phase and case overlapped. A later frozen request may include tool results while its previous replay response is still running. A live Pi session waits for its own streaming response and subsequent tool execution. The replay sends the recorded histories on schedule and never executes proposed tools.
 
 A valid completion reports token counts, finish reason, visible and reasoning hashes, an ordered tool-name hash and a hash of the ordered names and parsed, key-sorted arguments. Generated call IDs do not participate. `source_differences` identifies changed fields. Outcomes are `match`, `different`, `uncompared` (original interrupted), `http_error`, `transport_error` and `protocol_error`. Output differences allow the full schedule to run. HTTP, transport or protocol failures set a nonzero exit status after the other requests finish. `--timeout` controls the socket timeout in seconds (default 180). Ctrl-C or a guard termination closes the standalone client and its in-flight sockets immediately. If replay is interrupted, a dispatch without a completion identifies an outstanding or interrupted replay request. Keep these JSONL receipts together with native metrics, safety samples and the unfrozen live comparison for that arm.
+
+### Optional timing of forwarded answer text
+
+Pass `relay_timing=RelayTiming(on_visible=signal, keep_event_times=True)` on an
+`EditCase` to instrument the ordinary Pi request path. The relay clocks complete
+SSE events immediately after it flushes their delimiter to Pi's socket. Each
+turn gains a `relay` receipt with the event count, first/last latency from
+receipt of the Pi POST, and largest interval between successive events for
+reasoning, visible text and streamed tool updates. An event counts once in each
+channel it contains, including across choices. Tool updates cover IDs, names
+and argument fragments. They measure stream delivery. Completion token usage
+is a separate server quantity. Latency and gap fields are null when unobserved.
+
+The optional `signal(turn, count, monotonic_ns)` receives only nonempty visible
+events after flush. Use it to wake already prepared workers. Keep any blocking
+work off the relay thread. The fine-grained timestamp array is opt-in and
+contains no content. Persist the raw stream privately with
+`DS4_PI_PRESSURE_CAPTURE_DIR` when independent replay is needed. Check
+`relay.complete` before using full-turn measures. The receipt starts partial
+and becomes complete after a terminated, flushed stream with finish and usage
+reaches EOF.

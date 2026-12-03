@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.request import Request
 from pressure_capture import open_request
+from relay_timing import ForwardedTurn, RelayTiming
 from setup import box, p, release, launcher, node_runtime
 
 model='DeepSeek V4.1 Flash'
@@ -20,6 +21,7 @@ class EditCase:
  reference: str = ''
  cold_build_cache: bool = False
  capture_directory: Path | None = None
+ relay_timing: RelayTiming | None = None
 
 def digest(b):return hashlib.sha256(b).hexdigest()
 class UnixServer(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):
@@ -69,12 +71,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if srv.case.capture_directory is not None:srv.bodies.append(body)
   srv.rows.append(row); start=time.perf_counter();first=None;last=None
   req=Request('http://127.0.0.1:8001/v1/chat/completions',data=json.dumps(body).encode(),headers={'Authorization':'Bearer '+srv.key,'Content-Type':'application/json'})
+  timed=ForwardedTurn(row,srv.case.relay_timing) if srv.case.relay_timing is not None else None
   with open_request(req,srv.case,row['turn']) as upstream:
    self.send_response(200);self.send_header('Content-Type','text/event-stream');self.end_headers()
    for line in upstream:
-    done_line=line.startswith(b'data:') and line[5:].strip()==b'[DONE]'
-    if line.startswith(b'data:') and line[5:].strip()!=b'[DONE]':
-     packet=json.loads(line[5:])
+    if timed is not None:
+     self.wfile.write(line);self.wfile.flush()
+     packet,done_line=timed.flushed(line)
+    else:
+     done_line=line.startswith(b'data:') and line[5:].strip()==b'[DONE]'
+     packet=json.loads(line[5:]) if line.startswith(b'data:') and not done_line else None
+    if packet is not None:
      if packet.get('usage'):row['usage']={k:packet['usage'].get(k,0) for k in ('completion_tokens','prompt_tokens')}
      for c in packet.get('choices',[]):
       delta=c.get('delta',{})
@@ -85,8 +92,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
       for call in delta.get('tool_calls') or []:
        if call.get('id'):row['emitted_tool_ids'].append(digest(call['id'].encode()))
       if c.get('finish_reason'):row['finish']=c['finish_reason']
-    self.wfile.write(line);self.wfile.flush()
+    if timed is None:
+     self.wfile.write(line);self.wfile.flush()
     if done_line:row.update(done=True,done_flushed_ns=time.monotonic_ns())
+  if timed is not None:timed.eof()
   row['wall_s']=time.perf_counter()-start
   if first is not None:row.update(first_event_s=first-start,last_event_s=last-start)
 def copycache(dest):
