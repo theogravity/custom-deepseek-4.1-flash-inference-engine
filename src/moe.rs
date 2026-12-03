@@ -694,16 +694,16 @@ impl MoeCache {
     /// Make room before an uncached dense projection uploads its resident
     /// weight and conversion buffers. Freeing a slot waits for pending uses.
     pub fn reserve(&mut self, device: i32, bytes: usize) -> Result<()> {
-        self.reserve_storage(device, bytes, bytes.saturating_add(TRANSIENT_MARGIN), false)
+        self.reserve_storage(device, bytes, false, None)
     }
 
     /// ds_alloc_f32 uses the default CUDA pool when async transients are enabled.
     pub(crate) fn reserve_transient(&mut self, device: i32, bytes: usize) -> Result<()> {
-        self.reserve_storage(device, bytes, bytes.saturating_add(TRANSIENT_MARGIN), crate::runtime::async_transients())
+        self.reserve_storage(device, bytes, crate::runtime::async_transients(), None)
     }
 
     pub(crate) fn reserve_plain_scratch(&mut self, device: i32, bytes: usize, target: usize) -> Result<()> {
-        self.reserve_storage(device, bytes, target, false)
+        self.reserve_storage(device, bytes, false, Some(target))
     }
 
     pub(crate) fn recover_plain_scratch(&mut self, device: i32, target: usize) -> Result<()> {
@@ -722,10 +722,12 @@ impl MoeCache {
                 evictable_bytes += key.2.bytes();
             }
         }
-        (cache.slots.len(), cache.resident_bytes, evictable_slots, evictable_bytes)
+        let resident_slots = cache.slots.len() + cache.promoting.len();
+        (resident_slots, cache.resident_bytes, evictable_slots, evictable_bytes)
     }
 
-    fn reserve_storage(&mut self, device: i32, bytes: usize, target: usize, pooled: bool) -> Result<()> {
+    fn reserve_storage(&mut self, device: i32, bytes: usize, pooled: bool, scratch_oom_target: Option<usize>) -> Result<()> {
+        let target = scratch_oom_target.unwrap_or_else(|| bytes.saturating_add(TRANSIENT_MARGIN));
         let pool = self.reclaimable.get(&device).and_then(|p| p.upgrade());
         let cache = self.devices.get_mut(&device);
         if pool.is_none() && cache.as_ref().is_none_or(|c| c.slots.is_empty()) {
@@ -758,9 +760,7 @@ impl MoeCache {
         };
         let mut evicted = 0usize;
         while released < missing && cache.has_evictable() {
-            // With a pinned hot set the remaining slots may all be in use by
-            // the current group; then the allocation simply proceeds.
-            let Ok((slot, size)) = cache.evict_slot(u64::MAX) else {
+            let Some((slot, size)) = cache.evict_reservation_slot(scratch_oom_target.is_some())? else {
                 break;
             };
             released += size;
@@ -1399,6 +1399,15 @@ impl DeviceCache {
         self.ensure_scratch(bytes, self.clock)
     }
 
+    fn evict_reservation_slot(&mut self, scratch_oom: bool) -> Result<Option<(usize, usize)>> {
+        let Some(victim) = self.eviction_candidate(u64::MAX) else { return Ok(None) };
+        let removed = self.remove_victim(victim);
+        // Eager reservations historically stop on an eviction failure. Once
+        // malloc has failed, a failed mirror update or broken LRU must reach
+        // the caller before another malloc can run.
+        if scratch_oom { removed.map(Some) } else { Ok(removed.ok()) }
+    }
+
     fn evict_slot(&mut self, group_start: u64) -> Result<(usize, usize)> {
         let victim = self
             .eviction_candidate(group_start)
@@ -1457,14 +1466,15 @@ impl DeviceCache {
 
     fn remove_victim(&mut self, victim: (u64, u64, Key)) -> Result<(usize, usize)> {
         let key = victim.2;
+        let slot = self.slots.get(&key).context("missing LRU slot")?.0;
         self.mirror_slot(key, 0)?;
+        self.slots.remove(&key);
         self.eviction_order.remove(&victim);
         let bytes = key.2.bytes();
         self.resident_bytes -= bytes;
         if key.2 != SlotFormat::Full {
             self.rank_bytes = self.rank_bytes.saturating_sub(bytes);
         }
-        let slot = self.slots.remove(&key).context("missing LRU slot")?.0;
         Ok((slot, bytes))
     }
 
@@ -6400,6 +6410,43 @@ mod tests {
     }
 
     #[test]
+    fn plain_scratch_oom_retries_on_clean_exhaustion_but_preserves_eviction_errors() {
+        use crate::runtime::{allocate_plain_scratch, ScratchAttempt};
+        for broken_lru in [false, true] {
+            let mut cache = DeviceCache::new(0).unwrap();
+            let pinned = Backbone(0).full(0);
+            cache.slots.insert(pinned, (0, 0));
+            cache.eviction_order.insert((0, 0, pinned));
+            cache.pinned.insert(pinned);
+            cache.resident_bytes = SLOT_BYTES;
+            if broken_lru {
+                // Inject a stale eviction entry for a missing resident slot.
+                let resident = Backbone(1).full(1);
+                cache.slots.insert(resident, (0, 0));
+                cache.eviction_order.insert((0, 0, Backbone(2).full(2)));
+                cache.resident_bytes += SLOT_BYTES;
+            }
+            let before = (cache.resident_bytes, cache.slots.len(), cache.eviction_order.len());
+            let mut mallocs = 0;
+            let result = allocate_plain_scratch(true, |attempt| {
+                if attempt == ScratchAttempt::Reservation {
+                    assert!(cache.evict_reservation_slot(true)?.is_none());
+                }
+                mallocs += 1;
+                Ok(if attempt == ScratchAttempt::Initial { 2 } else { 0 })
+            });
+            if broken_lru {
+                assert_eq!(result.unwrap_err().to_string(), "missing LRU slot");
+                assert_eq!(mallocs, 1);
+            } else {
+                result.unwrap();
+                assert_eq!(mallocs, 2);
+            }
+            assert_eq!((cache.resident_bytes, cache.slots.len(), cache.eviction_order.len()), before);
+        }
+    }
+
+    #[test]
     fn scratch_trace_counts_only_evictable_resident_experts_on_the_target_device() {
         let mut moe = MoeCache::default();
         let cache = moe.device(0).unwrap();
@@ -6414,6 +6461,14 @@ mod tests {
         { cache.protect_full_layer = Some(1); }
         let evictable = if cfg!(feature = "recipe-prefill") { 1 } else { 2 };
         assert_eq!(moe.scratch_expert_usage(0), (3, 3 * SLOT_BYTES, evictable, evictable * SLOT_BYTES));
+        // promote_after charges the allocated slot as soon as the copy is submitted.
+        // land publishes the slot without charging those bytes a second time.
+        let cache = moe.device(0).unwrap();
+        cache.promoting.push((Backbone(3).full(3), 0, 0));
+        cache.resident_bytes += SLOT_BYTES;
+        assert_eq!(moe.scratch_expert_usage(0), (4, 4 * SLOT_BYTES, evictable, evictable * SLOT_BYTES));
+        moe.device(0).unwrap().land(0, |_, _, _| Ok(())).unwrap();
+        assert_eq!(moe.scratch_expert_usage(0), (4, 4 * SLOT_BYTES, evictable + 1, (evictable + 1) * SLOT_BYTES));
         assert_eq!(moe.scratch_expert_usage(1), (0, 0, 0, 0));
     }
 

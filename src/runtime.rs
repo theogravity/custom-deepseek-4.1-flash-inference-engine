@@ -454,13 +454,13 @@ fn scratch_recovery_target(bytes: usize, margin: usize) -> Result<usize> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ScratchAttempt {
+pub(crate) enum ScratchAttempt {
     Initial,
     Reservation,
     Physical,
 }
 
-fn allocate_plain_scratch(optimistic: bool, mut attempt: impl FnMut(ScratchAttempt) -> Result<i32>) -> Result<()> {
+pub(crate) fn allocate_plain_scratch(optimistic: bool, mut attempt: impl FnMut(ScratchAttempt) -> Result<i32>) -> Result<()> {
     let mut status = attempt(ScratchAttempt::Initial)?;
     // Native code returns 2 only for an actual malloc refusal. Retry neither
     // a failed pressure pass nor a deferred free or publication error.
