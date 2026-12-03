@@ -6,7 +6,15 @@ Early runs generally used two RTX PRO 6000 cards at 375 W, six measured code-edi
 
 Acceptance rule (from 2026-11-27): keep a change that gains on some metrics and is flat (inside the control spread) on the rest; reject only if it is net-flat or something regresses beyond noise. Always bracket a candidate with controls from the same session: this host drifted ~3.5% within one evening.
 
-**Current checkpoint and backlog.** Round 43 is the qualified release. Rounds 44 and 45 retained the production expert placement and idle-prefill cap. Rounds 46–47 found a benefit when coding requests arrive together with a matching cold prefix. Round 48 repaired CUDA lifetime gaps and completed the known-client comparison at 4 GiB expert headroom. Round 49 reproduced the cold latency gain with real simultaneous arrivals and native scheduling. [Priorities and unresolved faults](../TODO.md)
+**Current checkpoint and backlog.** Round 43 is the qualified release. Rounds 44 and 45 retained the production expert placement and idle-prefill cap. Rounds 46–47 found a benefit when coding requests arrive together with a matching cold prefix. Round 48 repaired CUDA lifetime gaps and completed the known-client comparison at 4 GiB expert headroom. Round 49 reproduced the cold latency gain with real simultaneous arrivals and native scheduling. Round 50 isolated a remaining memory dip on initially successful scratch allocations. [Priorities and unresolved faults](../TODO.md)
+
+## Round 50 physical scratch recovery on frozen Pi requests (2026-12-02)
+
+| Experiment | Measurements | Decision |
+|---|---|---|
+| Capture late ordinary and shared-reference turns before dispatch | Ordinary capture reached the 256 MiB guard at 86 MiB free on GPU 1. Saved all 21 admitted bodies and 19 complete responses. Independent shared-reference capture saved 24/24 streams, with all three held-out tasks and workflows passing. | Keep both private fixtures, including the two requests still in flight at the ordinary stop. Each fixture starts on a fresh boot in every replay. |
+| Ordinary replay, 64 / 512 / 64 MiB plain scratch recovery margin at fixed 4 GiB expert headroom | Minimum free MiB after synchronized retries 87.25 / 533.25 / 71.25. Successful first allocation minima 13.25 / 111.25 / 51.25. All 21 outputs agreed across the three arms. | The wider target improves the retry path. It still allows a new 896 MiB buffer to leave 111.25 MiB on an initially successful call. Retain the production allocator settings. [Report](reports/scratch-margin-round50.md) |
+| Shared-reference replay with the same margin bracket | Minimum free MiB after synchronized retries 65.25 / 521.25 / 85.25. After first allocation attempts 81.25 / 17.25 / 67.25. Every arm matched all 24 original responses. Eight / zero / nine retried allocations left under 256 MiB. All six replay workers across both fixtures finished with zero restarts and Xids. | A retry-only change leaves an unprotected first attempt. Test a capacity check on large new scratch buffers. Round 43 remains latest. [Per-request receipts and paired physical measurements](results/agents/round50-scratch-recovery.json) |
 
 ## Round 49 native bounded cold-prefix admission (2026-12-02)
 
