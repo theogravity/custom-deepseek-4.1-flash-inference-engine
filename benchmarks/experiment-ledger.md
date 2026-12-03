@@ -20,9 +20,9 @@ Six CPU traces passed with either logical device owning the buffer. They exercis
 
 The 32nd visible delta was output event 715 in each of the 12 stored native baseline waves. Across six graded Round 56 Pi coding sessions, all six final answers reached this trigger, with 138–292 visible deltas. All 44 intermediate turns ended in tool calls and emitted zero visible text. A CPU replay through the installed Pi 1.4.0 provider delivered visible event 32 on each final answer before the replay server sent event 33. A new GPU comparison will introduce cold traffic while the final answer is streaming. [Fixture counts and comparison design](reports/visible-answer-round60.md)
 
-## Round 59. Checking the one-peer scheduler cost (2026-12-03)
+## Round 59. One-peer scheduler cost (2026-12-03)
 
-A new study repeats Round 58’s one-cold-peer fixture on 36 fresh boots, in 12 triplicates with alternating switch order. The comparison uses a 3% rate floor and one-sided 95% lower confidence bound across the 12 paired observations. The historical 37 / 35 / 35 result and inconclusive calibration stay in Round 58. [Original comparison and calibration](reports/mixed-prefill-round58.md#low-load-and-release-decision)
+The frozen one-cold-peer fixture completed 12 alternating triplicates on 36 fresh boots (18 disabled, 18 enabled). The enabled / disabled warm-stream rate ratio had geometric mean **0.997719** and one-sided 95% lower bound **0.976262** against the 0.970000 floor. The earlier and later pooled ratios were 1.000000 / 0.995349. Every prespecified gate passed. All 108 stream fingerprints matched. Both intervention counters stayed at zero. Round 58’s original 37 / 35 / 35 miss and inconclusive six-boot calibration remain historical results. Round 59 clears the one-peer prerequisite for the separate release qualification. Round 43 remains the qualified default. [Report](reports/one-peer-round59.md) · [Timing and output receipts](results/agents/round59-one-peer-paired.json)
 
 ## Round 58. Giving the active stream a decoding turn (2026-12-03)
 
