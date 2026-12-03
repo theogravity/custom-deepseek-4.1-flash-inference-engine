@@ -1,4 +1,59 @@
 use super::*;
+use crate::model::PendingPrefix;
+
+/// Admission-time opportunities, before any change to scheduling or KV reuse.
+#[derive(Clone, Default, serde::Serialize)]
+pub(super) struct PrefixOverlap {
+    requests: u64,
+    unrestored_rows: u64,
+    target_matches: u64,
+    target_rows: u64,
+    // A draft-enabled peer may still lack a complete sidecar at a future boundary.
+    draft_mode_matches: u64,
+    draft_mode_rows: u64,
+}
+
+impl PrefixOverlap {
+    fn record(&mut self, unrestored: usize, target: usize, compatible: usize) {
+        self.requests += 1;
+        self.unrestored_rows += unrestored as u64;
+        self.target_matches += u64::from(target > 0);
+        self.target_rows += target as u64;
+        self.draft_mode_matches += u64::from(compatible > 0);
+        self.draft_mode_rows += compatible as u64;
+    }
+}
+
+fn overlapping_rows<'a>(
+    entrant: PendingPrefix<'_>,
+    restored: usize,
+    peers: impl Iterator<Item = PendingPrefix<'a>>,
+) -> (usize, usize) {
+    let mut target = 0;
+    let mut compatible = 0;
+    for peer in peers {
+        // Prefix keys also include this attention span, even for identical input IDs.
+        if entrant.tokens.len().min(128) != peer.tokens.len().min(128) {
+            continue;
+        }
+        let mut matched = 0;
+        for &point in entrant.points {
+            if peer.points.binary_search(&point).is_err() {
+                continue;
+            }
+            if entrant.tokens[matched..point] != peer.tokens[matched..point] {
+                break;
+            }
+            matched = point;
+        }
+        let extra = matched.saturating_sub(restored);
+        target = target.max(extra);
+        if !entrant.needs_draft || peer.needs_draft {
+            compatible = compatible.max(extra);
+        }
+    }
+    (target, compatible)
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
@@ -49,6 +104,9 @@ pub(super) trait BatchEngine {
     }
     fn prefill(session: &Self::Session) -> bool;
     fn processed(session: &Self::Session) -> usize;
+    fn pending_prefix(_session: &Self::Session) -> Option<PendingPrefix<'_>> {
+        None
+    }
     fn step(&mut self, sessions: &mut [&mut Self::Session]) -> Vec<Result<Step>>;
     fn suspend(&mut self, session: &mut Self::Session) -> Result<()>;
     fn resume(&mut self, session: &mut Self::Session) -> Result<()>;
@@ -77,6 +135,9 @@ impl BatchEngine for ServingModel {
     }
     fn processed(session: &Session) -> usize {
         session.processed_tokens()
+    }
+    fn pending_prefix(session: &Session) -> Option<PendingPrefix<'_>> {
+        Some(session.pending_prefix())
     }
     fn step(&mut self, sessions: &mut [&mut Session]) -> Vec<Result<Step>> {
         self.model.step_batch(sessions)
@@ -265,6 +326,7 @@ pub(super) fn schedule<E: BatchEngine>(
     let mut slots: Vec<Option<Box<Active<'_, E::Session>>>> =
         (0..limits.resident).map(|_| None).collect();
     let mut waiting = VecDeque::new();
+    let observe_prefixes = metrics.lock().unwrap().prefix_overlap.is_some();
     let mut rotation = Rotation {
         cursor: 0,
         cooldown: 0,
@@ -323,19 +385,43 @@ pub(super) fn schedule<E: BatchEngine>(
             }
         }
         rotation.rotate(engine, &mut slots, &mut waiting, limits, metrics);
-        for slot in slots.iter_mut().filter(|v| v.is_none()) {
+        for index in 0..slots.len() {
+            if slots[index].is_some() {
+                continue;
+            }
             let Some(i) = waiting.iter().position(Waiting::runnable) else {
                 break;
             };
-            *slot = match waiting.remove(i).unwrap() {
+            slots[index] = match waiting.remove(i).unwrap() {
                 Waiting::New(job) => {
                     let admitted = admit(engine, tokenizer, job, runtime);
                     if let Some(a) = &admitted {
                         // At admission the committed position is exactly the prefix
                         // restored for this prompt. Live swap restores are separate.
+                        let restored = E::processed(&a.session);
+                        let overlap = if observe_prefixes {
+                            E::pending_prefix(&a.session).map(|entrant| {
+                                let unrestored = entrant.tokens.len() - restored;
+                                let peers = slots
+                                    .iter()
+                                    .flatten()
+                                    .filter(|p| p.ready && E::prefill(&p.session))
+                                    .filter_map(|p| E::pending_prefix(&p.session));
+                                let (target, compatible) =
+                                    overlapping_rows(entrant, restored, peers);
+                                (unrestored, target, compatible)
+                            })
+                        } else {
+                            None
+                        };
                         let mut m = metrics.lock().unwrap();
                         m.requests_started += 1;
-                        m.prefix_reused_tokens += E::processed(&a.session) as u64;
+                        m.prefix_reused_tokens += restored as u64;
+                        if let (Some(counts), Some((unrestored, target, compatible))) =
+                            (&mut m.prefix_overlap, overlap)
+                        {
+                            counts.record(unrestored, target, compatible);
+                        }
                     }
                     admitted
                 }
@@ -403,5 +489,53 @@ pub(super) fn schedule<E: BatchEngine>(
                 engine.finished_tool(a.session);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod prefix_overlap_tests {
+    use super::*;
+
+    #[test]
+    fn overlap_counts_unrestored_rows_once_and_requires_compatible_pending_points() {
+        let tokens = vec![7; 512];
+        let prefix = |points, needs_draft| PendingPrefix {
+            tokens: &tokens,
+            points,
+            needs_draft,
+        };
+        let entrant = || prefix(&[192, 256, 384], true);
+        let mut branch = tokens.clone();
+        branch[270] = 8;
+        let peers = [
+            prefix(&[128, 256, 384], false),
+            PendingPrefix {
+                tokens: &branch,
+                points: &[192, 256, 384],
+                needs_draft: true,
+            },
+            prefix(&[192, 320], true),
+        ];
+        assert_eq!(
+            overlapping_rows(entrant(), 128, peers.into_iter()),
+            (256, 128)
+        );
+        // A producer that already passed the possible shared points has none pending.
+        assert_eq!(
+            overlapping_rows(entrant(), 128, [prefix(&[448], true)].into_iter()),
+            (0, 0)
+        );
+        // The target cache key includes the prompt span below 128 tokens.
+        let short = PendingPrefix {
+            tokens: &tokens[..80],
+            points: &[64],
+            needs_draft: false,
+        };
+        let shorter = PendingPrefix {
+            tokens: &tokens[..75],
+            points: &[64],
+            needs_draft: false,
+        };
+        assert_eq!(overlapping_rows(short, 0, [shorter].into_iter()), (0, 0));
     }
 }

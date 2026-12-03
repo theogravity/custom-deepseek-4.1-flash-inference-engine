@@ -6,7 +6,17 @@ Early runs generally used two RTX PRO 6000 cards at 375 W, six measured code-edi
 
 Acceptance rule (from 2026-11-27): keep a change that gains on some metrics and is flat (inside the control spread) on the rest; reject only if it is net-flat or something regresses beyond noise. Always bracket a candidate with controls from the same session: this host drifted ~3.5% within one evening.
 
-**Current checkpoint and backlog.** Round 43 is the qualified release. Round 44 retained the production expert placement and round 45 retained the 32,768-token idle-prefill cap. Dated verdicts below describe the configurations as tested. The active priorities and unmeasured follow-ups are in [TODO.md](../TODO.md). [Round 43 release and hybrid trials](#round-43-allocator-and-release-gates) · [Outcomes of earlier proposals](#outcomes-of-earlier-proposals)
+**Current checkpoint and backlog.** Round 43 is the qualified release. Round 44 retained the production expert placement and round 45 retained the 32,768-token idle-prefill cap. Round 46 measured concurrent cold-prefix overlap and deferred a general scheduler change. Dated verdicts below describe the configurations as tested. The active priorities and unmeasured follow-ups are in [TODO.md](../TODO.md). [Round 43 release and hybrid trials](#round-43-allocator-and-release-gates) · [Outcomes of earlier proposals](#outcomes-of-earlier-proposals)
+
+## Round 46 cold prefix overlap in concurrent Pi edits (2026-12-02)
+
+| Workload | Observed | Decision |
+|---|---|---|
+| Three concurrent Pi coding tasks, ordinary inputs | 31 model requests, 188,596 rows requiring prefill, zero pending matches. All three agents passed the held-out tests. | Prioritize measuring streaming stalls during independent foreground prefills. |
+| Same tasks, same long repository attachment | 24 requests, 1,093,632 rows already restored, 98,304 additional matching rows out of 330,796 requiring prefill (29.7%). All three agents passed. | Revisit sharing completed checkpoints for deployments that repeatedly launch this kind of burst. Realized latency and throughput gains remain unmeasured. |
+| Six paired replay waves | Cold shared reference 98,304 matching rows, partial restore 49,152, warm repeat zero. Ordinary requests and distinct session IDs both gave zero. All 16 responses agreed across boots on content hashes, usage and finish. | Retain the default-off admission counter for benchmarks. Round 43 remains the latest release. |
+
+Historical proxy timestamps show overlapping request lifetimes. There were no identifiable agent requests on the explicitly named Rust routes in the interval, and no agent request bodies were retained to establish common cold prefixes. The round used private caches and exclusive GPUs after a routine host reboot interrupted the initial control before its first wave completed. [Report and limitations](reports/prefix-overlap-round46.md) · [Per-request and live-agent results](results/agents/round46-prefix-overlap.json)
 
 ## Cold prefix overlap screen (2026-12-02)
 

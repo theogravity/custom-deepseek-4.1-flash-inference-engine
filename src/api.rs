@@ -447,6 +447,8 @@ struct Metrics {
     requests_started: u64,
     prefix_reused_tokens: u64,
     idle_tool_prefill_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix_overlap: Option<scheduler::PrefixOverlap>,
     logical_active: usize,
     peak_logical_active: usize,
     resident: usize,
@@ -512,6 +514,11 @@ pub fn serve(mut model: Model, tokenizer: Tokenizer, addr: &str, key: String) ->
     let swap = SwapStore::configured()?;
     let (queue, jobs) = mpsc::channel(limits.live.max(QUEUE));
     let metrics = Arc::new(Mutex::new(Metrics {
+        prefix_overlap: match std::env::var("DS4_PREFIX_OVERLAP").as_deref() {
+            Ok("1") => Some(scheduler::PrefixOverlap::default()),
+            Ok("0") | Err(std::env::VarError::NotPresent) => None,
+            _ => anyhow::bail!("DS4_PREFIX_OVERLAP must be 0 or 1"),
+        },
         max_seqs: limits.resident,
         max_live_seqs: limits.live,
         swap_quantum_steps: limits.quantum,

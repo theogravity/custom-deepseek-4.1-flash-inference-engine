@@ -137,6 +137,7 @@ The deployed profile uses the code-tuned DSpark drafter with up to seven proposa
 | `DS4_PARALLEL_PREFILL_ROUTER` | 1 | Select routed experts across prompt rows using the CPU worker pool |
 | `DS4_OVERLAP_PREFILL_ENGRAM` | 0 | Optionally overlap Engram reads with target GPU work during prefill |
 | `DS4_ADAPTIVE_LOOKUP` | 1 | Select learned vs. source proposals from contiguous matches. Use 0 for fixed-width source lookup |
+| `DS4_PREFIX_OVERLAP` | 0 | Adds aggregate `prefix_overlap` counters to authenticated `/metrics`. At each new foreground admission, compare exact token prefixes at checkpoints still pending on earlier ready resident prefills. `target_rows` counts the deepest match per entrant beyond its actual restore. `draft_mode_rows` also requires a draft-enabled donor if the entrant uses a drafter. A future sidecar still requires a complete drafter window. These are potential rows at admission. Cancellation, publication, cache eviction and wait time determine any realized saving. No prompt text or prefix identifiers are logged by the probe. |
 | `DS4_PREFIX_RAM_MIB`, `DS4_PREFIX_DISK_MIB` | 6144, 65536 | Compose prefix budgets in MiB. A standalone process defaults to 2048 MiB RAM. |
 | `DS4_AGENT_TEXT_CACHE` | 1 | Reuse token IDs for unchanged text in later requests. [Long-history replay](../benchmarks/reports/agent-followups.md) |
 | `DS4_IDLE_TOOL_PREFILL_MAX_TOKENS` | 32768 | Maximum tool-call history length eligible for prefill while the engine is idle. [Tool-return benchmark](../benchmarks/reports/tool-return.md) |

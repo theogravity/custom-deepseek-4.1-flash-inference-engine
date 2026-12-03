@@ -321,7 +321,22 @@ pub(crate) struct Step {
     pub finished: bool,
 }
 
+/// Borrowed canonical checkpoint candidates while this foreground prompt is resident.
+pub(crate) struct PendingPrefix<'a> {
+    pub tokens: &'a [u32],
+    pub points: &'a [usize],
+    pub needs_draft: bool,
+}
+
 impl Session {
+    pub(crate) fn pending_prefix(&self) -> PendingPrefix<'_> {
+        PendingPrefix {
+            tokens: &self.ids[..self.prompt_len],
+            points: &self.points[self.next_point..],
+            needs_draft: self.draft.is_some(),
+        }
+    }
+
     /// Number of committed target input positions currently in this request's KV.
     pub(crate) fn processed_tokens(&self) -> usize {
         self.pos
