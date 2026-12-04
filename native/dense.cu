@@ -287,6 +287,38 @@ extern "C" void ds_free(int device, void *ptr) {
   const int readers = free_all_devices() ? device_count() : 0;
   if (free_all_devices() && device >= readers)
     require_retirement(cudaErrorInvalidDevice, "visible owner");
+  // In cross-device mode, fence every registered compute/copy stream before
+  // deferring the plain cudaFree. Recording only on the two default streams
+  // misses DS4_STAGE_STREAM, peer-transfer, prompt-staging and upload readers.
+  if (free_all_devices() && readers <= 2) {
+    cudaEvent_t done = nullptr;
+    {
+      std::lock_guard<std::mutex> lifetime_guard(ds_lifetime_mutex());
+      cudaStream_t retire = nullptr;
+      auto status = join_readers(device, &retire);
+      if (status == cudaSuccess) status = cudaEventCreateWithFlags(&done, cudaEventDisableTiming);
+      if (status == cudaSuccess) status = cudaEventRecord(done, retire);
+      if (status != cudaSuccess) {
+        if (cudaPeekAtLastError() == status) cudaGetLastError();
+        if (done) cudaEventDestroy(done);
+        for (int d = 0; d < readers; ++d) {
+          require_retirement(cudaSetDevice(d), "select device after stream-fence failure");
+          require_retirement(cudaDeviceSynchronize(), "drain device after stream-fence failure");
+        }
+        require_retirement(cudaSetDevice(device), "restore owner after stream-fence failure");
+        require_retirement(cudaFree(ptr), "free after stream-fence failure");
+        if (current != device) require_retirement(cudaSetDevice(current), "restore caller after stream-fence failure");
+        return;
+      }
+    }
+    {
+      std::lock_guard<std::mutex> deferred_guard(deferred_mutex);
+      deferred[device].push_back({ptr, done});
+      collect_deferred(device, false);
+    }
+    if (current != device) require_retirement(cudaSetDevice(current), "restore caller after stream-fence free");
+    return;
+  }
   cudaEvent_t done = nullptr, peer = nullptr;
   // With more than two visible devices the two-event queue cannot describe
   // all readers. Use the same checked drain as an incomplete snapshot.

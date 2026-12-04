@@ -1,6 +1,6 @@
 // Run on two peer-accessible GPUs after a recipe build. From the engine root:
 // nvcc -std=c++17 -O2 -arch=sm_120 -I native tests/pooled_lifetime.cu <path-to-libds4.a> -lcublas -lcublasLt -o /tmp/ds4-pooled-lifetime
-// CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1,2 DS4_ASYNC_TRANSIENTS=1 /tmp/ds4-pooled-lifetime
+// CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1,2 DS4_ASYNC_TRANSIENTS=0 DS4_FREE_ALL_DEVICES=1 /tmp/ds4-pooled-lifetime
 #include "stream.cuh"
 
 #include <algorithm>
@@ -183,7 +183,10 @@ Result trial(const Stream &writer, const Stream &reader, unsigned char original,
 int main() {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::puts("Starting CUDA allocation lifetime probe");
-    require(ds_async_transients(), "run with DS4_ASYNC_TRANSIENTS=1");
+    const char *async = std::getenv("DS4_ASYNC_TRANSIENTS");
+    const char *cross_device = std::getenv("DS4_FREE_ALL_DEVICES");
+    require((async && async[0] == '1') || (cross_device && cross_device[0] == '1'),
+            "enable async transients or cross-device plain-allocation retirement");
     int count = 0;
     CUDA(cudaGetDeviceCount(&count));
     require(count == 2, "make exactly two inference GPUs visible");
@@ -191,6 +194,14 @@ int main() {
         int capable = 0;
         CUDA(cudaDeviceCanAccessPeer(&capable, device, 1 - device));
         require(capable, "inference GPU pair does not support peer access in both directions");
+        CUDA(cudaSetDevice(device));
+        const auto enabled = cudaDeviceEnablePeerAccess(1 - device, 0);
+        if (enabled == cudaErrorPeerAccessAlreadyEnabled) {
+            const auto prior = cudaGetLastError();
+            require(prior == cudaSuccess || prior == cudaErrorPeerAccessAlreadyEnabled,
+                    "unexpected CUDA error while enabling peer access");
+        }
+        else CUDA(enabled);
     }
     bool all_paths_overlapped = true;
     bool all_paths_recycled = true;

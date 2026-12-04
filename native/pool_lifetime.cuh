@@ -14,6 +14,13 @@ bool ds_async_transients() {
     }();
     return on;
 }
+bool ds_track_streams() {
+    static const bool on = [] {
+        const char *v = std::getenv("DS4_FREE_ALL_DEVICES");
+        return ds_async_transients() || (v && v[0] == '1');
+    }();
+    return on;
+}
 
 namespace {
 struct Reader {
@@ -83,7 +90,7 @@ cudaError_t join_readers(int owner, cudaStream_t *retire) {
 
 std::mutex &ds_lifetime_mutex() { return lifetime().mutex; }
 cudaError_t ds_create_stream(cudaStream_t *out, unsigned flags) {
-    if (!ds_async_transients()) return cudaStreamCreateWithFlags(out, flags);
+    if (!ds_track_streams()) return cudaStreamCreateWithFlags(out, flags);
     std::lock_guard<std::mutex> guard(ds_lifetime_mutex());
     int d;
     auto rc = cudaGetDevice(&d);
@@ -93,7 +100,7 @@ cudaError_t ds_create_stream(cudaStream_t *out, unsigned flags) {
     return rc;
 }
 cudaError_t ds_destroy_stream(cudaStream_t stream) {
-    if (!ds_async_transients()) return cudaStreamDestroy(stream);
+    if (!ds_track_streams()) return cudaStreamDestroy(stream);
     std::lock_guard<std::mutex> guard(ds_lifetime_mutex());
     int d;
     auto rc = cudaGetDevice(&d);

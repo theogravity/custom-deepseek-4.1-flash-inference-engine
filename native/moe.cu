@@ -504,7 +504,7 @@ static int graph_run(void *scratch, int device, const Job *jobs, int n_jobs,
     if (!entry.exec) {
         // Retirement must never record an event into an in-progress capture.
         std::unique_lock<std::mutex> capture_lock(ds_lifetime_mutex(), std::defer_lock);
-        if (ds_async_transients()) capture_lock.lock();
+        if (ds_track_streams()) capture_lock.lock();
         rc = cudaStreamBeginCapture(ctx->stream, cudaStreamCaptureModeThreadLocal);
         if (rc != cudaSuccess) return graph_error("begin-capture", rc);
         auto abort_capture = [&]() {

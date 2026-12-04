@@ -11,6 +11,7 @@
 #include <utility>
 
 extern "C" void ds_free(int device, void *ptr);
+extern "C" void ds_free_collect(int device, int force);
 extern "C" int ds_collect_plain_pressure(int device);
 extern "C" int ds_slot_pool_release(int device, const int *devices, int count, size_t *free);
 extern "C" int ds_alloc_f32(int, float **, size_t);
@@ -59,13 +60,22 @@ void *pool_idle = nullptr;
 int join_waits = 0, mailbox_ops = 0, event_drains = 0;
 std::unordered_map<void *, int> owners;
 std::unordered_map<void *, int> ready;
+std::unordered_map<void *, unsigned> event_work;
+std::unordered_map<void *, unsigned> stream_work;
 int clocks[2] = {};
 int reject_switch_to = -1, switch_countdown = 0, reject_record_on = -1, reject_drain_on = -1;
+int fail_event_create_on = -1, fail_event_record_on = -1;
+bool event_create_injected = false, event_record_injected = false, switch_injected = false;
 int pending_event_on = -1, drained_devices = 0, required_drains = 0, visible_devices = 2;
+unsigned pending_side_work = 0;
 void *watched_plain = nullptr;
 cudaStream_t launching = nullptr;
 bool recipe_copies = false, check_pageable_copies = false, fail_recipe_launch = false;
 int &clock(cudaStream_t stream) { return stream ? ready[stream] : clocks[device]; }
+void *stream_key(cudaStream_t stream) {
+    return stream ? static_cast<void *>(stream)
+                  : reinterpret_cast<void *>(static_cast<uintptr_t>(device + 1));
+}
 cudaError_t alloc(void **ptr, size_t size) {
     if (++allocation == fail) return cudaErrorMemoryAllocation;
     *ptr = malloc(size); assert(*ptr); owners[*ptr] = device; return cudaSuccess;
@@ -89,7 +99,10 @@ cudaError_t __wrap_cudaFreeAsync(void *ptr, cudaStream_t) {
 }
 cudaError_t __wrap_cudaGetDevice(int *out) { *out = mock::device; return cudaSuccess; }
 cudaError_t __wrap_cudaSetDevice(int dev) {
-    if (mock::reject_switch_to == dev && --mock::switch_countdown == 0) return cudaErrorInvalidDevice;
+    if (mock::reject_switch_to == dev && --mock::switch_countdown == 0) {
+        mock::switch_injected = true;
+        return cudaErrorInvalidDevice;
+    }
     mock::device = dev; return cudaSuccess;
 }
 cudaError_t __wrap_cudaDeviceCanAccessPeer(int *out, int, int) { *out = 1; return cudaSuccess; }
@@ -113,23 +126,45 @@ cudaError_t __wrap_cudaFree(void *v) {
 cudaError_t __wrap_cudaHostAlloc(void **out, size_t size, unsigned) { return mock::alloc(out, size); }
 cudaError_t __wrap_cudaFreeHost(void *v) { return mock::release(v); }
 cudaError_t __wrap_cudaMemset(void *out, int value, size_t n) { memset(out, value, n); return cudaSuccess; }
-cudaError_t __wrap_cudaEventCreateWithFlags(cudaEvent_t *e, unsigned) { return mock::alloc((void **)e, 1); }
-cudaError_t __wrap_cudaEventDestroy(cudaEvent_t e) { return mock::release(e, false); }
+cudaError_t __wrap_cudaEventCreateWithFlags(cudaEvent_t *e, unsigned) {
+    if (mock::device == mock::fail_event_create_on) {
+        mock::event_create_injected = true;
+        return cudaErrorMemoryAllocation;
+    }
+    return mock::alloc((void **)e, 1);
+}
+cudaError_t __wrap_cudaEventDestroy(cudaEvent_t e) {
+    mock::event_work.erase(e);
+    return mock::release(e, false);
+}
 cudaError_t __wrap_cudaStreamCreateWithFlags(cudaStream_t *s, unsigned) { return mock::alloc((void **)s, 1); }
 cudaError_t __wrap_cudaStreamDestroy(cudaStream_t s) { return mock::release(s); }
 cudaError_t __wrap_cudaEventQuery(cudaEvent_t e) {
-    return mock::owners.at(e) == mock::pending_event_on ? cudaErrorNotReady : cudaSuccess;
+    if (mock::owners.at(e) == mock::pending_event_on) return cudaErrorNotReady;
+    if (mock::event_work[e] & mock::pending_side_work) return cudaErrorNotReady;
+    if (mock::pending_event_on >= 0 &&
+        (mock::event_work[e] & (1u << mock::pending_event_on))) return cudaErrorNotReady;
+    return cudaSuccess;
 }
 cudaError_t __wrap_cudaEventSynchronize(cudaEvent_t) { ++mock::event_drains; return cudaSuccess; }
 cudaError_t __wrap_cudaEventRecord(cudaEvent_t e, cudaStream_t s) {
+    if (mock::device == mock::fail_event_record_on) {
+        mock::event_record_injected = true;
+        return cudaErrorInvalidResourceHandle;
+    }
     if (mock::device == mock::reject_record_on) return cudaErrorInvalidResourceHandle;
     if (mock::track_copies && s == mock::transfer_stream && mock::copy_attempt == mock::fail_record) return cudaErrorInvalidValue;
     if (mock::fail_join && e == publishers[0].join) return cudaErrorInvalidValue;
-    assert(mock::owners.at(e) == mock::device); mock::ready[e] = mock::clock(s); return cudaSuccess;
+    assert(mock::owners.at(e) == mock::device);
+    mock::ready[e] = mock::clock(s);
+    mock::event_work[e] = mock::stream_work[mock::stream_key(s)];
+    return cudaSuccess;
 }
 cudaError_t __wrap_cudaStreamWaitEvent(cudaStream_t s, cudaEvent_t e, unsigned) {
     if (e == publishers[0].join) ++mock::join_waits;
-    mock::clock(s) = std::max(mock::clock(s), mock::ready[e]); return cudaSuccess;
+    mock::clock(s) = std::max(mock::clock(s), mock::ready[e]);
+    mock::stream_work[mock::stream_key(s)] |= mock::event_work[e] | (1u << mock::owners.at(e));
+    return cudaSuccess;
 }
 cudaError_t __wrap_cudaDeviceSynchronize() {
     ++mock::drains;
@@ -197,6 +232,10 @@ cudaError_t __wrap___cudaLaunchKernel(cudaKernel_t, dim3, dim3, void **, size_t,
 
 static void plain_retirement() {
     using namespace mock;
+    device = 1;
+    cudaStream_t peer_side = nullptr;
+    assert(ds_create_stream(&peer_side, cudaStreamNonBlocking) == cudaSuccess);
+    stream_work[stream_key(peer_side)] = 1u << 2; // Pending work exclusive to the peer side stream.
     auto pointer_on_owner = [] {
         device = 0;
         assert(alloc(&watched_plain, 16) == cudaSuccess);
@@ -211,7 +250,7 @@ static void plain_retirement() {
         visible_devices = 3;
         required_drains = 7;
         ds_free(0, ptr);
-        assert(!watched_plain && owners.empty() && device == 1);
+        assert(!watched_plain && owners.find(ptr) == owners.end() && device == 1);
         std::_Exit(0);
     }
     int child_status = 0;
@@ -219,35 +258,45 @@ static void plain_retirement() {
     for (int event_device : {0, 1}) {
         auto ptr = pointer_on_owner();
         pending_event_on = event_device;
+        pending_side_work = event_device == 0 ? (1u << 2) : 0;
         ds_free(0, ptr);
         assert(watched_plain == ptr && device == 1 && drained_devices == 0);
         pending_event_on = -1;
         device = 0;
+        if (event_device == 0) {
+            ds_free_collect(0, 0);
+            assert(watched_plain == ptr); // A peer default-stream-only fence must not retire it.
+            pending_side_work = 0;
+            stream_work[stream_key(peer_side)] = 0;
+        }
         assert(ds_collect_plain_pressure(0) == 0);
-        assert(!watched_plain && owners.empty());
-    }
-    for (int fault = 0; fault < 5; ++fault) {
-        auto ptr = pointer_on_owner();
-        required_drains = 3;
-        if (fault < 2) fail = allocation + fault + 1; // Owner or peer event allocation.
-        else if (fault < 4) reject_record_on = fault - 2;
-        else { reject_switch_to = 1; switch_countdown = 1; }
-        ds_free(0, ptr);
-        assert(!watched_plain && owners.empty() && device == 1);
-        fail = reject_record_on = reject_switch_to = -1;
+        assert(!watched_plain && owners.find(ptr) == owners.end());
     }
     for (int fault = 0; fault < 4; ++fault) {
+        auto ptr = pointer_on_owner();
+        required_drains = 3;
+        event_create_injected = event_record_injected = switch_injected = false;
+        if (fault == 0) fail_event_create_on = 0; // Completion event allocation.
+        else if (fault < 3) fail_event_record_on = fault - 1; // Owner or peer reader fence.
+        else { reject_switch_to = 1; switch_countdown = 1; }
+        ds_free(0, ptr);
+        assert(!watched_plain && owners.find(ptr) == owners.end() && device == 1);
+        assert(fault == 0 ? event_create_injected : fault < 3 ? event_record_injected : switch_injected);
+        fail_event_create_on = fail_event_record_on = reject_switch_to = -1;
+    }
+    for (int fault = 0; fault < 3; ++fault) {
         auto child = fork();
         assert(child >= 0);
         if (child == 0) {
             auto ptr = pointer_on_owner();
             if (fault < 2) {
-                fail = allocation + 2;
+                fail_event_create_on = 0;
                 reject_drain_on = fault;
                 required_drains = 3;
             } else {
-                reject_switch_to = fault == 2 ? 0 : 1;
-                switch_countdown = 2; // Restore after the peer fence or restore caller.
+                fail_event_create_on = 0;
+                reject_switch_to = 1;
+                switch_countdown = 3; // Default + side-stream setup, then fallback's peer drain.
             }
             ds_free(0, ptr);
             std::_Exit(42);
@@ -261,8 +310,10 @@ static void plain_retirement() {
     ds_free(0, ptr);
     fail_free = false;
     float *next = nullptr;
-    assert(ds_alloc_f32(0, &next, 8) == -1 && !next && !watched_plain && owners.empty());
+    assert(ds_alloc_f32(0, &next, 8) == -1 && !next && !watched_plain && owners.find(ptr) == owners.end());
     assert(ds_collect_plain_pressure(0) == int(cudaErrorInvalidValue));
+    device = 1;
+    assert(ds_destroy_stream(peer_side) == cudaSuccess);
 }
 
 static void pooled_collect_errors() {

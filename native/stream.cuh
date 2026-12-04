@@ -12,9 +12,10 @@ static inline cudaStream_t ds_stream() {
 }
 
 // Streams which may consume transient or slot pointers participate in the
-// lifetime fence. Registration is a passthrough with async transients off.
+// lifetime fence when allocator lifetime tracking is enabled.
 #include <mutex>
 bool ds_async_transients();
+bool ds_track_streams();
 std::mutex &ds_lifetime_mutex();
 cudaError_t ds_create_stream(cudaStream_t *stream, unsigned flags = cudaStreamDefault);
 cudaError_t ds_destroy_stream(cudaStream_t stream);
