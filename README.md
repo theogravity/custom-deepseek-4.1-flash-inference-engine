@@ -31,13 +31,24 @@ The native rates are medians of six waves at 375 W per GPU. C4/C6 are the round-
 
 Requirements: Linux, Rust, CUDA Toolkit, Docker Compose, NVIDIA Container Toolkit, and the model checkpoint downloaded to `/mnt/models/dsv41-flash-exl3`.
 
-From this repository:
+The Round 60 TP2 profile selects `ds4-flash-rs:tp2-round60-20261203` and enables `DS4_MIXED_PREFILL_TURNS=1`. The operator selected shorter visible-answer pauses and accepted the measured five-peer cold-completion cost. The image uses runtime `2a4f179d064a037b8c1adbbbe80a0730e261945b`. [Production decision, image digest and measurements](benchmarks/reports/round60-production-profile.md)
+
+The benchmark workstation uses the pinned image alias. For a local build, prepare the exact runtime and export its own image override from this repository.
 
 ```sh
-git clone https://github.com/flashinfer-ai/flashinfer.git /tmp/flashinfer
-git -C /tmp/flashinfer checkout 946200de1ae94fc93fdd0926f0a13afd1fa7f0f1
-DS4_FLASHINFER_DIR=/tmp/flashinfer cargo build --release --locked --features recipe-prefill,flashinfer-prefill
-docker build -t ds4-flash-rs:tp2-round43-20261202 .
+runtime=2a4f179d064a037b8c1adbbbe80a0730e261945b
+build_dir=$(mktemp -d)
+git worktree add --detach "$build_dir/runtime" "$runtime"
+git clone https://github.com/flashinfer-ai/flashinfer.git "$build_dir/flashinfer"
+git -C "$build_dir/flashinfer" checkout 946200de1ae94fc93fdd0926f0a13afd1fa7f0f1
+(cd "$build_dir/runtime" && DS4_FLASHINFER_DIR="$build_dir/flashinfer" CARGO_TARGET_DIR="$build_dir/runtime/target" cargo build --release --locked --features recipe-prefill,flashinfer-prefill)
+export DS4_TP2_IMAGE=ds4-flash-rs:r60-local-build
+docker build --label "org.opencontainers.image.revision=$runtime" -t "$DS4_TP2_IMAGE" "$build_dir/runtime"
+```
+
+Start the profile from this repository with the pinned alias or the local build override.
+
+```sh
 export LITELLM_MASTER_KEY='your-local-litellm-key'
 export DS4_RUN_UID="$(id -u)" DS4_RUN_GID="$(id -g)"
 install -d -m 700 "$HOME/.cache/ds4-flash-rs/prefix"
@@ -45,7 +56,7 @@ docker compose -f compose.yml -f deploy/profiles/tp2-prefill.yml up --no-build -
 curl -fsS http://127.0.0.1:8001/health
 ```
 
-The root Compose file enables the recommended measured TP2 coding defaults: the 8k prefill chunk, LFU expert eviction, peer-index split, batch-aware speculative confidence, batched top-k, output consensus, repeated-output lookup, and text caching. It serves six resident sessions with a 512k context and RAM/disk KV rotation. The `tp2-prefill.yml` overlay selects the pinned benchmark image. For this workstation's existing `model-cli` setup, build that image and select it with `model-cli switch dsv41-flash-rust`; the vLLM profile remains available as `dsv41-flash-exl3`.
+The root Compose file enables the recommended measured TP2 coding defaults: the 8k prefill chunk, LFU expert eviction, peer-index split, batch-aware speculative confidence, batched top-k, output consensus, repeated-output lookup, and text caching. It serves six resident sessions with a 512k context and RAM/disk KV rotation. The `tp2-prefill.yml` overlay selects the pinned benchmark image. For this workstation’s existing `model-cli` setup, select the configured image with `model-cli switch dsv41-flash-rust`; the vLLM profile remains available as `dsv41-flash-exl3`.
 
 ## Project guide
 

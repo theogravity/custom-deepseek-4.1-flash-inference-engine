@@ -1,7 +1,8 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round43-20261202}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-round60-20261203}
     environment:
+      DS4_MIXED_PREFILL_TURNS: "${DS4_MIXED_PREFILL_TURNS:-1}"
       # Budget expert slots up to 80 GiB per GPU with 1 GiB headroom.
       # Allocation pressure can reclaim idle storage and evict eligible slots.
       DS4_MOE_CACHE_GIB: "${DS4_MOE_CACHE_GIB:-80}"

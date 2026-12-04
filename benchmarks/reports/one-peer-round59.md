@@ -1,6 +1,6 @@
 # Round 59. Checking the one-peer scheduler cost
 
-Round 59 passed the prespecified one-peer noninferiority test on fixture 11. Across 12 chronological triplicates and 36 fresh candidate-container boots, the geometric mean enabled / disabled rate ratio was **0.997719** and the one-sided 95% lower bound was **0.976262** against a 0.970000 floor. The earlier and later adjacent-pair rate ratios were **1.000000 / 0.995349**. Every prespecified gate passed. Round 59 clears the one-peer prerequisite for the separate release qualification. Round 43 remains the qualified default.
+Round 59 passed the prespecified one-peer noninferiority test on fixture 11. Across 12 chronological triplicates and 36 fresh candidate-container boots, the geometric mean enabled / disabled rate ratio was **0.997719** and the one-sided 95% lower bound was **0.976262** against a 0.970000 floor. The earlier and later adjacent-pair rate ratios were **1.000000 / 0.995349**. Every prespecified gate passed. Round 59 cleared the one-peer prerequisite for the separate release qualification. At that point the qualified default was Round 43. [Production decision](round60-production-profile.md)
 
 ## Same-image fixture
 

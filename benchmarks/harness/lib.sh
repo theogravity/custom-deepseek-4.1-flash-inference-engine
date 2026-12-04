@@ -6,7 +6,7 @@
 #   DS4_ENV_FILE      env file holding the API key: LITELLM_MASTER_KEY or DSV41_API_KEY
 #                     (default: ~/llm/models/.env); the server and the clients use it
 #   DS4_IMAGE         engine image to test (default: the image named in production.env's comment
-#                     is not parsed; set this, e.g. ds4-flash-rs:tp2-round43-20261202)
+#                     is not parsed; set this, e.g. ds4-flash-rs:tp2-round60-20261203)
 #   DS4_PROD_CONTAINER  production container stopped before a run (default dsv41-flash-rust)
 #   DS4_RESTORE_CMD   command run by restore_production (default: model-cli switch dsv41-flash-rust
 #                     when model-cli is installed)

@@ -1,6 +1,6 @@
 # Round 58. Streaming latency during concurrent cold prefill
 
-A warm code edit was already streaming when three or five independent 24,640-token prompts arrived. Giving the edit a decoding turn between large prefill chunks reduced its longest pause from 3.87 or 6.44 seconds to about 1.31 seconds. The slowest cold client waited slightly longer for its first output. All six contention comparisons passed the predeclared timing and output checks. One of the six low-load comparisons missed the warm-stream delta-rate floor. Round 43 remains the default.
+A warm code edit was already streaming when three or five independent 24,640-token prompts arrived. Giving the edit a decoding turn between large prefill chunks reduced its longest pause from 3.87 or 6.44 seconds to about 1.31 seconds. The slowest cold client waited slightly longer for its first output. All six contention comparisons passed the predeclared timing and output checks. One of the six low-load comparisons missed the warm-stream delta-rate floor. The Round 58 decision retained Round 43.
 
 ## Scheduler and comparison
 
