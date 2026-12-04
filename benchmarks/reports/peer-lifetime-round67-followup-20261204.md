@@ -44,4 +44,4 @@ Raw receipts for all five legs are in [the result directory](../results/agents/p
 
 ## Checkpoint
 
-The reviewed candidate is `ds4-flash-rs:peer-fence-followup-20261204` (image ID `sha256:8c12574d15e8e6b17fc2aa03bdeb47c78d5834b24e0f380910de48991b171865`), built from source commit `0d34932`. After the bracket passed, the candidate remained healthy with restart count zero. The image is checkpointed and selected as the production default; the unresolved original-fault attribution remains an investigation item.
+The reviewed candidate was `ds4-flash-rs:peer-fence-followup-20261204` (image ID `sha256:8c12574d15e8e6b17fc2aa03bdeb47c78d5834b24e0f380910de48991b171865`), built from source commit `0d34932`. After the bracket passed, the candidate remained healthy with restart count zero and was selected as the production default at that time. It was superseded by the cache-reuse lifetime follow-up, which adds fencing when the Rust pool can reissue a buffer without physical free. The unresolved original-fault attribution remains an investigation item; see [the current checkpoint report](xid-scratch-cache-20261204.md).

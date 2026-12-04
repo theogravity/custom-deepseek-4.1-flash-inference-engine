@@ -32,12 +32,12 @@ The native rates are medians of six waves at 375 W per GPU. C4/C6 are the round-
 
 Requirements: Linux, Rust, CUDA Toolkit, Docker Compose, NVIDIA Container Toolkit, and the model checkpoint downloaded to `/mnt/models/dsv41-flash-exl3`.
 
-The current TP2 checkpoint is `ds4-flash-rs:tp2-peer-fence-20261204` (also tagged `ds4-flash-rs:latest`, image ID `sha256:8c12574d15e8e6b17fc2aa03bdeb47c78d5834b24e0f380910de48991b171865`), built from source commit `0d34932`. It retains Round 60 mixed-prefill scheduling, 1 GiB of expert-cache headroom, and the 512 MiB allocation reserve for large plain runtime and MoE kernel scratch. The stream-aware retirement fence passed the matched six-client bracket without a new Xid; the original faulting allocation remains unidentified. [Round 67 measurements](benchmarks/reports/kernel-scratch-round67.md) · [Peer-fence fix and matched comparison](benchmarks/reports/peer-lifetime-round67-followup-20261204.md)
+The current TP2 checkpoint is `ds4-flash-rs:tp2-peer-cache-fence-20261204` (also tagged `ds4-flash-rs:latest`, image ID `sha256:e5e1c374e5e1028bf7222c98e370997c4a727c4da9ae252c8ac49914e94d3f1e`), built from source commit `dc75087`. It retains Round 60 mixed-prefill scheduling, 1 GiB of expert-cache headroom, and the 512 MiB allocation reserve for large plain runtime and MoE kernel scratch. Registered side-stream frees and cached-buffer reissues are both fenced across participating GPUs. The corrected two-GPU CUDA regression detects premature cache reuse, and the candidate passed a fresh 315,717-token cold prefill and seven six-client waves without new Xids or restarts; measured throughput remained close to the prior control, though this follow-up was not a paired power-control bracket. The original faulting allocation remains unidentified. [Xid lifetime fix and validation](benchmarks/reports/xid-scratch-cache-20261204.md) · [Round 67 measurements](benchmarks/reports/kernel-scratch-round67.md)
 
 The benchmark workstation uses the pinned image alias. For a local build, prepare the exact runtime and export its own image override from this repository.
 
 ```sh
-runtime=0d34932
+runtime=dc75087
 build_dir=$(mktemp -d)
 git worktree add --detach "$build_dir/runtime" "$runtime"
 git clone https://github.com/flashinfer-ai/flashinfer.git "$build_dir/flashinfer"

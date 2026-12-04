@@ -19,7 +19,7 @@ start a fresh engine with production settings plus per-run overrides, the client
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DS4_IMAGE` | (required) | Engine image, e.g. `ds4-flash-rs:tp2-peer-fence-20261204` (Round 67 production profile) |
+| `DS4_IMAGE` | (required) | Engine image, e.g. `ds4-flash-rs:tp2-peer-cache-fence-20261204` (current production profile) |
 | `DS4_BENCH_OUT` | `benchmarks/harness/out` | Output directory (raw JSONL, server logs, `summary.log`) |
 | `DS4_ENV_FILE` | `~/llm/models/.env` | API key file |
 | `DS4_PROD_CONTAINER` | `dsv41-flash-rust` | Production container stopped before each run |
