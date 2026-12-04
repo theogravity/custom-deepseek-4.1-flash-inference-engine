@@ -1,0 +1,9 @@
+{
+  "id": "2c7b973ec7143e5c1498ca261cb86c9f7837849361495e813f809f681cafdaaa",
+  "image": "sha256:95d18d37ed6bb15607f9afd7b85e18d92f65f383e5a4df216172bb8cdf2e61d3",
+  "name": "ds4-r67-bench-cbef403259-r67-before",
+  "status": "created",
+  "image_tag": "ds4-flash-rs:tp2-round67-20261204",
+  "run_token": "cbef40325926915fb85c1fa089cc66c9",
+  "override_sha256": "4d8818ff5d2b6497198236910269a7bed287ea243aeddaed32d05c8e34bdabfa"
+}

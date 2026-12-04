@@ -1,0 +1,59 @@
+{
+  "sample": {
+    "monotonic_ns": 115558677610101,
+    "end_ns": 115558678313254,
+    "wall_ns": 1796375368384035156,
+    "gpu": [
+      {
+        "index": 1,
+        "uuid": "GPU-be8d705d-f8bc-da51-581c-d9391a90a9f6",
+        "name": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+        "power_limit_mw": 600000,
+        "free_mib": 14927.25
+      },
+      {
+        "index": 2,
+        "uuid": "GPU-3779f614-bbb2-d23b-42ec-bcdb441956f1",
+        "name": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+        "power_limit_mw": 600000,
+        "free_mib": 12543.25
+      }
+    ],
+    "host_available_mib": 177329,
+    "owner_before": "2e2ea15b1e074c3f7048a3257f5644f4dbb481c650bc5d7dd74ee149adc64ef6",
+    "owner_after": "2e2ea15b1e074c3f7048a3257f5644f4dbb481c650bc5d7dd74ee149adc64ef6",
+    "disposable_before": null,
+    "disposable_after": null,
+    "cpu_socket_power_cap_w": 180.0,
+    "gap_ns": 29249626,
+    "bracket_ns": 30816724,
+    "watchdog_mode": "lifecycle",
+    "timing": {
+      "gpu1_memory_ns": 66110,
+      "gpu1_power_ns": 184851,
+      "gpu2_memory_ns": 112551,
+      "gpu2_power_ns": 172271,
+      "host_memory_ns": 32540,
+      "cpu_power_cap_ns": 124610,
+      "observation_ns": 703153,
+      "thread_cpu_ns": 582740,
+      "voluntary_context_switches": 2,
+      "involuntary_context_switches": 0,
+      "schedstat_begin": {
+        "runtime_ns": 8896418995,
+        "runqueue_delay_ns": 12672898,
+        "timeslices": 16348
+      },
+      "schedstat_end": {
+        "runtime_ns": 8897001735,
+        "runqueue_delay_ns": 12672898,
+        "timeslices": 16350
+      },
+      "runqueue_delay_ns": 0,
+      "collector_window_ns": 768604
+    },
+    "collector_start_ns": 115558677560311,
+    "collector_end_ns": 115558678328915
+  },
+  "failures": []
+}

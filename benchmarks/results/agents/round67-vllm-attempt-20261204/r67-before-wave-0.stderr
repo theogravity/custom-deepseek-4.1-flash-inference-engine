@@ -1,0 +1,19 @@
+Traceback (most recent call last):
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/edit_scaling.py", line 107, in <module>
+    print(json.dumps(dict(wave=idx, warmup=not idx, **wave(args.base.rstrip("/")+"/v1/chat/completions", key, args.clients, idx * args.vary))), flush=True)
+                                                      ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/edit_scaling.py", line 78, in wave
+    rows = [f.result() for f in futures]
+            ~~~~~~~~^^
+  File "/usr/lib/python3.14/concurrent/futures/_base.py", line 450, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/concurrent/futures/_base.py", line 395, in __get_result
+    raise self._exception
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 86, in run
+    result = ctx.run(self.task)
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 73, in run
+    return fn(*args, **kwargs)
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/edit_scaling.py", line 58, in stream
+    raise ValueError(f"incomplete edit at function {start}, finish={finish!r}, usage={usage!r}")
+ValueError: incomplete edit at function 50, finish=None, usage=None

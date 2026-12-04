@@ -1,0 +1,15 @@
+{
+  "id": "2e2ea15b1e074c3f7048a3257f5644f4dbb481c650bc5d7dd74ee149adc64ef6",
+  "image": "sha256:95d18d37ed6bb15607f9afd7b85e18d92f65f383e5a4df216172bb8cdf2e61d3",
+  "started_at": "2026-12-04T08:51:33.122546015Z",
+  "before_status": "running",
+  "before_health": "healthy",
+  "stop_cli_exit": 0,
+  "after_status": "exited",
+  "exit_code": 0,
+  "oom_killed": false,
+  "error": "",
+  "restart_count": 0,
+  "possible_sigkill_after_timeout": false,
+  "stopped_utc": "2026-12-04T09:06:55.038880+00:00"
+}

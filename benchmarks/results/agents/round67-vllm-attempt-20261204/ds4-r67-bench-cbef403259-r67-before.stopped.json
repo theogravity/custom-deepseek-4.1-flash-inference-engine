@@ -1,0 +1,13 @@
+{
+  "id": "2c7b973ec7143e5c1498ca261cb86c9f7837849361495e813f809f681cafdaaa",
+  "name": "/ds4-r67-bench-cbef403259-r67-before",
+  "image": "sha256:95d18d37ed6bb15607f9afd7b85e18d92f65f383e5a4df216172bb8cdf2e61d3",
+  "before_status": "running",
+  "stop_cli_exit": 0,
+  "after_status": "exited",
+  "exit_code": 1,
+  "oom_killed": false,
+  "error": "",
+  "restart_count": 0,
+  "possible_sigkill_after_timeout": false
+}

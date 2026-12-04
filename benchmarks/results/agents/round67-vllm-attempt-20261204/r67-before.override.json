@@ -1,0 +1,15 @@
+{
+  "services": {
+    "dsv41-flash-rust": {
+      "container_name": "ds4-r67-bench-cbef403259-r67-before",
+      "restart": "no",
+      "environment": {
+        "DS4_PREFIX_DIR": "/prefix/r67-match-cbef403259-r67-before",
+        "DS4_SWAP_DIR": "/prefix/r67-match-cbef403259-r67-before/live"
+      },
+      "labels": {
+        "com.dsv41.r67-benchmark.run": "cbef40325926915fb85c1fa089cc66c9"
+      }
+    }
+  }
+}

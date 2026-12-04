@@ -1,0 +1,191 @@
+{
+  "original_container_id": "2e2ea15b1e074c3f7048a3257f5644f4dbb481c650bc5d7dd74ee149adc64ef6",
+  "original_started_at": "2026-12-04T08:51:33.122546015Z",
+  "restored_started_at": "2026-12-04T09:08:17.197704354Z",
+  "image": "sha256:95d18d37ed6bb15607f9afd7b85e18d92f65f383e5a4df216172bb8cdf2e61d3",
+  "health": "healthy",
+  "xids_since_benchmark_start": [
+    "NVRM: Xid (PCI:0000:e1:00): 31, pid=2298895, name=ds4-flash-rs, intr 00000000. MMU Fault: ENGINE GRAPHICS GPC2 GPCCLIENT_T1_1 faulted @ 0x7ead_434a3000. Fault is of type FAULT_PDE ACCESS_TYPE_VIRT_READ"
+  ],
+  "smokes": [
+    {
+      "port": 8001,
+      "model": "DeepSeek V4.1 Flash",
+      "request_sha256": "0bef2d3aa1ec980eefdc692cd85d84ea9451829047284d8094cfb34129165d1b",
+      "before": 0,
+      "after": 1,
+      "reply": "4",
+      "started_utc": "2026-12-04T09:09:27.792802+00:00"
+    },
+    {
+      "port": 4000,
+      "model": "DeepSeek V4.1 Flash Rust (openai)",
+      "request_sha256": "3845998232b071156f123da09b00349e017fda3a0601bcfaca2da0939e574069",
+      "before": 1,
+      "after": 2,
+      "reply": "4",
+      "started_utc": "2026-12-04T09:09:28.032108+00:00"
+    }
+  ],
+  "tag_image": "sha256:95d18d37ed6bb15607f9afd7b85e18d92f65f383e5a4df216172bb8cdf2e61d3",
+  "latest_image": "sha256:95d18d37ed6bb15607f9afd7b85e18d92f65f383e5a4df216172bb8cdf2e61d3",
+  "gpu_device_assignment": {
+    "container_id": "2e2ea15b1e074c3f7048a3257f5644f4dbb481c650bc5d7dd74ee149adc64ef6",
+    "image": "sha256:95d18d37ed6bb15607f9afd7b85e18d92f65f383e5a4df216172bb8cdf2e61d3",
+    "device_ids": [
+      "1",
+      "2"
+    ],
+    "gpu_uuids": [
+      "GPU-be8d705d-f8bc-da51-581c-d9391a90a9f6",
+      "GPU-3779f614-bbb2-d23b-42ec-bcdb441956f1"
+    ],
+    "observed_utc": "2026-12-04T09:09:28.310401+00:00",
+    "peer_inventory": {
+      "owner_id": "2e2ea15b1e074c3f7048a3257f5644f4dbb481c650bc5d7dd74ee149adc64ef6",
+      "checked_utc": "2026-12-04T09:09:28.310373+00:00",
+      "running_peers_checked": 11,
+      "peers": [
+        {
+          "id": "1b0d3ac373b15ad66382a0a0eac0a5c7dde76c940af8d0da2979d86f9e85ff04",
+          "name": "/litellm_proxy",
+          "image": "sha256:10df763bde2487e1442a984da964c4f34096e55fd1e509a77f630639c6fbf48e",
+          "runtime": "runc",
+          "nvidia_visible_devices": null,
+          "device_requests": null,
+          "devices": null,
+          "device_cgroup_rules": null,
+          "privileged": false
+        },
+        {
+          "id": "49d5b59329f67b8d5098596445c2cefc862fd11844f283fd08a17348f3569735",
+          "name": "/litellm_db",
+          "image": "sha256:e013e867e712fec275706a6c51c966f0bb0c93cfa8f51000f85a15f9865a28cb",
+          "runtime": "runc",
+          "nvidia_visible_devices": null,
+          "device_requests": null,
+          "devices": null,
+          "device_cgroup_rules": null,
+          "privileged": false
+        },
+        {
+          "id": "190a94abf44873be52a285a145fea05b50cf67e2c32ce38a2a15df27073a3200",
+          "name": "/winnow",
+          "image": "sha256:cf5f2e17c3ff4b0e2b32232e2a41df64ee9b27311a537a42975aa9f41bfbf154",
+          "runtime": "runc",
+          "nvidia_visible_devices": "all",
+          "device_requests": [
+            {
+              "Driver": "nvidia",
+              "Count": 0,
+              "DeviceIDs": [
+                "0"
+              ],
+              "Capabilities": [
+                [
+                  "gpu"
+                ]
+              ],
+              "Options": null
+            }
+          ],
+          "devices": null,
+          "device_cgroup_rules": null,
+          "privileged": false
+        },
+        {
+          "id": "fb77ebd1bb7775bdddc2dc932107f5f0c1c7a053154274ed86ed194d9f0e309c",
+          "name": "/subshell-ssh-demo",
+          "image": "sha256:1f0d14cc8366996679f10279e9756377c28a5c91a97a8c4c26b18a00a1be76a3",
+          "runtime": "runc",
+          "nvidia_visible_devices": null,
+          "device_requests": null,
+          "devices": [],
+          "device_cgroup_rules": null,
+          "privileged": false
+        },
+        {
+          "id": "487edd2412ad9edc370b3615fab875e2540ce68964ddd97c765e0ea5223bd6a9",
+          "name": "/searxng-core",
+          "image": "sha256:3547509b419cd6a67333d6d68bd1ffad8d46d3669d82e7a7bd538f7b45827432",
+          "runtime": "runc",
+          "nvidia_visible_devices": null,
+          "device_requests": null,
+          "devices": null,
+          "device_cgroup_rules": null,
+          "privileged": false
+        },
+        {
+          "id": "eb03e164c1d153e65edd30630d68a1e814bbd1895685236580462de0276e6bd1",
+          "name": "/hmn-caddy",
+          "image": "sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648",
+          "runtime": "runc",
+          "nvidia_visible_devices": null,
+          "device_requests": null,
+          "devices": null,
+          "device_cgroup_rules": null,
+          "privileged": false
+        },
+        {
+          "id": "b920ad1e8dbddeab672dbf53c1a6475b6c337acb861682b6bf6eeb8217a1d1c7",
+          "name": "/hmn-pgadmin",
+          "image": "sha256:40fa840c5bb7c8463957f1255b01283732c2d8c9396a956d180f8e6c296753b3",
+          "runtime": "runc",
+          "nvidia_visible_devices": null,
+          "device_requests": null,
+          "devices": null,
+          "device_cgroup_rules": null,
+          "privileged": false
+        },
+        {
+          "id": "c4f6fbfe8d9bfc107ead9292e25962a282c92c053ce6c5157b601508d71a893b",
+          "name": "/hmn-smtp4dev",
+          "image": "sha256:25c434c1900a9c5b61e17ead0a774d9e81b80554d05cf64719d69e5ea8c66537",
+          "runtime": "runc",
+          "nvidia_visible_devices": null,
+          "device_requests": null,
+          "devices": null,
+          "device_cgroup_rules": null,
+          "privileged": false
+        },
+        {
+          "id": "526f048a07311a26e3ce5190f5088fb5073c6e15b081f446de58f8da99cdc62a",
+          "name": "/hmn-redis",
+          "image": "sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99",
+          "runtime": "runc",
+          "nvidia_visible_devices": null,
+          "device_requests": null,
+          "devices": null,
+          "device_cgroup_rules": null,
+          "privileged": false
+        },
+        {
+          "id": "ebe73b618b8624f471e8b7068481f92f1c9d54e60c693503d3aa1fcc0de1cc0f",
+          "name": "/hmn-postgres",
+          "image": "sha256:e013e867e712fec275706a6c51c966f0bb0c93cfa8f51000f85a15f9865a28cb",
+          "runtime": "runc",
+          "nvidia_visible_devices": null,
+          "device_requests": null,
+          "devices": null,
+          "device_cgroup_rules": null,
+          "privileged": false
+        },
+        {
+          "id": "ffac55af83df4d7ce96f51a54c2c9cf1daf805643c395283652173c444e8fc11",
+          "name": "/searxng-valkey",
+          "image": "sha256:a35428eba9043cc0b79dbe54100f0c92784f2de00ad09b01182bfb1c5c83d1bd",
+          "runtime": "runc",
+          "nvidia_visible_devices": null,
+          "device_requests": null,
+          "devices": null,
+          "device_cgroup_rules": null,
+          "privileged": false
+        }
+      ]
+    }
+  },
+  "benchmark_started_utc": "2026-12-04T09:06:47.868167+00:00",
+  "restored_utc": "2026-12-04T09:09:28.359549+00:00",
+  "restored_wall_ns": 1796375368359562523,
+  "recovery_stop": null
+}

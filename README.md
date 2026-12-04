@@ -18,6 +18,7 @@ Since round 19 every prompt runs on a static expert placement (hot set pinned in
 
 The native rates are medians of six waves at 375 W per GPU. C4/C6 are the round-14 image (`ds4-flash-rs:tp2-round14-20261129`, GPU-resident decode routing; the round-13 host-path controls in the same session measured 534 / 554): wide inline MoE descriptors, an 88 GiB expert cache with a 4 GiB VRAM reserve and the stream-ordered expert-slot allocator; C1 predates them and was not remeasured. Decode returns to these rates right after long cold prompts ([shard eviction](benchmarks/reports/expert-shard-eviction-20261127.md)). Cold first output on a fresh process (round 8: head-parallel prompt attention, sampled top-512 selection): ~2.5 s at 16k, ~8.5 s at 60k and 28–31 s at 196k tokens (vLLM on this host: 2.9 / 8.1 / 20.6 s). On a server that has been decoding, part of the 322 GB checkpoint has left the 246 GB page cache and prompts read it back from NVMe; round 9 cuts prompt expert shards from the GPUs' own full slots instead of host RAM, and round 10 marks those experts' host pages cold so decode evicts them instead of the Engram tables, round 12 stops a per-layer buffer-pool reclaim that synchronized the GPU, and round 13 orders the two-GPU expert exchange with events instead of host drains: 16k ~4.4 s (was 17–19), 60k 10–11 s, 196k ~26 s; fresh-process 196k 24–25 s (vLLM 20.6 s) ([round 8](benchmarks/reports/round8-20261129.md), [experiment ledger](benchmarks/experiment-ledger.md)). vLLM reference rates were published at 600 W per GPU. Six independent ~404k-token sessions measured 304.5 aggregate tok/s in a separate run. See the reports for methods and raw data.
 
+- [Round 67 peer-fence fix and matched vLLM bracket (2026-12-04)](benchmarks/reports/peer-lifetime-round67-followup-20261204.md)
 - [Native engine vs the local vLLM recipe, same scripts (2026-11-29)](benchmarks/reports/vllm-comparison-20261129.md)
 - [Rounds 14–17: GPU-resident decode routing, full-slot prompt tails, two races](benchmarks/reports/rounds14-17-20261129.md)
 - [Round three C4/C6: host stalls and expert residency](benchmarks/reports/c46-round3-20261127.md)
@@ -31,18 +32,18 @@ The native rates are medians of six waves at 375 W per GPU. C4/C6 are the round-
 
 Requirements: Linux, Rust, CUDA Toolkit, Docker Compose, NVIDIA Container Toolkit, and the model checkpoint downloaded to `/mnt/models/dsv41-flash-exl3`.
 
-The Round 60 TP2 profile selects `ds4-flash-rs:tp2-round60-20261203` and enables `DS4_MIXED_PREFILL_TURNS=1`. The operator selected shorter visible-answer pauses and accepted the measured five-peer cold-completion cost. The image uses runtime `2a4f179d064a037b8c1adbbbe80a0730e261945b`. [Production decision, image digest and measurements](benchmarks/reports/round60-production-profile.md)
+The current TP2 checkpoint is `ds4-flash-rs:tp2-peer-fence-20261204` (also tagged `ds4-flash-rs:latest`, image ID `sha256:8c12574d15e8e6b17fc2aa03bdeb47c78d5834b24e0f380910de48991b171865`), built from source commit `0d34932`. It retains Round 60 mixed-prefill scheduling, 1 GiB of expert-cache headroom, and the 512 MiB allocation reserve for large plain runtime and MoE kernel scratch. The stream-aware retirement fence passed the matched six-client bracket without a new Xid; the original faulting allocation remains unidentified. [Round 67 measurements](benchmarks/reports/kernel-scratch-round67.md) · [Peer-fence fix and matched comparison](benchmarks/reports/peer-lifetime-round67-followup-20261204.md)
 
 The benchmark workstation uses the pinned image alias. For a local build, prepare the exact runtime and export its own image override from this repository.
 
 ```sh
-runtime=2a4f179d064a037b8c1adbbbe80a0730e261945b
+runtime=0d34932
 build_dir=$(mktemp -d)
 git worktree add --detach "$build_dir/runtime" "$runtime"
 git clone https://github.com/flashinfer-ai/flashinfer.git "$build_dir/flashinfer"
 git -C "$build_dir/flashinfer" checkout 946200de1ae94fc93fdd0926f0a13afd1fa7f0f1
 (cd "$build_dir/runtime" && DS4_FLASHINFER_DIR="$build_dir/flashinfer" CARGO_TARGET_DIR="$build_dir/runtime/target" cargo build --release --locked --features recipe-prefill,flashinfer-prefill)
-export DS4_TP2_IMAGE=ds4-flash-rs:r60-local-build
+export DS4_TP2_IMAGE=ds4-flash-rs:peer-fence-local-build
 docker build --label "org.opencontainers.image.revision=$runtime" -t "$DS4_TP2_IMAGE" "$build_dir/runtime"
 ```
 

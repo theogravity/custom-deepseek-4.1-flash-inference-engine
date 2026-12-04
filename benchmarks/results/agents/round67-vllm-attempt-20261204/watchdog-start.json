@@ -1,0 +1,28 @@
+{
+  "boot": "988c521b-d959-493a-873e-3187af8ad5e5",
+  "monotonic_ns": 115398175607101,
+  "interval_ms": 30,
+  "max_observation_ms": {
+    "workload": 100,
+    "lifecycle": 3000
+  },
+  "gpu_floor_mib": 256,
+  "host_floor_mib": 4096,
+  "expected_power": {
+    "gpu": [
+      {
+        "index": 1,
+        "uuid": "GPU-be8d705d-f8bc-da51-581c-d9391a90a9f6",
+        "name": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+        "power_w": 600.0
+      },
+      {
+        "index": 2,
+        "uuid": "GPU-3779f614-bbb2-d23b-42ec-bcdb441956f1",
+        "name": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+        "power_w": 600.0
+      }
+    ],
+    "cpu_socket_power_cap_w": 180.0
+  }
+}

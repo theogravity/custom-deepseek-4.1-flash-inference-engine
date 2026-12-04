@@ -1,0 +1,43 @@
+{
+  "boot": "988c521b-d959-493a-873e-3187af8ad5e5",
+  "started_utc": "2026-12-04T09:06:47.868167+00:00",
+  "monotonic_ns": 115398175516970,
+  "production_container_id": "2e2ea15b1e074c3f7048a3257f5644f4dbb481c650bc5d7dd74ee149adc64ef6",
+  "production_started_at": "2026-12-04T08:51:33.122546015Z",
+  "production_image": "sha256:95d18d37ed6bb15607f9afd7b85e18d92f65f383e5a4df216172bb8cdf2e61d3",
+  "vllm_image": "sha256:3689a42b8a151bf85d72d03b733ec6f353dba5936ff2558b577687c4f5908aa0",
+  "power_profile": {
+    "gpu": [
+      {
+        "index": 1,
+        "uuid": "GPU-be8d705d-f8bc-da51-581c-d9391a90a9f6",
+        "name": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+        "power_w": 600.0
+      },
+      {
+        "index": 2,
+        "uuid": "GPU-3779f614-bbb2-d23b-42ec-bcdb441956f1",
+        "name": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+        "power_w": 600.0
+      }
+    ],
+    "cpu_socket_power_cap_w": 180.0
+  },
+  "source_sha256": "355375d69992b7b71d19cb2c620b70e943096e69f9c43e980a5602b256723362",
+  "source_pins": {
+    "/home/theo/llm/models/dsv41-flash-rust.yml": "fe8ddb55a8737f31dfeba13083420ae3783716d1a97893d4fb9beb48d00cddf6",
+    "/home/theo/llm/models/dsv41-flash-exl3.yml": "047bd9b4fa55b758814ad403d0b1105786b7a21a046e0b20c9982296b63c4745",
+    "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/edit_scaling.py": "2e64590877741255406da54d6533c95b2591c9a9a59af456bd1232d3e6ad2ee3"
+  },
+  "gpu_ownership_method": "Docker DeviceRequests and exact healthy container identity at arm boundaries; no process-list polling during model startup",
+  "gpu_ownership_limit": "Does not detect non-Docker host processes or a Docker GPU container that starts and exits between peer-inventory boundaries; assumes no concurrent external GPU workload",
+  "edit_protocol": {
+    "clients": 6,
+    "waves": 7,
+    "warmup_waves": 1,
+    "vary": 0,
+    "temperature": 0,
+    "input_tokens": 25625,
+    "output_tokens": 1500
+  }
+}
