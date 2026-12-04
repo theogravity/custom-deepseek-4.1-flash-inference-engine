@@ -157,6 +157,10 @@ extern "C" {
     fn ds_free(device: c_int, ptr: *mut c_void);
     fn ds_dense_error() -> *const c_char;
     fn ds_set_device(device: c_int) -> c_int;
+    #[cfg(test)]
+    fn ds_tracked_stream_create(stream: *mut *mut c_void, flags: u32) -> c_int;
+    #[cfg(test)]
+    fn ds_tracked_stream_destroy(stream: *mut c_void) -> c_int;
 }
 fn checked(code: c_int) -> Result<()> {
     ensure!(
@@ -397,7 +401,8 @@ struct Allocation {
     ptr: *mut f32,
     capacity: usize,
 }
-// Device pointers may move between threads. The opt-in pool fences prior readers.
+// Device pointers may move between threads. Lifetime tracking fences the
+// registered local and peer readers before a cached allocation is reissued.
 unsafe impl Send for Allocation {}
 impl Drop for Allocation {
     fn drop(&mut self) {
@@ -655,6 +660,22 @@ pub(crate) fn async_transients() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_ASYNC_TRANSIENTS").as_deref() == Ok("1"))
 }
+fn scratch_lifetime_fencing_enabled(async_alloc: bool, free_all_devices: bool) -> bool {
+    async_alloc || free_all_devices
+}
+fn free_all_devices_tracking(value: &str) -> bool {
+    value.starts_with('1')
+}
+fn scratch_lifetime_fencing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        scratch_lifetime_fencing_enabled(
+            async_transients(),
+            std::env::var_os("DS4_FREE_ALL_DEVICES")
+                .is_some_and(|value| free_all_devices_tracking(&value.to_string_lossy())),
+        )
+    })
+}
 pub(crate) fn reserve_on_fail() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_RESERVE_ON_FAIL").as_deref() == Ok("1"))
@@ -819,7 +840,7 @@ impl Drop for Dev {
         }
         if a.capacity <= pool.limit - pool.elements {
             pool.elements += a.capacity;
-            if async_transients() {
+            if scratch_lifetime_fencing() {
                 a.generation = pool.epoch.retire();
             }
             pool.idle.push(a);
@@ -2247,6 +2268,18 @@ mod tests {
     }
 
     #[test]
+    fn cached_scratch_lifetime_fence_follows_native_cross_device_tracking() {
+        assert!(!scratch_lifetime_fencing_enabled(false, false));
+        assert!(scratch_lifetime_fencing_enabled(false, true));
+        assert!(scratch_lifetime_fencing_enabled(true, false));
+        assert!(scratch_lifetime_fencing_enabled(true, true));
+        assert!(free_all_devices_tracking("1"));
+        assert!(free_all_devices_tracking("1 "));
+        assert!(!free_all_devices_tracking(" 1"));
+        assert!(!free_all_devices_tracking("0"));
+    }
+
+    #[test]
     fn scratch_preflight_reclaims_a_fitting_idle_buffer_and_does_not_retry_a_failed_free() {
         let mut pool = Pool::default();
         for capacity in [20, 40, 10] {
@@ -2448,6 +2481,197 @@ mod tests {
         assert!(finished.load(Ordering::SeqCst));
         assert_eq!(reused.ptr, raw);
         assert_eq!(pool.elements, 0);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires DS4_FREE_ALL_DEVICES=1 and two CUDA devices"]
+    fn cuda_plain_scratch_pool_does_not_reuse_while_peer_side_stream_reads() -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        unsafe extern "C" {
+            fn cudaLaunchHostFunc(
+                stream: *mut c_void,
+                callback: extern "C" fn(*mut c_void),
+                data: *mut c_void,
+            ) -> i32;
+            fn cudaDeviceCanAccessPeer(can_access: *mut i32, device: i32, peer: i32) -> i32;
+            fn cudaDeviceEnablePeerAccess(peer: i32, flags: u32) -> i32;
+            fn cudaDeviceSynchronize() -> i32;
+            fn cudaGetLastError() -> i32;
+            fn cudaMemcpyPeerAsync(
+                dst: *mut c_void,
+                dst_device: i32,
+                src: *const c_void,
+                src_device: i32,
+                bytes: usize,
+                stream: *mut c_void,
+            ) -> i32;
+            fn cudaStreamSynchronize(stream: *mut c_void) -> i32;
+        }
+        type Gate = (AtomicBool, AtomicBool, AtomicBool);
+        extern "C" fn hold_reader(data: *mut c_void) {
+            let gate = unsafe { Arc::from_raw(data.cast::<Gate>()) };
+            gate.0.store(true, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !gate.1.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            if !gate.1.load(Ordering::SeqCst) {
+                gate.2.store(true, Ordering::SeqCst);
+            }
+        }
+        struct ReleaseReader(Arc<Gate>);
+        impl Drop for ReleaseReader {
+            fn drop(&mut self) {
+                self.0.1.store(true, Ordering::SeqCst);
+            }
+        }
+        struct TrackedStream {
+            device: i32,
+            raw: *mut c_void,
+        }
+        impl Drop for TrackedStream {
+            fn drop(&mut self) {
+                unsafe {
+                    ds_set_device(self.device);
+                    ds_tracked_stream_destroy(self.raw);
+                }
+            }
+        }
+        struct TestBuffer {
+            device: i32,
+            raw: *mut c_void,
+        }
+        impl Drop for TestBuffer {
+            fn drop(&mut self) {
+                unsafe { ds_free(self.device, self.raw) };
+            }
+        }
+
+        ensure!(!async_transients(), "test requires plain scratch allocations");
+        ensure!(
+            std::env::var("DS4_FREE_ALL_DEVICES").is_ok_and(|v| free_all_devices_tracking(&v)),
+            "test requires cross-device lifetime tracking"
+        );
+        let owner: i32 = std::env::var("DS4_TEST_DEVICE")?.parse()?;
+        let peer: i32 = std::env::var("DS4_TEST_PEER")?.parse()?;
+        ensure!(owner != peer, "test requires different devices");
+
+        let mut stream = ptr::null_mut();
+        checked(unsafe { ds_set_device(peer) })?;
+        let mut peer_capable = 0;
+        checked(unsafe { cudaDeviceCanAccessPeer(&mut peer_capable, peer, owner) })?;
+        ensure!(peer_capable != 0, "test GPUs do not support peer access");
+        let peer_access = unsafe { cudaDeviceEnablePeerAccess(owner, 0) };
+        const PEER_ACCESS_ALREADY_ENABLED: i32 = 704;
+        if peer_access != 0 && peer_access != PEER_ACCESS_ALREADY_ENABLED {
+            anyhow::bail!("could not enable peer access ({peer_access})");
+        }
+        if peer_access == PEER_ACCESS_ALREADY_ENABLED {
+            unsafe { cudaGetLastError() };
+        }
+        checked(unsafe { ds_tracked_stream_create(&mut stream, 1) })?;
+        let stream = TrackedStream { device: peer, raw: stream };
+
+        let capacity = 1 << 20;
+        let mut raw = ptr::null_mut();
+        checked(unsafe { ds_alloc_f32(owner, &mut raw, capacity) })?;
+        let source_allocation = Allocation { generation: 0, device: owner, ptr: raw, capacity };
+        checked(unsafe { ds_fill_bytes(owner, source_allocation.ptr.cast(), size_of::<f32>(), 0x2a) })?;
+        checked(unsafe { ds_set_device(owner) })?;
+        let init_sync = unsafe { cudaDeviceSynchronize() };
+        ensure!(init_sync == 0, "could not initialize scratch contents ({init_sync})");
+        let mut peer_copy = ptr::null_mut();
+        checked(unsafe { ds_alloc_f32(peer, &mut peer_copy, 1) })?;
+        let peer_copy = TestBuffer { device: peer, raw: peer_copy.cast() };
+        let pool = Arc::new(Mutex::new(Pool { limit: capacity, ..Pool::default() }));
+        let source = Dev {
+            allocation: Some(source_allocation),
+            pool: pool.clone(),
+            len: capacity,
+        };
+
+        // Declared after the acquired resources so an error first opens this
+        // gate, then lets the stream, peer destination and cached source drain.
+        let gate = Arc::new((AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)));
+        let _release = ReleaseReader(gate.clone());
+        let ticket = Arc::into_raw(gate.clone());
+        let rc = unsafe { cudaLaunchHostFunc(stream.raw, hold_reader, ticket.cast_mut().cast()) };
+        if rc != 0 {
+            drop(unsafe { Arc::from_raw(ticket) });
+            anyhow::bail!("could not enqueue held peer side-stream read ({rc})");
+        }
+        for _ in 0..5000 {
+            if gate.0.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        ensure!(gate.0.load(Ordering::SeqCst), "peer stream callback did not start");
+
+        let copy_status = unsafe {
+            cudaMemcpyPeerAsync(
+                peer_copy.raw,
+                peer,
+                source.allocation.as_ref().expect("source is live").ptr.cast(),
+                owner,
+                size_of::<f32>(),
+                stream.raw,
+            )
+        };
+        ensure!(copy_status == 0, "could not enqueue delayed peer read ({copy_status})");
+        // The callback blocks this stream, so the already queued DMA read is
+        // pending when dropping the source records its retirement snapshot.
+        drop(source);
+
+        let attempt = (|| -> Result<Option<Allocation>> {
+            let mut early = None;
+            for _ in 0..32 {
+                let checkout = pool.lock().unwrap_or_else(|e| e.into_inner()).checkout(capacity, |epoch| {
+                    epoch.advance(|| ScratchFence::record(owner), ScratchFence::ready)
+                })?;
+                if checkout.is_some() {
+                    early = checkout;
+                    break;
+                }
+            }
+            Ok(early)
+        })();
+        // Always release the callback before propagating a checkout/copy error;
+        // an owner-side retirement stream may be waiting for this peer stream.
+        gate.1.store(true, Ordering::SeqCst);
+        let early = attempt?;
+
+        let premature_reuse = early.is_some();
+        let mut reused = early;
+        for _ in 0..5000 {
+            if reused.is_some() {
+                break;
+            }
+            reused = pool.lock().unwrap_or_else(|e| e.into_inner()).checkout(capacity, |epoch| {
+                epoch.advance(|| ScratchFence::record(owner), ScratchFence::ready)
+            })?;
+            if reused.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        let same_address = reused.as_ref().is_some_and(|a| a.ptr == raw);
+        let stream_status = unsafe { cudaStreamSynchronize(stream.raw) };
+        ensure!(stream_status == 0, "peer copy stream failed ({stream_status})");
+        ensure!(!gate.2.load(Ordering::SeqCst), "held peer callback exceeded its timeout");
+        let mut observed = 0f32;
+        checked(unsafe { ds_copy_f32(peer, &mut observed, peer_copy.raw.cast(), 1, 1) })?;
+        if let Some(allocation) = reused {
+            drop(Dev { allocation: Some(allocation), pool: pool.clone(), len: capacity });
+        }
+        pool.lock().unwrap_or_else(|e| e.into_inner()).trim();
+        ensure!(!premature_reuse, "pool reissued scratch while peer side-stream read was pending");
+        ensure!(same_address, "pool did not reuse the retired allocation after the side-stream fence");
+        ensure!(
+            observed.to_ne_bytes() == [0x2a; 4],
+            "peer read changed the scratch contents: {:02x?}",
+            observed.to_ne_bytes()
+        );
         Ok(())
     }
 

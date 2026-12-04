@@ -118,6 +118,12 @@ cudaError_t ds_destroy_stream(cudaStream_t stream) {
     }
     return remember_failure(cudaErrorInvalidResourceHandle, "unregistered stream");
 }
+extern "C" int ds_tracked_stream_create(cudaStream_t *stream, unsigned flags) {
+    return int(ds_create_stream(stream, flags));
+}
+extern "C" int ds_tracked_stream_destroy(cudaStream_t stream) {
+    return int(ds_destroy_stream(stream));
+}
 
 // Publish the pointer only after its allocation completes. The private
 // nonblocking stream has no kernels or transfers, and CUDA may insert a wait
