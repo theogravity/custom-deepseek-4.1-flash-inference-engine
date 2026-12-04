@@ -1,0 +1,1874 @@
+{
+  "round": 65,
+  "date_utc": "2026-12-04",
+  "image": "sha256:f66ac83077574eecd797a08793f8e6428e50724587e3147112ae0a3464b7af28",
+  "binary_sha256": "60b1eafa1603cab9c9c4164243209bc65a8ef7cb9520c6360849ca6bfddc3ad6",
+  "trace_sha256": "cdbdb9148e285452c4efb67a457cb8e24458cc53e18d46284209e8922b1bd81e",
+  "replay_sha256": "0d42d5abcd5ab4a94ee4f418786e1a74716d10a9cb3a46a122d64c73b605ebbd",
+  "prompt_shapes": [
+    {
+      "turn": 1,
+      "body_sha256": "0e44fcbeda16940b308a8926330479c4c3d8872a73cfcf1158d3d42ce03068ec",
+      "prompt_tokens": 1648,
+      "matching_previous_input_tokens": 0,
+      "token_id_sha256": "61e21cfc8ab0b4cc2ba41edcdbd0a3541c029ae18640ab844e6265585a3a09c4"
+    },
+    {
+      "turn": 2,
+      "body_sha256": "89fb2a89c05501bc977acdba37ea1fd1810422049c9131b613cc489606013315",
+      "prompt_tokens": 1851,
+      "matching_previous_input_tokens": 1648,
+      "token_id_sha256": "b1047a83f682d35d0ed08be6d0f97d70e70800d68bfeb703566e255c519804e8"
+    },
+    {
+      "turn": 3,
+      "body_sha256": "926b44a357fd75e9e6db5f72b4896ebc09a748474f95bb018cc76de315f08dfb",
+      "prompt_tokens": 2607,
+      "matching_previous_input_tokens": 1851,
+      "token_id_sha256": "ece6c6ff2828052e17f3d0dcdd687bf4fe8f831d52ecc03e9490dbc78f6b9121"
+    },
+    {
+      "turn": 4,
+      "body_sha256": "64c957f99e4518f6951c9c14210d9bbb0f17449ee4110d3e927c0f48055cc936",
+      "prompt_tokens": 2798,
+      "matching_previous_input_tokens": 2607,
+      "token_id_sha256": "bd1d7427deee1aac9ce328f22d4ca495ed4c44eeee06914e944f4e8fb444d112"
+    },
+    {
+      "turn": 5,
+      "body_sha256": "93eed5ffbc396b5bb94175b527c61c7167fcde060c86269e71d736dd279f8e57",
+      "prompt_tokens": 11511,
+      "matching_previous_input_tokens": 2798,
+      "token_id_sha256": "3c7845165414077f5aab79eeac5ab3182806798e5b2943136994727c41eceb2f"
+    },
+    {
+      "turn": 6,
+      "body_sha256": "933012874e39b465b52912a965eb3ec257b8a868753792373f4b27c5db338db2",
+      "prompt_tokens": 11586,
+      "matching_previous_input_tokens": 11511,
+      "token_id_sha256": "540c93de0aad47bf59a0097451320dac87dd3f54856d25b39662fbc930104be5"
+    }
+  ],
+  "historical": {
+    "turns": 6,
+    "complete_streams": 5,
+    "sixth_role_only": true,
+    "guard_gpu_mib": [
+      222.0,
+      1298.0
+    ],
+    "preceding_gpu_mib": [
+      1038.0,
+      1034.0
+    ],
+    "guard_ms_since_turn6": 113.954,
+    "preceding_sample_ms_from_turn6": -1974.521,
+    "guard_sample_spacing_ms": 2088.476,
+    "metrics": {
+      "peak_logical_active": 1,
+      "requests_started": 6,
+      "bounded_mixed_steps": 0,
+      "deferred_prefill_steps": 0,
+      "idle_tool_prefill_tokens": 0,
+      "prefix_reused_tokens": 0
+    },
+    "native_retry_records": [
+      {
+        "turn_by_send": 5,
+        "ms_since_send": 109.245,
+        "resource": "pooled-scratch",
+        "device": 0,
+        "bytes": 1240203264,
+        "logged_after_recovery_physical_free_bytes": 1247019008,
+        "evicted_slots": 272
+      },
+      {
+        "turn_by_send": 5,
+        "ms_since_send": 148.377,
+        "resource": "pooled-scratch",
+        "device": 0,
+        "bytes": 1474822144,
+        "logged_after_recovery_physical_free_bytes": 1496580096,
+        "evicted_slots": 44
+      },
+      {
+        "turn_by_send": 5,
+        "ms_since_send": 150.136,
+        "resource": "pooled-scratch",
+        "device": 0,
+        "bytes": 184418304,
+        "logged_after_recovery_physical_free_bytes": 187957248,
+        "evicted_slots": 23
+      },
+      {
+        "turn_by_send": 5,
+        "ms_since_send": 155.214,
+        "resource": "pooled-scratch",
+        "device": 0,
+        "bytes": 172687360,
+        "logged_after_recovery_physical_free_bytes": 185860096,
+        "evicted_slots": 34
+      },
+      {
+        "turn_by_send": 5,
+        "ms_since_send": 156.635,
+        "resource": "pooled-scratch",
+        "device": 0,
+        "bytes": 172687360,
+        "logged_after_recovery_physical_free_bytes": 179568640,
+        "evicted_slots": 10
+      },
+      {
+        "turn_by_send": 5,
+        "ms_since_send": 158.812,
+        "resource": "pooled-scratch",
+        "device": 0,
+        "bytes": 301727744,
+        "logged_after_recovery_physical_free_bytes": 307494912,
+        "evicted_slots": 14
+      }
+    ],
+    "prefill_end_records": [
+      {
+        "turn_by_send": 1,
+        "ms_since_send": 540.856,
+        "tokens": 1648,
+        "reused": 0,
+        "seconds": 0.534
+      },
+      {
+        "turn_by_send": 2,
+        "ms_since_send": 507.62,
+        "tokens": 1851,
+        "reused": 0,
+        "seconds": 0.506
+      },
+      {
+        "turn_by_send": 3,
+        "ms_since_send": 524.079,
+        "tokens": 2607,
+        "reused": 0,
+        "seconds": 0.522
+      },
+      {
+        "turn_by_send": 4,
+        "ms_since_send": 533.13,
+        "tokens": 2798,
+        "reused": 0,
+        "seconds": 0.531
+      },
+      {
+        "turn_by_send": 5,
+        "ms_since_send": 1251.343,
+        "tokens": 11511,
+        "reused": 0,
+        "seconds": 1.242
+      }
+    ]
+  },
+  "production_headroom_mib": 1024,
+  "production_replay": {
+    "observed_turns": 5,
+    "completed_streams": 4,
+    "matched_first_five": 4,
+    "final_drained_metrics": {
+      "requests_started": 5,
+      "peak_logical_active": 1,
+      "bounded_mixed_steps": 0,
+      "deferred_prefill_steps": 0,
+      "idle_tool_prefill_tokens": 0,
+      "prefix_reused_tokens": 0
+    },
+    "minimum_mib": [
+      265.25,
+      153.25
+    ],
+    "coverage": {
+      "max_guard_bracket_ns": 38573242,
+      "max_clock_error_ns": 5330
+    },
+    "prefill_end_records": [
+      {
+        "turn_by_send": 1,
+        "ms_since_send": 550.387,
+        "tokens": 1648,
+        "reused": 0,
+        "seconds": 0.547
+      },
+      {
+        "turn_by_send": 2,
+        "ms_since_send": 506.381,
+        "tokens": 1851,
+        "reused": 0,
+        "seconds": 0.505
+      },
+      {
+        "turn_by_send": 3,
+        "ms_since_send": 528.002,
+        "tokens": 2607,
+        "reused": 0,
+        "seconds": 0.526
+      },
+      {
+        "turn_by_send": 4,
+        "ms_since_send": 531.833,
+        "tokens": 2798,
+        "reused": 0,
+        "seconds": 0.53
+      }
+    ],
+    "streams": [
+      {
+        "turn": 1,
+        "matched_archive": true,
+        "finish": "tool_calls",
+        "usage": {
+          "prompt_tokens": 1648,
+          "completion_tokens": 67
+        }
+      },
+      {
+        "turn": 2,
+        "matched_archive": true,
+        "finish": "tool_calls",
+        "usage": {
+          "prompt_tokens": 1851,
+          "completion_tokens": 110
+        }
+      },
+      {
+        "turn": 3,
+        "matched_archive": true,
+        "finish": "tool_calls",
+        "usage": {
+          "prompt_tokens": 2607,
+          "completion_tokens": 58
+        }
+      },
+      {
+        "turn": 4,
+        "matched_archive": true,
+        "finish": "tool_calls",
+        "usage": {
+          "prompt_tokens": 2798,
+          "completion_tokens": 8693
+        }
+      },
+      {
+        "turn": 5,
+        "matched_archive": null,
+        "finish": null,
+        "usage": null
+      }
+    ]
+  },
+  "guard": {
+    "host_gpu": 2,
+    "turn": 5,
+    "ms_since_send": 43.264,
+    "previous_free_mib": [
+      1073.25,
+      1053.25
+    ],
+    "free_mib": [
+      265.25,
+      153.25
+    ],
+    "sample_interval_ms": 34.6,
+    "overlapping_calls": [
+      {
+        "kind": "malloc",
+        "device": 1,
+        "bytes": 375390208,
+        "status": 0,
+        "before_free_mib": 1053.25,
+        "after_free_mib": 695.25,
+        "ms_before_focus": 26.639,
+        "paired_release_end_ms_from_focus": 20.984,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1097"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer_on",
+            "location": "src/runtime.rs:1734"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::linear_dev_split",
+            "location": "src/runtime.rs:1823"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_group",
+            "location": "src/attention.rs:2368"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_dev",
+            "location": "src/attention.rs:2299"
+          },
+          {
+            "fn": "ds4_flash_rs::model::batch::attend",
+            "location": "src/batch.rs:74"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:808"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 1,
+        "bytes": 375390208,
+        "status": 0,
+        "before_free_mib": 695.25,
+        "after_free_mib": 337.25,
+        "ms_before_focus": 20.196,
+        "paired_release_end_ms_from_focus": 20.285,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1097"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer_on",
+            "location": "src/runtime.rs:1734"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_head_parallel",
+            "location": "src/attention.rs:2944"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_group",
+            "location": "src/attention.rs:2371"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_dev",
+            "location": "src/attention.rs:2299"
+          },
+          {
+            "fn": "ds4_flash_rs::model::batch::attend",
+            "location": "src/batch.rs:74"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:808"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 1,
+        "bytes": 187695104,
+        "status": 0,
+        "before_free_mib": 333.25,
+        "after_free_mib": 153.25,
+        "ms_before_focus": 14.308,
+        "paired_release_end_ms_from_focus": 19.702,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1097"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer_on",
+            "location": "src/runtime.rs:1734"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::linear_dev_upper_groups_on_peer",
+            "location": "src/runtime.rs:2065"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_head_parallel",
+            "location": "src/attention.rs:2994"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_group",
+            "location": "src/attention.rs:2371"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_dev",
+            "location": "src/attention.rs:2299"
+          },
+          {
+            "fn": "ds4_flash_rs::model::batch::attend",
+            "location": "src/batch.rs:74"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:808"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          }
+        ]
+      }
+    ],
+    "other_gpu_same_interval": [
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 469237760,
+        "status": 0,
+        "before_free_mib": 1073.25,
+        "after_free_mib": 625.25,
+        "ms_before_focus": 33.991,
+        "paired_release_end_ms_from_focus": 2315.63,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1097"
+          },
+          {
+            "fn": "ds4_flash_rs::model::residual::embed",
+            "location": "src/residual.rs:225"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:729"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_prefill",
+            "location": "src/batch.rs:181"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::step_batch",
+            "location": "src/model.rs:903"
+          },
+          {
+            "fn": "<ds4_flash_rs::api::scheduler::ServingModel as ds4_flash_rs::api::scheduler::BatchEngine>::step",
+            "location": "src/api/scheduler.rs:93"
+          },
+          {
+            "fn": "ds4_flash_rs::api::serve::{closure#0}",
+            "location": "src/api.rs:548"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 234618880,
+        "status": 0,
+        "before_free_mib": 619.25,
+        "after_free_mib": 395.25,
+        "ms_before_focus": 29.547,
+        "paired_release_end_ms_from_focus": 1.047,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1097"
+          },
+          {
+            "fn": "ds4_flash_rs::model::residual::prepare",
+            "location": "src/residual.rs:366"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:781"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_prefill",
+            "location": "src/batch.rs:181"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::step_batch",
+            "location": "src/model.rs:903"
+          },
+          {
+            "fn": "<ds4_flash_rs::api::scheduler::ServingModel as ds4_flash_rs::api::scheduler::BatchEngine>::step",
+            "location": "src/api/scheduler.rs:93"
+          },
+          {
+            "fn": "ds4_flash_rs::api::serve::{closure#0}",
+            "location": "src/api.rs:548"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 375390208,
+        "status": 0,
+        "before_free_mib": 395.25,
+        "after_free_mib": 37.25,
+        "ms_before_focus": 26.956,
+        "paired_release_end_ms_from_focus": 1.699,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1097"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::linear_dev_split",
+            "location": "src/runtime.rs:1822"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_group",
+            "location": "src/attention.rs:2368"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_dev",
+            "location": "src/attention.rs:2299"
+          },
+          {
+            "fn": "ds4_flash_rs::model::batch::attend",
+            "location": "src/batch.rs:74"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:808"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_prefill",
+            "location": "src/batch.rs:181"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 375390208,
+        "status": 2,
+        "before_free_mib": 37.25,
+        "after_free_mib": 37.25,
+        "ms_before_focus": 26.135,
+        "paired_release_end_ms_from_focus": null,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1097"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_head_parallel",
+            "location": "src/attention.rs:2943"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_group",
+            "location": "src/attention.rs:2371"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_dev",
+            "location": "src/attention.rs:2299"
+          },
+          {
+            "fn": "ds4_flash_rs::model::batch::attend",
+            "location": "src/batch.rs:74"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:808"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_prefill",
+            "location": "src/batch.rs:181"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 375390208,
+        "status": 2,
+        "before_free_mib": 37.25,
+        "after_free_mib": 37.25,
+        "ms_before_focus": 25.917,
+        "paired_release_end_ms_from_focus": null,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1097"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_head_parallel",
+            "location": "src/attention.rs:2943"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_group",
+            "location": "src/attention.rs:2371"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_dev",
+            "location": "src/attention.rs:2299"
+          },
+          {
+            "fn": "ds4_flash_rs::model::batch::attend",
+            "location": "src/batch.rs:74"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:808"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_prefill",
+            "location": "src/batch.rs:181"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 375390208,
+        "status": 2,
+        "before_free_mib": 37.25,
+        "after_free_mib": 37.25,
+        "ms_before_focus": 25.456,
+        "paired_release_end_ms_from_focus": null,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1120"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_head_parallel",
+            "location": "src/attention.rs:2943"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_group",
+            "location": "src/attention.rs:2371"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_dev",
+            "location": "src/attention.rs:2299"
+          },
+          {
+            "fn": "ds4_flash_rs::model::batch::attend",
+            "location": "src/batch.rs:74"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:808"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_prefill",
+            "location": "src/batch.rs:181"
+          }
+        ]
+      },
+      {
+        "kind": "free",
+        "device": 0,
+        "bytes": 104857600,
+        "status": 0,
+        "before_free_mib": 83.25,
+        "after_free_mib": 183.25,
+        "ms_before_focus": 22.827,
+        "paired_release_end_ms_from_focus": null,
+        "stack": []
+      },
+      {
+        "kind": "free",
+        "device": 0,
+        "bytes": 83886080,
+        "status": 0,
+        "before_free_mib": 239.25,
+        "after_free_mib": 319.25,
+        "ms_before_focus": 22.231,
+        "paired_release_end_ms_from_focus": null,
+        "stack": []
+      },
+      {
+        "kind": "free",
+        "device": 0,
+        "bytes": 73400320,
+        "status": 0,
+        "before_free_mib": 319.25,
+        "after_free_mib": 389.25,
+        "ms_before_focus": 22.036,
+        "paired_release_end_ms_from_focus": null,
+        "stack": []
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 375390208,
+        "status": 0,
+        "before_free_mib": 455.25,
+        "after_free_mib": 97.25,
+        "ms_before_focus": 20.5,
+        "paired_release_end_ms_from_focus": -10.924,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1120"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_head_parallel",
+            "location": "src/attention.rs:2943"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_group",
+            "location": "src/attention.rs:2371"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_dev",
+            "location": "src/attention.rs:2299"
+          },
+          {
+            "fn": "ds4_flash_rs::model::batch::attend",
+            "location": "src/batch.rs:74"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:808"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_prefill",
+            "location": "src/batch.rs:181"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 234618880,
+        "status": 2,
+        "before_free_mib": 81.25,
+        "after_free_mib": 81.25,
+        "ms_before_focus": 12.378,
+        "paired_release_end_ms_from_focus": null,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1097"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::linear_dev_halves",
+            "location": "src/runtime.rs:1876"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_head_parallel",
+            "location": "src/attention.rs:2997"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_group",
+            "location": "src/attention.rs:2371"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_dev",
+            "location": "src/attention.rs:2299"
+          },
+          {
+            "fn": "ds4_flash_rs::model::batch::attend",
+            "location": "src/batch.rs:74"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:808"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 234618880,
+        "status": 2,
+        "before_free_mib": 81.25,
+        "after_free_mib": 81.25,
+        "ms_before_focus": 12.202,
+        "paired_release_end_ms_from_focus": null,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1097"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::linear_dev_halves",
+            "location": "src/runtime.rs:1876"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_head_parallel",
+            "location": "src/attention.rs:2997"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_group",
+            "location": "src/attention.rs:2371"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_dev",
+            "location": "src/attention.rs:2299"
+          },
+          {
+            "fn": "ds4_flash_rs::model::batch::attend",
+            "location": "src/batch.rs:74"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:808"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 234618880,
+        "status": 2,
+        "before_free_mib": 81.25,
+        "after_free_mib": 81.25,
+        "ms_before_focus": 11.999,
+        "paired_release_end_ms_from_focus": null,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1120"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::linear_dev_halves",
+            "location": "src/runtime.rs:1876"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_head_parallel",
+            "location": "src/attention.rs:2997"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_group",
+            "location": "src/attention.rs:2371"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_dev",
+            "location": "src/attention.rs:2299"
+          },
+          {
+            "fn": "ds4_flash_rs::model::batch::attend",
+            "location": "src/batch.rs:74"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:808"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          }
+        ]
+      },
+      {
+        "kind": "free",
+        "device": 0,
+        "bytes": 375390208,
+        "status": 0,
+        "before_free_mib": 81.25,
+        "after_free_mib": 439.25,
+        "ms_before_focus": 10.924,
+        "paired_release_end_ms_from_focus": null,
+        "stack": []
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 234618880,
+        "status": 0,
+        "before_free_mib": 439.25,
+        "after_free_mib": 215.25,
+        "ms_before_focus": 9.487,
+        "paired_release_end_ms_from_focus": 0.482,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1120"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::linear_dev_halves",
+            "location": "src/runtime.rs:1876"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_head_parallel",
+            "location": "src/attention.rs:2997"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_group",
+            "location": "src/attention.rs:2371"
+          },
+          {
+            "fn": "ds4_flash_rs::attention::forward_dev",
+            "location": "src/attention.rs:2299"
+          },
+          {
+            "fn": "ds4_flash_rs::model::batch::attend",
+            "location": "src/batch.rs:74"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:808"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 234618880,
+        "status": 2,
+        "before_free_mib": 215.25,
+        "after_free_mib": 215.25,
+        "ms_before_focus": 9.037,
+        "paired_release_end_ms_from_focus": null,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1097"
+          },
+          {
+            "fn": "ds4_flash_rs::model::residual::expand_prepare",
+            "location": "src/residual.rs:431"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:821"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_prefill",
+            "location": "src/batch.rs:181"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::step_batch",
+            "location": "src/model.rs:903"
+          },
+          {
+            "fn": "<ds4_flash_rs::api::scheduler::ServingModel as ds4_flash_rs::api::scheduler::BatchEngine>::step",
+            "location": "src/api/scheduler.rs:93"
+          },
+          {
+            "fn": "ds4_flash_rs::api::serve::{closure#0}",
+            "location": "src/api.rs:548"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 234618880,
+        "status": 2,
+        "before_free_mib": 215.25,
+        "after_free_mib": 215.25,
+        "ms_before_focus": 8.884,
+        "paired_release_end_ms_from_focus": null,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1097"
+          },
+          {
+            "fn": "ds4_flash_rs::model::residual::expand_prepare",
+            "location": "src/residual.rs:431"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:821"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_prefill",
+            "location": "src/batch.rs:181"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::step_batch",
+            "location": "src/model.rs:903"
+          },
+          {
+            "fn": "<ds4_flash_rs::api::scheduler::ServingModel as ds4_flash_rs::api::scheduler::BatchEngine>::step",
+            "location": "src/api/scheduler.rs:93"
+          },
+          {
+            "fn": "ds4_flash_rs::api::serve::{closure#0}",
+            "location": "src/api.rs:548"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 234618880,
+        "status": 2,
+        "before_free_mib": 215.25,
+        "after_free_mib": 215.25,
+        "ms_before_focus": 8.687,
+        "paired_release_end_ms_from_focus": null,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1120"
+          },
+          {
+            "fn": "ds4_flash_rs::model::residual::expand_prepare",
+            "location": "src/residual.rs:431"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:821"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_prefill",
+            "location": "src/batch.rs:181"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::step_batch",
+            "location": "src/model.rs:903"
+          },
+          {
+            "fn": "<ds4_flash_rs::api::scheduler::ServingModel as ds4_flash_rs::api::scheduler::BatchEngine>::step",
+            "location": "src/api/scheduler.rs:93"
+          },
+          {
+            "fn": "ds4_flash_rs::api::serve::{closure#0}",
+            "location": "src/api.rs:548"
+          }
+        ]
+      },
+      {
+        "kind": "free",
+        "device": 0,
+        "bytes": 220200960,
+        "status": 0,
+        "before_free_mib": 279.25,
+        "after_free_mib": 489.25,
+        "ms_before_focus": 5.496,
+        "paired_release_end_ms_from_focus": null,
+        "stack": []
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 234618880,
+        "status": 0,
+        "before_free_mib": 489.25,
+        "after_free_mib": 265.25,
+        "ms_before_focus": 3.487,
+        "paired_release_end_ms_from_focus": 38.764,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1120"
+          },
+          {
+            "fn": "ds4_flash_rs::model::residual::expand_prepare",
+            "location": "src/residual.rs:431"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+            "location": "src/batch.rs:821"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_prefill",
+            "location": "src/batch.rs:181"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::step_batch",
+            "location": "src/model.rs:903"
+          },
+          {
+            "fn": "<ds4_flash_rs::api::scheduler::ServingModel as ds4_flash_rs::api::scheduler::BatchEngine>::step",
+            "location": "src/api/scheduler.rs:93"
+          },
+          {
+            "fn": "ds4_flash_rs::api::serve::{closure#0}",
+            "location": "src/api.rs:548"
+          }
+        ]
+      },
+      {
+        "kind": "malloc",
+        "device": 0,
+        "bytes": 1407713280,
+        "status": 2,
+        "before_free_mib": 259.25,
+        "after_free_mib": 259.25,
+        "ms_before_focus": 0.054,
+        "paired_release_end_ms_from_focus": null,
+        "stack": [
+          {
+            "fn": "ds_alloc_f32",
+            "location": "??:?"
+          },
+          {
+            "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+            "location": "src/runtime.rs:1097"
+          },
+          {
+            "fn": "ds4_flash_rs::moe::forward::<384, 6>",
+            "location": "src/moe.rs:5463"
+          },
+          {
+            "fn": "ds4_flash_rs::moe::forward_dev",
+            "location": "src/moe.rs:5152"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+            "location": "src/batch.rs:216"
+          },
+          {
+            "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+            "location": "src/engram.rs:69"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::forward_prefill",
+            "location": "src/batch.rs:181"
+          },
+          {
+            "fn": "<ds4_flash_rs::model::Model>::step_batch",
+            "location": "src/model.rs:903"
+          },
+          {
+            "fn": "<ds4_flash_rs::api::scheduler::ServingModel as ds4_flash_rs::api::scheduler::BatchEngine>::step",
+            "location": "src/api/scheduler.rs:93"
+          },
+          {
+            "fn": "ds4_flash_rs::api::serve::{closure#0}",
+            "location": "src/api.rs:548"
+          }
+        ]
+      }
+    ]
+  },
+  "demand_diagnostic_headroom_mib": 16384,
+  "demand_diagnostic": {
+    "observed_turns": 6,
+    "completed_streams": 6,
+    "matched_first_five": 5,
+    "final_drained_metrics": {
+      "requests_started": 6,
+      "peak_logical_active": 1,
+      "bounded_mixed_steps": 0,
+      "deferred_prefill_steps": 0,
+      "idle_tool_prefill_tokens": 0,
+      "prefix_reused_tokens": 0
+    },
+    "minimum_mib": [
+      11709.25,
+      15203.25
+    ],
+    "coverage": {
+      "max_guard_bracket_ns": 39303493,
+      "max_clock_error_ns": 5310
+    },
+    "prefill_end_records": [
+      {
+        "turn_by_send": 1,
+        "ms_since_send": 561.773,
+        "tokens": 1648,
+        "reused": 0,
+        "seconds": 0.559
+      },
+      {
+        "turn_by_send": 2,
+        "ms_since_send": 604.935,
+        "tokens": 1851,
+        "reused": 0,
+        "seconds": 0.604
+      },
+      {
+        "turn_by_send": 3,
+        "ms_since_send": 636.96,
+        "tokens": 2607,
+        "reused": 0,
+        "seconds": 0.635
+      },
+      {
+        "turn_by_send": 4,
+        "ms_since_send": 632.929,
+        "tokens": 2798,
+        "reused": 0,
+        "seconds": 0.631
+      },
+      {
+        "turn_by_send": 5,
+        "ms_since_send": 1291.419,
+        "tokens": 11511,
+        "reused": 0,
+        "seconds": 1.282
+      },
+      {
+        "turn_by_send": 6,
+        "ms_since_send": 1156.413,
+        "tokens": 11586,
+        "reused": 0,
+        "seconds": 1.154
+      }
+    ],
+    "streams": [
+      {
+        "turn": 1,
+        "matched_archive": true,
+        "finish": "tool_calls",
+        "usage": {
+          "prompt_tokens": 1648,
+          "completion_tokens": 67
+        }
+      },
+      {
+        "turn": 2,
+        "matched_archive": true,
+        "finish": "tool_calls",
+        "usage": {
+          "prompt_tokens": 1851,
+          "completion_tokens": 110
+        }
+      },
+      {
+        "turn": 3,
+        "matched_archive": true,
+        "finish": "tool_calls",
+        "usage": {
+          "prompt_tokens": 2607,
+          "completion_tokens": 58
+        }
+      },
+      {
+        "turn": 4,
+        "matched_archive": true,
+        "finish": "tool_calls",
+        "usage": {
+          "prompt_tokens": 2798,
+          "completion_tokens": 8693
+        }
+      },
+      {
+        "turn": 5,
+        "matched_archive": true,
+        "finish": "tool_calls",
+        "usage": {
+          "prompt_tokens": 11511,
+          "completion_tokens": 52
+        }
+      },
+      {
+        "turn": 6,
+        "matched_archive": null,
+        "finish": "tool_calls",
+        "usage": {
+          "prompt_tokens": 11586,
+          "completion_tokens": 792
+        }
+      }
+    ]
+  },
+  "turn6": [
+    {
+      "ordinal": 0,
+      "call_interval": "dispatch_to_DONE_or_guard",
+      "logged_calls": 127,
+      "peak_tracked_new_plain_allocations": {
+        "bytes": 6595280896,
+        "count": 13,
+        "ids": [
+          574,
+          575,
+          582,
+          583,
+          584,
+          585,
+          588,
+          589,
+          590,
+          592,
+          595,
+          596,
+          597
+        ],
+        "ms_from_dispatch": 80.18
+      },
+      "excluded_prior_or_unknown_start": 0,
+      "recorded_successful_bytes": 56593678336,
+      "largest_sites": [
+        {
+          "bytes": 1423441920,
+          "calls": 20,
+          "api": "malloc",
+          "status": 0,
+          "stack": [
+            {
+              "fn": "ds_alloc_f32",
+              "location": "??:?"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+              "location": "src/runtime.rs:1097"
+            },
+            {
+              "fn": "ds4_flash_rs::moe::forward::<384, 6>",
+              "location": "src/moe.rs:5463"
+            },
+            {
+              "fn": "ds4_flash_rs::moe::forward_dev",
+              "location": "src/moe.rs:5152"
+            },
+            {
+              "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+              "location": "src/batch.rs:216"
+            },
+            {
+              "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+              "location": "src/engram.rs:69"
+            }
+          ]
+        },
+        {
+          "bytes": 1186201600,
+          "calls": 2,
+          "api": "malloc",
+          "status": 0,
+          "stack": [
+            {
+              "fn": "ds_alloc_f32",
+              "location": "??:?"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+              "location": "src/runtime.rs:1097"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::linear_dev",
+              "location": "src/runtime.rs:1648"
+            },
+            {
+              "fn": "<ds4_flash_rs::engram::EngramRows>::apply",
+              "location": "src/engram.rs:128"
+            },
+            {
+              "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+              "location": "src/batch.rs:767"
+            },
+            {
+              "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+              "location": "src/batch.rs:216"
+            }
+          ]
+        },
+        {
+          "bytes": 474480640,
+          "calls": 1,
+          "api": "malloc",
+          "status": 0,
+          "stack": [
+            {
+              "fn": "ds_alloc_f32",
+              "location": "??:?"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+              "location": "src/runtime.rs:1097"
+            },
+            {
+              "fn": "ds4_flash_rs::model::residual::embed",
+              "location": "src/residual.rs:225"
+            },
+            {
+              "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+              "location": "src/batch.rs:729"
+            },
+            {
+              "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+              "location": "src/batch.rs:216"
+            },
+            {
+              "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+              "location": "src/engram.rs:69"
+            }
+          ]
+        },
+        {
+          "bytes": 379584512,
+          "calls": 20,
+          "api": "malloc",
+          "status": 0,
+          "stack": [
+            {
+              "fn": "ds_alloc_f32",
+              "location": "??:?"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+              "location": "src/runtime.rs:1097"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::linear_dev_split",
+              "location": "src/runtime.rs:1822"
+            },
+            {
+              "fn": "ds4_flash_rs::attention::forward_group",
+              "location": "src/attention.rs:2368"
+            },
+            {
+              "fn": "ds4_flash_rs::attention::forward_dev",
+              "location": "src/attention.rs:2299"
+            },
+            {
+              "fn": "ds4_flash_rs::model::batch::attend",
+              "location": "src/batch.rs:74"
+            }
+          ]
+        },
+        {
+          "bytes": 379584512,
+          "calls": 20,
+          "api": "malloc",
+          "status": 0,
+          "stack": [
+            {
+              "fn": "ds_alloc_f32",
+              "location": "??:?"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+              "location": "src/runtime.rs:1097"
+            },
+            {
+              "fn": "ds4_flash_rs::attention::forward_head_parallel",
+              "location": "src/attention.rs:2943"
+            },
+            {
+              "fn": "ds4_flash_rs::attention::forward_group",
+              "location": "src/attention.rs:2371"
+            },
+            {
+              "fn": "ds4_flash_rs::attention::forward_dev",
+              "location": "src/attention.rs:2299"
+            },
+            {
+              "fn": "ds4_flash_rs::model::batch::attend",
+              "location": "src/batch.rs:74"
+            }
+          ]
+        },
+        {
+          "bytes": 284688384,
+          "calls": 2,
+          "api": "malloc",
+          "status": 0,
+          "stack": [
+            {
+              "fn": "ds_alloc_f32",
+              "location": "??:?"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+              "location": "src/runtime.rs:1097"
+            },
+            {
+              "fn": "<ds4_flash_rs::engram::EngramRows>::apply",
+              "location": "src/engram.rs:116"
+            },
+            {
+              "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+              "location": "src/batch.rs:767"
+            },
+            {
+              "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+              "location": "src/batch.rs:216"
+            },
+            {
+              "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+              "location": "src/engram.rs:69"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "ordinal": 1,
+      "call_interval": "dispatch_to_DONE_or_guard",
+      "logged_calls": 62,
+      "peak_tracked_new_plain_allocations": {
+        "bytes": 948961280,
+        "count": 3,
+        "ids": [
+          577,
+          579,
+          581
+        ],
+        "ms_from_dispatch": 21.112
+      },
+      "excluded_prior_or_unknown_start": 0,
+      "recorded_successful_bytes": 19690946560,
+      "largest_sites": [
+        {
+          "bytes": 474480640,
+          "calls": 1,
+          "api": "malloc",
+          "status": 0,
+          "stack": [
+            {
+              "fn": "ds_alloc_f32",
+              "location": "??:?"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+              "location": "src/runtime.rs:1097"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::move_activation",
+              "location": "src/runtime.rs:1192"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::move_activation_bf16",
+              "location": "src/runtime.rs:1167"
+            },
+            {
+              "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+              "location": "src/batch.rs:749"
+            },
+            {
+              "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+              "location": "src/batch.rs:216"
+            }
+          ]
+        },
+        {
+          "bytes": 379584512,
+          "calls": 20,
+          "api": "malloc",
+          "status": 0,
+          "stack": [
+            {
+              "fn": "ds_alloc_f32",
+              "location": "??:?"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+              "location": "src/runtime.rs:1097"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer_on",
+              "location": "src/runtime.rs:1734"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::linear_dev_split",
+              "location": "src/runtime.rs:1823"
+            },
+            {
+              "fn": "ds4_flash_rs::attention::forward_group",
+              "location": "src/attention.rs:2368"
+            },
+            {
+              "fn": "ds4_flash_rs::attention::forward_dev",
+              "location": "src/attention.rs:2299"
+            }
+          ]
+        },
+        {
+          "bytes": 379584512,
+          "calls": 20,
+          "api": "malloc",
+          "status": 0,
+          "stack": [
+            {
+              "fn": "ds_alloc_f32",
+              "location": "??:?"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+              "location": "src/runtime.rs:1097"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer_on",
+              "location": "src/runtime.rs:1734"
+            },
+            {
+              "fn": "ds4_flash_rs::attention::forward_head_parallel",
+              "location": "src/attention.rs:2944"
+            },
+            {
+              "fn": "ds4_flash_rs::attention::forward_group",
+              "location": "src/attention.rs:2371"
+            },
+            {
+              "fn": "ds4_flash_rs::attention::forward_dev",
+              "location": "src/attention.rs:2299"
+            }
+          ]
+        },
+        {
+          "bytes": 237240320,
+          "calls": 1,
+          "api": "malloc",
+          "status": 0,
+          "stack": [
+            {
+              "fn": "ds_alloc_f32",
+              "location": "??:?"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+              "location": "src/runtime.rs:1097"
+            },
+            {
+              "fn": "ds4_flash_rs::model::residual::prepare",
+              "location": "src/residual.rs:366"
+            },
+            {
+              "fn": "<ds4_flash_rs::model::Model>::forward_layers",
+              "location": "src/batch.rs:781"
+            },
+            {
+              "fn": "<ds4_flash_rs::model::Model>::forward_valid::{closure#3}",
+              "location": "src/batch.rs:216"
+            },
+            {
+              "fn": "ds4_flash_rs::engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>",
+              "location": "src/engram.rs:69"
+            }
+          ]
+        },
+        {
+          "bytes": 189792256,
+          "calls": 20,
+          "api": "malloc",
+          "status": 0,
+          "stack": [
+            {
+              "fn": "ds_alloc_f32",
+              "location": "??:?"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer",
+              "location": "src/runtime.rs:1097"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::buffer_on",
+              "location": "src/runtime.rs:1734"
+            },
+            {
+              "fn": "<ds4_flash_rs::runtime::Runtime>::linear_dev_upper_groups_on_peer",
+              "location": "src/runtime.rs:2065"
+            },
+            {
+              "fn": "ds4_flash_rs::attention::forward_head_parallel",
+              "location": "src/attention.rs:2994"
+            },
+            {
+              "fn": "ds4_flash_rs::attention::forward_group",
+              "location": "src/attention.rs:2371"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "turn6_watchdog_minimum_mib": [
+    11709.25,
+    15203.25
+  ],
+  "restorations": {
+    "trace-01": {
+      "image": "sha256:f66ac83077574eecd797a08793f8e6428e50724587e3147112ae0a3464b7af28",
+      "health": "healthy",
+      "kernel_xids": 0,
+      "fresh_routes": [
+        8001,
+        4000
+      ]
+    },
+    "trace-room": {
+      "image": "sha256:f66ac83077574eecd797a08793f8e6428e50724587e3147112ae0a3464b7af28",
+      "health": "healthy",
+      "kernel_xids": 0,
+      "fresh_routes": [
+        8001,
+        4000
+      ]
+    }
+  }
+}
