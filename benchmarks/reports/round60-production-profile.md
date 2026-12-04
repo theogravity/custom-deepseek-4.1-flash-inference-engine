@@ -19,4 +19,10 @@ The Round 59 one-peer diagnostic passed on 36 fresh boots. Its one-sided 95% low
 | Three | 3.874 / **1.314** / 3.884 s | Three of three triplicates passed |
 | Five | 6.446 / **1.317** / 6.447 s | All three triplicates missed the allowance for last cold completion |
 
-The measured scope is the native SSE stream. The separately planned nine-boot release brackets and ten-boot candidate suite are outside the evidence for this decision. The Round 43 quality, capacity and throughput checks remain historical Round 43 results. Pi visible-answer follow-up and the possible change to group nearly finished cold prefills are tracked as research. [Native results](../results/agents/round60-visible-answer.json) · [Round 43 release results](../results/decode/round43-release.json) · [Research queue](../../TODO.md)
+The latency comparison above measures the native SSE stream. On the live Pi coding task, the disabled control passed both held-out Go tests. The enabled arm reached 222 MiB free on GPU 1 and tripped the 256 MiB guard before any cold peer arrived or any bounded mixed turn ran. The paired Pi latency comparison remains incomplete. [Live Pi results](visible-pi-round60.md)
+
+The nine-boot release brackets and ten-boot candidate suite were not run for this selection. The Round 43 quality, capacity and throughput checks describe the earlier image. [Native results](../results/agents/round60-visible-answer.json) · [Round 43 release results](../results/decode/round43-release.json) · [Research queue](../../TODO.md)
+
+## Deployment verification
+
+Production and `ds4-flash-rs:latest` resolve to the measured image in the table above. The first pair of smoke checks returned `4` on both routes but recorded only one new engine admission. Fresh requests through the authenticated native endpoint and LiteLLM then each returned `4` and incremented the engine admission count by one. The service was healthy with zero restarts and zero new GPU Xids during verification. [Deployment receipt](../results/agents/round60-production-cutover.json)

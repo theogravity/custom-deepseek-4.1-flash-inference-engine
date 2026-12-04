@@ -8,7 +8,7 @@ With five simultaneous cold prompts, Round 58 cut the warm edit’s median longe
 
 Round 60 released cold peers at the warm edit’s 32nd visible delta. Median longest pauses on native SSE fell from about 3.88 s to 1.31 s with three peers and from 6.45 s to 1.32 s with five. All three three-peer triplicates passed. At five peers, last cold completion took 5.09–5.67% longer across all three triplicates, exceeding the 3% allowance. The operator chose the Round 60 profile with that measured cost. [Round 60 native results and Pi fixture audit](benchmarks/reports/visible-answer-round60.md) · [Production decision](benchmarks/reports/round60-production-profile.md)
 
-Measure the same arrival in a live graded Pi edit. Record reasoning and visible events separately at the Pi relay, along with time to first visible text before the arrival and whether visible deltas cover the window through cold completion. Then test whether the offline-reviewed policy that groups ready prefills when all have 1–128 input tokens left and a decoder is ready can bring five-peer cold completion within budget while retaining shorter visible pauses.
+The live Pi control passed both held-out Go tests and recorded a 6.516 s visible pause. The enabled run hit the 256 MiB guard at 222 MiB free before any cold arrival or bounded mixed turn. Trace the memory demand on that sixth Pi request before repeating the live comparison. Test whether grouping prefills with 1–128 input tokens left when a decoder is ready can recover the five-peer cold completion time while preserving the shorter visible pauses. [Live Pi measurements](benchmarks/reports/visible-pi-round60.md)
 
 ## 2. Check scratch-buffer lifetime across CUDA streams
 

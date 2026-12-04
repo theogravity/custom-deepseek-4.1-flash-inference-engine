@@ -1,0 +1,48 @@
+{
+  "round": 60,
+  "selection": "operator_selected",
+  "serving_image": "ds4-flash-rs:tp2-round60-20261203",
+  "latest_alias": "ds4-flash-rs:latest",
+  "image_id": "sha256:f66ac83077574eecd797a08793f8e6428e50724587e3147112ae0a3464b7af28",
+  "runtime_revision": "2a4f179d064a037b8c1adbbbe80a0730e261945b",
+  "executable_sha256": "60b1eafa1603cab9c9c4164243209bc65a8ef7cb9520c6360849ca6bfddc3ad6",
+  "rollback_image": "ds4-flash-rs:tp2-round43-20261202",
+  "gpu_count": 2,
+  "scratch_allocator": "plain",
+  "settings": {
+    "DS4_MIXED_PREFILL_TURNS": 1,
+    "DS4_MAX_SEQS": 6,
+    "DS4_ASYNC_TRANSIENTS": 0,
+    "DS4_MOE_HEADROOM_MIB": 1024,
+    "DS4_MOE_CACHE_GIB": 80
+  },
+  "smoke_checks": {
+    "request": "Independent fresh digit-4 checks per route",
+    "native_reply": "4",
+    "litellm_reply": "4",
+    "new_native_admissions": 2,
+    "service_health": "healthy",
+    "service_restarts": 0,
+    "new_kernel_xids": 0
+  },
+  "evidence": {
+    "native_visible_study_boots": 18,
+    "one_peer_study_boots": 36,
+    "five_peer_last_cold_completion_increase_percent": [
+      5.09,
+      5.67
+    ],
+    "nine_boot_release_brackets": "unrun",
+    "ten_boot_release_suite": "unrun",
+    "ordinary_pi_comparison": "incomplete",
+    "ordinary_pi_on_guard_free_mib": 222,
+    "ordinary_pi_on_bounded_mixed_steps": 0
+  },
+  "prior_smoke": {
+    "native_reply": "4",
+    "litellm_reply": "4",
+    "new_native_admissions": 1,
+    "expected_new_native_admissions": 2,
+    "disposition": "rejected"
+  }
+}
