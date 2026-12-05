@@ -1,0 +1,29 @@
+2026-12-05T18:55:57.843588916Z cold plan: 4900 experts (60.8 GiB) pinned in 24 s from /plans/cold-local.json
+2026-12-05T18:56:37.753282660Z hot set: 10460 experts loaded and pinned in 40 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+2026-12-05T18:56:38.306177931Z embedding table pinned: 1.23 GiB in 0.3 s
+2026-12-05T18:56:38.306208141Z Opened checkpoint in 66.12s
+2026-12-05T18:56:41.496806241Z prefill tokens=24776 reused=0 seconds=3.190
+2026-12-05T18:56:41.579397078Z warm-up: 24776 tokens in 3.3 s, 18.0 GiB of idle transients released
+2026-12-05T18:56:41.599306528Z serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+2026-12-05T18:56:48.067069314Z TP2 prompt index active on owner 0 and peer 1
+2026-12-05T18:57:19.923125635Z prefill tokens=400874 reused=0 seconds=33.853
+2026-12-05T18:57:20.802934277Z speculative source=learned rounds=23 proposed=109 accepted=68
+2026-12-05T18:57:55.479941441Z prefill tokens=401074 reused=0 seconds=34.161
+2026-12-05T18:57:56.193743755Z speculative source=learned rounds=22 proposed=93 accepted=50
+2026-12-05T18:58:30.884295928Z prefill tokens=400821 reused=0 seconds=34.210
+2026-12-05T18:58:31.842296504Z speculative source=learned rounds=29 proposed=126 accepted=71
+2026-12-05T18:59:07.628676700Z prefill tokens=400860 reused=0 seconds=35.310
+2026-12-05T18:59:08.148100342Z speculative source=learned rounds=15 proposed=75 accepted=40
+2026-12-05T18:59:43.047021417Z prefill tokens=400990 reused=0 seconds=34.372
+2026-12-05T18:59:44.154505358Z speculative source=learned rounds=35 proposed=155 accepted=85
+2026-12-05T18:59:52.474075954Z prefill tokens=101054 reused=0 seconds=8.140
+2026-12-05T18:59:54.175064832Z speculative source=learned rounds=57 proposed=243 accepted=146
+2026-12-05T19:00:02.568325700Z prefill tokens=101255 reused=0 seconds=8.273
+2026-12-05T19:00:06.192252587Z speculative source=learned rounds=126 proposed=510 accepted=267
+2026-12-05T19:00:06.192280077Z speculative source=lookup rounds=2 proposed=48 accepted=3
+2026-12-05T19:00:14.613932718Z prefill tokens=101048 reused=0 seconds=8.301
+2026-12-05T19:00:15.238906724Z speculative source=learned rounds=23 proposed=100 accepted=58
+2026-12-05T19:00:23.506035874Z prefill tokens=101083 reused=0 seconds=8.169
+2026-12-05T19:00:24.083821742Z speculative source=learned rounds=20 proposed=81 accepted=38
+2026-12-05T19:00:32.385738428Z prefill tokens=101128 reused=0 seconds=8.193
+2026-12-05T19:00:33.038362103Z speculative source=learned rounds=24 proposed=100 accepted=47

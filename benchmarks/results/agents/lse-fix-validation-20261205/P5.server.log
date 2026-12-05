@@ -1,0 +1,26 @@
+2026-12-05T17:54:30.396585493Z cold plan: 4900 experts (60.8 GiB) pinned in 24 s from /plans/cold-local.json
+2026-12-05T17:55:10.902680614Z hot set: 10460 experts loaded and pinned in 41 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+2026-12-05T17:55:11.460688472Z embedding table pinned: 1.23 GiB in 0.3 s
+2026-12-05T17:55:11.460727922Z Opened checkpoint in 66.74s
+2026-12-05T17:55:14.644940278Z prefill tokens=24776 reused=0 seconds=3.183
+2026-12-05T17:55:14.727680168Z warm-up: 24776 tokens in 3.3 s, 18.0 GiB of idle transients released
+2026-12-05T17:55:14.745795718Z serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+2026-12-05T17:55:30.795371422Z TP2 prompt index active on owner 0 and peer 1
+2026-12-05T17:58:48.285743748Z prefill tokens=404000 reused=0 seconds=204.171
+2026-12-05T17:58:54.872950589Z prefill tokens=404000 reused=0 seconds=209.818
+2026-12-05T17:58:55.107221139Z prefill tokens=404000 reused=0 seconds=210.034
+2026-12-05T17:58:55.324437544Z prefill tokens=404000 reused=0 seconds=210.233
+2026-12-05T17:58:55.541646789Z prefill tokens=404000 reused=0 seconds=210.433
+2026-12-05T17:58:55.749463698Z prefill tokens=404000 reused=0 seconds=210.623
+2026-12-05T17:58:57.106933759Z speculative source=learned rounds=7 proposed=27 accepted=24
+2026-12-05T17:58:57.106963869Z speculative source=lookup rounds=4 proposed=92 accepted=92
+2026-12-05T17:58:57.109562262Z speculative source=learned rounds=6 proposed=28 accepted=28
+2026-12-05T17:58:57.109570292Z speculative source=lookup rounds=4 proposed=89 accepted=89
+2026-12-05T17:58:57.112178495Z speculative source=learned rounds=7 proposed=34 accepted=32
+2026-12-05T17:58:57.112181555Z speculative source=lookup rounds=3 proposed=85 accepted=85
+2026-12-05T17:58:57.114835568Z speculative source=learned rounds=7 proposed=28 accepted=28
+2026-12-05T17:58:57.114838098Z speculative source=lookup rounds=3 proposed=89 accepted=89
+2026-12-05T17:58:57.117250790Z speculative source=learned rounds=7 proposed=34 accepted=33
+2026-12-05T17:58:57.117253270Z speculative source=lookup rounds=3 proposed=84 accepted=84
+2026-12-05T17:58:57.151438699Z speculative source=learned rounds=7 proposed=25 accepted=24
+2026-12-05T17:58:57.151441239Z speculative source=lookup rounds=4 proposed=92 accepted=92

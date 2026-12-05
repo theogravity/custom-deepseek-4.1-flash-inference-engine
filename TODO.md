@@ -34,7 +34,24 @@ In order:
 
 Measurement rules: ≥3 waves per arm, alternate arms within one session, 600 W per GPU and a fixed CPU cap, fresh isolated prefix tier per arm, prime seconds reported separately from decode; a candidate must hold the 25k C6 result, pass the 400k needle gate and not reduce expert-cache room.
 
-## 2. Follow up: find the prompt-path fault (not a device allocation); drop the stream-wide slot fence
+## 2. Done 2026-12-05: prompt-path fault root-caused and fixed (FlashInfer LSE stride); stream-wide slot fence dropped from `main`
+
+**Fixed and promoted 2026-12-05 11:04 PST.** The cause was the 32-head (head-parallel) FlashInfer prompt launch, which wrote its LSE with a row stride of 64 into a `rows × 32` slice. The LSE values of rows 128–255 overwrote the window indices that the same launch reads. A positive value read as an index faulted (Xid 31/13); a negative one silently masked a window key.
+
+The fix (`191959e`, branch `fix/flash-mla-lse-stride`) passes the head count as `stride_out_lse` and adds a launch guard. Validation:
+
+- the model-free canary fails on the old code and passes on the fix;
+- 17 of 17 cold coding primes on the fixed image were clean and hash-identical;
+- 25k C6, cold 196k and coding decode are bit-identical to `latest` at equal speed;
+- needles: 400k 5/5, 100k 5/5 with 2,000 tokens.
+
+Production runs `ds4-flash-rs:tp2-r68-lse-fix-20261205` (= `latest`). `main` merged `prod/drop-slot-fence` and the fix, so the stream-wide slot fence is gone from `main`.
+
+Fault-rate note: all 42 cold coding primes recorded on 2026-12-05 on images with the bug had 3 faults (about 1 in 14), not "3 in 15". The prime loop alone is therefore weak evidence; the core, the source arithmetic and the canary are the proof.
+
+[Validation report](benchmarks/reports/lse-stride-fix-validation-20261205.md) · [Fix doc](docs/flash-mla-lse-stride-fix-2026-12-05.md)
+
+Remaining, low priority: the lifetime hazards listed in (3) of the old "Next" below. They could not produce this fault but are still real. The investigation record follows unchanged.
 
 The 2026-12-04 matched-benchmark attempt faulted on the first six-client R67 warm-up wave: the worker reported `Could not retire peer work (700)` and GPU 2 logged Xid 31 `FAULT_PDE ACCESS_TYPE_VIRT_READ`, with at least 10,697 MiB free per GPU. Round 47 recorded a similar peer-retirement error near the memory floor; neither fault's allocation has been identified. [Archived attempt and telemetry](benchmarks/results/agents/round67-vllm-attempt-20261204/) · [Round 47 fault record](benchmarks/reports/prefix-wait-round47.md)
 
@@ -55,11 +72,11 @@ The release trace (`native/release_trace.cuh`, `DS4_RELEASE_TRACE=1`, dumped on 
 - The faulting instruction is `LDG.E [R110+0x1c0]`, the rope prefetch of a gathered window entry, in the 32-head (head-parallel) window launch from `native/flash_mla.cu`.
 - The index row that the warps were reading (block 16, `ti = 1`) held FP32 values (5.74, 6.79, 0.98, …).
 - **Cause:** `launch_heads<NUM_HEADS>` passes `stride_out_lse = 64` to both `launch_prefill_mg` and `launch_prefill_mg_dual`, while `FlashWorkspace` sizes `lse` for `heads = 32`. The LSE writes of rows 128–255 therefore land in `swa_ids` rows 0–63 (and, for the dual launch, the same slice) while those rows are still being read in the same launch. A positive float read as an index lands ~550–600 GiB past the page buffer, the same distance as the never-mapped catches. A negative one silently masks a window entry.
-- **Fix (not applied; owner of this item):** pass `NUM_HEADS` as the LSE stride in both launches (or size `lse` for 64 heads). Then add a model-free canary test on the 32-head launch and repeat cold coding primes to confirm.
+- **Fix (applied 2026-12-05, `191959e`, see the top of this item):** pass `NUM_HEADS` as the LSE stride in both launches (or size `lse` for 64 heads). Then add a model-free canary test on the 32-head launch and repeat cold coding primes to confirm.
 
 This explains why no lifetime fence helped, why the fault is prompt-only, why it hits both GPUs, and why the timing-changing trace wrappers hid it. [Analysis](benchmarks/reports/release-trace-core-20261205.md#catch-on-2026-12-05-0644-pst-sparse_mla_prefill_mg_kernel-read-window-indices-that-held-lse-floats)
 
-Next: (1) rerun `benchmarks/results/agents/release-trace-core-20261205/run-attempts.sh` (core-dump compose without `skip_abort`) for about 17 primes, or add a per-stream ring of recent kernel launches (name and pointer arguments) to the release trace dump, then open any core with `cuda-gdb -batch -ex 'target cudacore <core>'` to name the faulting kernel and PC. (2) Then bounds-check that kernel's index and descriptor inputs behind a flag (candidates on both GPUs: `recipe_rows` `route.token`, `Job`/`RoutedRow` `expert` pointers and counts from `pd_scatter`/`pd_pad`, index top-k picks feeding KV gathers, `gather_embed` token ids). (3) The pressure path in `src/moe/scratch_preflight.rs` (raw `cudaFree` of an evicted slot) and the equal-size direct slot reuse (`reuse = Some(old)` in `src/moe.rs`) remain lifetime hazards, but they cannot produce this fault. (4) The stream-wide slot fence on `main` does not address the fault and costs decode, so drop it or replace it with per-slot reader events. Stop on any new CUDA error or Xid.
+Next (as written before the fix; (1), (2) and (4) are done or superseded): (1) rerun `benchmarks/results/agents/release-trace-core-20261205/run-attempts.sh` (core-dump compose without `skip_abort`) for about 17 primes, or add a per-stream ring of recent kernel launches (name and pointer arguments) to the release trace dump, then open any core with `cuda-gdb -batch -ex 'target cudacore <core>'` to name the faulting kernel and PC. (2) Then bounds-check that kernel's index and descriptor inputs behind a flag (candidates on both GPUs: `recipe_rows` `route.token`, `Job`/`RoutedRow` `expert` pointers and counts from `pd_scatter`/`pd_pad`, index top-k picks feeding KV gathers, `gather_embed` token ids). (3) The pressure path in `src/moe/scratch_preflight.rs` (raw `cudaFree` of an evicted slot) and the equal-size direct slot reuse (`reuse = Some(old)` in `src/moe.rs`) remain lifetime hazards, but they cannot produce this fault. (4) The stream-wide slot fence on `main` does not address the fault and costs decode, so drop it or replace it with per-slot reader events. Stop on any new CUDA error or Xid.
 
 ## 3. Completed: matched Round 67 versus vLLM coding benchmark
 

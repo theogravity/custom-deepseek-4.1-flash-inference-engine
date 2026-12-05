@@ -1,0 +1,21 @@
+2026-12-05T09:09:49-08:00
+base ccd79c885d294538f3b8b8b286f16b0bc7a71250 + old-canary-scaffold.diff
+xid_before=17
+...
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.03s
+     Running unittests src/main.rs (target/release/build/ds4-flash-rs/2f5e59b3a1aaa3db/out/ds4_flash_rs-2f5e59b3a1aaa3db)
+running 2 tests
+test attention::tests::cuda_flash_head_parallel_lse_leaves_window_indices_intact ... FAILED
+test attention::tests::cuda_flash_mla_matches_cpu_mean_and_scalar_attention ... ok
+failures:
+---- attention::tests::cuda_flash_head_parallel_lse_leaves_window_indices_intact stdout ----
+thread 'attention::tests::cuda_flash_head_parallel_lse_leaves_window_indices_intact' (3684365) panicked at src/attention_flash_tests.rs:466:17:
+assertion `left == right` failed: pos=300 batch=256 window index row=0 col=0
+  left: 1088838262
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+failures:
+    attention::tests::cuda_flash_head_parallel_lse_leaves_window_indices_intact
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 185 filtered out; finished in 0.52s
+error: test failed, to rerun pass `--bin ds4-flash-rs`
+xid_after=17

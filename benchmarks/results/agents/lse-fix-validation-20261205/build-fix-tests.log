@@ -1,0 +1,42 @@
+2026-12-05T09:06:40-08:00
+   Compiling ds4-flash-rs v0.1.0 (/tmp/ds4-fix-lse)
+warning: variable does not need to be mutable
+   --> src/attention_flash_tests.rs:548:13
+    |
+548 |         let mut partial = |ids_dev: &GpuBuffer, sinks_dev: &GpuBuffer| -> Result<(GpuBuffer, GpuBuffer, GpuBuffer)> {
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> src/moe.rs:5647:13
+     |
+5647 |         let mut packed = match pre_packed.take() {
+     |             ----^^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: function `ds4_attn_flash_peer` is never used
+   --> src/attention.rs:148:8
+    |
+148 |     fn ds4_attn_flash_peer(
+    |        ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `ids_start` is never read
+   --> src/batch.rs:251:13
+    |
+248 |         struct Lane<'i, 'b, 'a> {
+    |                ---- field in this struct
+...
+251 |             ids_start: usize,
+    |             ^^^^^^^^^
+
+warning: `ds4-flash-rs` (bin "ds4-flash-rs" test) generated 4 warnings (run `cargo fix --bin "ds4-flash-rs" -p ds4-flash-rs --tests` to apply 2 suggestions)
+    Finished `release` profile [optimized + debuginfo] target(s) in 8.51s
+  Executable unittests src/main.rs (target/release/build/ds4-flash-rs/2f5e59b3a1aaa3db/out/ds4_flash_rs-2f5e59b3a1aaa3db)
+rc=0
+2026-12-05T09:06:49-08:00

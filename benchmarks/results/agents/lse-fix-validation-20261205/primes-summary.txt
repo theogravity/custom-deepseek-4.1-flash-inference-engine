@@ -1,0 +1,18 @@
+FC1   image=tp2-r68-lse-fix-20261205         prime=212.9s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0 decode_rows=8
+LC1   image=tp2-peer-cache-fence-20261204    prime=212.6s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0 decode_rows=8
+FC2   image=tp2-r68-lse-fix-20261205         prime=212.3s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0 decode_rows=8
+P1    image=tp2-r68-lse-fix-20261205         prime=213.0s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P2    image=tp2-r68-lse-fix-20261205         prime=213.3s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P3    image=tp2-r68-lse-fix-20261205         prime=213.1s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P4    image=tp2-r68-lse-fix-20261205         prime=213.5s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P5    image=tp2-r68-lse-fix-20261205         prime=213.1s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P6    image=tp2-r68-lse-fix-20261205         prime=212.3s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P7    image=tp2-r68-lse-fix-20261205         prime=213.4s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P8    image=tp2-r68-lse-fix-20261205         prime=213.1s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P9    image=tp2-r68-lse-fix-20261205         prime=213.7s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P10   image=tp2-r68-lse-fix-20261205         prime=213.1s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P11   image=tp2-r68-lse-fix-20261205         prime=212.7s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P12   image=tp2-r68-lse-fix-20261205         prime=212.8s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P13   image=tp2-r68-lse-fix-20261205         prime=212.3s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P14   image=tp2-r68-lse-fix-20261205         prime=213.4s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0
+P15   image=tp2-r68-lse-fix-20261205         prime=212.7s valid=True hashes=1aaacc0f 8f09b580 5d7f1662 88a83d2a 5ce94bd7 a104425f match_ref=True xid=17->17 cores=0 fatal=0

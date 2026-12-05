@@ -1,0 +1,17 @@
+2026-12-05T09:09:43-08:00
+191959e7ae04f3e3288a1a94ed0756971cf5622b
+548 |         let mut partial = |ids_dev: &GpuBuffer, sinks_dev: &GpuBuffer| -> Result<(GpuBuffer, GpuBuffer, GpuBuffer)> {
+    --> src/moe.rs:5647:13
+5647 |         let mut packed = match pre_packed.take() {
+   --> src/attention.rs:148:8
+148 |     fn ds4_attn_flash_peer(
+   --> src/batch.rs:251:13
+248 |         struct Lane<'i, 'b, 'a> {
+...
+251 |             ids_start: usize,
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.03s
+     Running unittests src/main.rs (target/release/build/ds4-flash-rs/2f5e59b3a1aaa3db/out/ds4_flash_rs-2f5e59b3a1aaa3db)
+running 2 tests
+test attention::tests::cuda_flash_head_parallel_lse_leaves_window_indices_intact ... ok
+test attention::tests::cuda_flash_mla_matches_cpu_mean_and_scalar_attention ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 185 filtered out; finished in 0.61s

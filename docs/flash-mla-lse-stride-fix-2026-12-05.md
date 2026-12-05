@@ -1,6 +1,6 @@
 # FlashInfer prompt-attention LSE stride fix (2026-12-05)
 
-Root-cause fix for the prompt-path `Xid 31 FAULT_PDE ACCESS_TYPE_VIRT_READ` that the 2026-12-05 GPU core named ([core report](../benchmarks/reports/release-trace-core-20261205.md#catch-on-2026-12-05-0644-pst-sparse_mla_prefill_mg_kernel-read-window-indices-that-held-lse-floats), TODO item 2). Branch `fix/flash-mla-lse-stride`, based on the production line `prod/drop-slot-fence` (`ccd79c8`). Status: built and CPU-tested; **GPU validation still pending** (plan below).
+Root-cause fix for the prompt-path `Xid 31 FAULT_PDE ACCESS_TYPE_VIRT_READ` that the 2026-12-05 GPU core named ([core report](../benchmarks/reports/release-trace-core-20261205.md#catch-on-2026-12-05-0644-pst-sparse_mla_prefill_mg_kernel-read-window-indices-that-held-lse-floats), TODO item 2). Branch `fix/flash-mla-lse-stride`, based on the production line `prod/drop-slot-fence` (`ccd79c8`). Status: **validated and promoted 2026-12-05** (image `ds4-flash-rs:tp2-r68-lse-fix-20261205` = `latest`). The canary fails on the old code and passes on the fix. 17 of 17 cold coding primes were clean and hash-identical, and the bit-identity, needle and performance gates passed; see the [validation report](../benchmarks/reports/lse-stride-fix-validation-20261205.md). The plan below is kept as written.
 
 ## Diagnosis, checked against the source
 

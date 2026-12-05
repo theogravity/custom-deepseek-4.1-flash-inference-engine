@@ -1,0 +1,30 @@
+== FC1-decode
+  coding wave 0 (warm-up): 271.8 upstream / 171.9 wall, 26.8 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2359296
+  coding wave 1: 296.4 upstream / 293.3 wall, 15.7 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 2: 298.6 upstream / 293.4 wall, 15.7 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 3: 299.4 upstream / 296.2 wall, 15.6 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 4: 297.4 upstream / 295.6 wall, 15.6 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 5: 301.9 upstream / 298.6 wall, 15.4 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 6: 301.3 upstream / 298.0 wall, 15.5 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding median 299.0 upstream / 295.9 wall over 6 waves
+  vram_min_free_MiB None
+== LC1-decode
+  coding wave 0 (warm-up): 277.6 upstream / 173.0 wall, 26.6 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2359296
+  coding wave 1: 296.2 upstream / 294.7 wall, 15.6 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 2: 301.5 upstream / 298.4 wall, 15.4 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 3: 299.8 upstream / 296.7 wall, 15.5 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 4: 299.9 upstream / 298.1 wall, 15.5 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 5: 301.4 upstream / 298.1 wall, 15.5 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 6: 298.9 upstream / 297.3 wall, 15.5 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding median 299.8 upstream / 297.7 wall over 6 waves
+  vram_min_free_MiB None
+== FC2-decode
+  coding wave 0 (warm-up): 270.3 upstream / 175.6 wall, 26.2 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2359296
+  coding wave 1: 292.7 upstream / 291.0 wall, 15.8 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 2: 298.0 upstream / 294.9 wall, 15.6 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 3: 298.5 upstream / 295.2 wall, 15.6 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 4: 298.3 upstream / 295.1 wall, 15.6 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 5: 298.8 upstream / 295.4 wall, 15.6 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding wave 6: 300.1 upstream / 297.0 wall, 15.5 s, hashes ['330a1176', '61e41661', '206acbcb', 'c9d782ad', '5030dfb0', '185f7089'] reused=2424704
+  coding median 298.4 upstream / 295.1 wall over 6 waves
+  vram_min_free_MiB None

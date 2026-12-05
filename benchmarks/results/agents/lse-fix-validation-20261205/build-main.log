@@ -1,0 +1,6 @@
+2026-12-05T11:05:56-08:00
+985bad6d839c74d4ea74e7d36adebb81aa394e5c
+warning: `ds4-flash-rs` (bin "ds4-flash-rs") generated 9 warnings (run `cargo fix --bin "ds4-flash-rs" -p ds4-flash-rs` to apply 1 suggestion)
+    Finished `release` profile [optimized + debuginfo] target(s) in 45.13s
+rc=0
+2026-12-05T11:06:41-08:00
