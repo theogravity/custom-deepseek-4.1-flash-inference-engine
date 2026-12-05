@@ -2512,8 +2512,22 @@ pub(crate) fn load_hot_set(rt: &mut Runtime) -> Result<()> {
     }
     // `DS4_PIN_DRAFTS=1`: also pin the drafter's experts (3 stages x 128,
     // 5 GiB) on both devices; otherwise the LFU remainder holds them as before.
-    let pin_drafts = std::env::var("DS4_PIN_DRAFTS").as_deref() == Ok("1");
-    for &device in devices.iter().filter(|_| pin_drafts) {
+    // `DS4_PIN_DRAFTS=owner`: pin them only on the device that runs the
+    // draft layers (layer 39's device without session homes; both devices
+    // with `DS4_HOMES=2`). Residency only: the arithmetic is unchanged.
+    let draft_devices = match std::env::var("DS4_PIN_DRAFTS").as_deref() {
+        Ok("1") => devices.to_vec(),
+        Ok("owner") if crate::runtime::Runtime::homes() == 2 => devices.to_vec(),
+        Ok("owner") => {
+            let current = rt.device;
+            rt.layer(39)?;
+            let owner = rt.device;
+            rt.device = current;
+            vec![owner]
+        }
+        _ => Vec::new(),
+    };
+    for &device in &draft_devices {
         cuda(unsafe { cudaSetDevice(device) })?;
         for stage in 0..3 {
             for expert in 0..DRAFT_EXPERTS {

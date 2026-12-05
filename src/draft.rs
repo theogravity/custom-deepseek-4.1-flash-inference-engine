@@ -159,6 +159,13 @@ pub(crate) fn propose_many(
         .and_then(confidence::Gate::batch_budget_per_request)
         .map(|n| n.saturating_mul(requests.len()));
     let probe = std::env::var("DS4_TREE_PROBE").as_deref() == Ok("1");
+    if !probe && batch_select() {
+        let proposals = select_batched(rt, requests, gate.as_ref(), &logits, &h, &mix, rows)?;
+        if requests.len() == 1 {
+            return Ok(proposals);
+        }
+        return allocate_budgets(requests, proposals, gate.as_ref(), batch_budget, adaptive_cost);
+    }
     if let [r] = requests {
         let ids = if probe {
             let (ids, runner) = rt.markov_probe(&logits, r.seed, r.width)?;
@@ -192,6 +199,18 @@ pub(crate) fn propose_many(
         proposals.push(result);
         offset += r.width;
     }
+    allocate_budgets(requests, proposals, gate.as_ref(), batch_budget, adaptive_cost)
+}
+
+/// Shared-budget and adaptive truncation of grouped proposals (unchanged
+/// from the per-request selection path; only moved so both paths use it).
+fn allocate_budgets(
+    requests: &mut [DraftInput<'_>],
+    mut proposals: Vec<Vec<u32>>,
+    gate: Option<&confidence::Gate>,
+    batch_budget: Option<usize>,
+    adaptive_cost: Option<confidence::CostCurve>,
+) -> Result<Vec<Vec<u32>>> {
     if let Some(budget) = batch_budget {
         let curves = requests
             .iter_mut()
@@ -206,7 +225,7 @@ pub(crate) fn propose_many(
         for (proposal, keep) in proposals.iter_mut().zip(kept) {
             proposal.truncate(keep);
         }
-    } else if gate.as_ref().is_some_and(confidence::Gate::adaptive_budget) {
+    } else if gate.is_some_and(confidence::Gate::adaptive_budget) {
         let curves = requests
             .iter_mut()
             .map(|r| {
@@ -219,7 +238,6 @@ pub(crate) fn propose_many(
         if let Some(cost) = adaptive_cost {
             let kept = confidence::allocate_cost_aware(&curves, &cost)?;
             let fallback_threshold = gate
-                .as_ref()
                 .expect("adaptive gate exists")
                 .fallback_threshold();
             let fallback_budget = curves
@@ -243,7 +261,6 @@ pub(crate) fn propose_many(
             }
         } else {
             let threshold = gate
-                .as_ref()
                 .expect("adaptive gate exists")
                 .fallback_threshold();
             for (proposal, curve) in proposals.iter_mut().zip(curves) {
@@ -302,5 +319,373 @@ fn finish_proposal(
         Ok(proposals)
     } else {
         rt.token_ids(ids)
+    }
+}
+
+const VOCAB: usize = 129280;
+
+unsafe extern "C" {
+    fn ds4_markov(
+        device: i32,
+        emb: *const std::ffi::c_void,
+        head: *const std::ffi::c_void,
+        base: *const f32,
+        scratch: *mut f32,
+        ids: *mut f32,
+        seed: i32,
+        rows: i32,
+        vocab: i32,
+    ) -> i32;
+}
+
+/// `DS4_DRAFT_BATCH_SELECT=1`: enqueue every request's Markov chain and
+/// confidence head, then read all ids and confidence logits back in one
+/// synchronous copy. The per-request path slices the head logits, hidden
+/// and mixing rows into new buffers (device copies) and waits on two
+/// read-backs per request, so the GPU idles while the host issues the next
+/// request. Same kernels, same inputs and the same per-request host checks:
+/// proposals and confidence curves are identical.
+fn batch_select() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_DRAFT_BATCH_SELECT").as_deref() == Ok("1"))
+}
+
+/// Row offset of each request in the grouped draft block, and the total.
+fn selection_offsets(widths: impl IntoIterator<Item = usize>) -> (Vec<usize>, usize) {
+    let mut offsets = Vec::new();
+    let mut total = 0;
+    for width in widths {
+        offsets.push(total);
+        total += width;
+    }
+    (offsets, total)
+}
+
+/// Per-request results from the combined read-back: ids in `host[..total]`,
+/// confidence logits (with a gate) in `host[total..2 * total]`. Requests are
+/// checked in order, ids before confidence, as the per-request path does.
+fn split_selection(
+    host: &[f32],
+    widths: &[usize],
+    gate: Option<&confidence::Gate>,
+) -> Result<Vec<(Vec<u32>, Option<Vec<f32>>)>> {
+    let (offsets, total) = selection_offsets(widths.iter().copied());
+    ensure!(
+        host.len() == if gate.is_some() { 2 * total } else { total },
+        "invalid DSpark selection read-back"
+    );
+    widths
+        .iter()
+        .zip(offsets)
+        .map(|(&width, offset)| {
+            let ids = &host[offset..offset + width];
+            match gate {
+                Some(gate) => gate.finish_host(ids, &host[total + offset..total + offset + width]),
+                None => Ok((confidence::ids_from_host(ids)?, None)),
+            }
+        })
+        .collect()
+}
+
+fn select_batched(
+    rt: &mut Runtime,
+    requests: &mut [DraftInput<'_>],
+    gate: Option<&confidence::Gate>,
+    logits: &Dev,
+    h: &Dev,
+    mix: &Dev,
+    rows: usize,
+) -> Result<Vec<Vec<u32>>> {
+    let widths: Vec<usize> = requests.iter().map(|r| r.width).collect();
+    let (offsets, total) = selection_offsets(widths.iter().copied());
+    let hc = h.len() / rows.max(1);
+    let mc = mix.len() / rows.max(1);
+    ensure!(
+        total == rows
+            && logits.len() == rows * VOCAB
+            && logits.device() == rt.device
+            && (gate.is_none()
+                || (h.len() == rows * 4 * crate::model::DIM && mix.len() == rows * 24)),
+        "invalid DSpark selection input"
+    );
+    let emb = rt.raw_bf16("mtp.2.markov_head.embed.weight", VOCAB, 256)?;
+    let head = rt.raw_bf16("mtp.2.markov_head.head.weight", VOCAB, 256)?;
+    // Each Markov position fully rewrites the scratch before reading it, and
+    // the launches are ordered on one stream, so one scratch serves all.
+    let mut tmp = rt.buffer(VOCAB.div_ceil(64) * 2)?;
+    let mut out = rt.buffer(if gate.is_some() { 2 * total } else { total })?;
+    for (r, &offset) in requests.iter().zip(&offsets) {
+        ensure!(
+            r.seed < VOCAB as u32 && (1..=16).contains(&r.width),
+            "invalid Markov input"
+        );
+        let ids = unsafe { out.as_mut_ptr().add(offset) };
+        let e = unsafe {
+            ds4_markov(
+                rt.device,
+                emb,
+                head,
+                logits.as_ptr().add(offset * VOCAB),
+                tmp.as_mut_ptr(),
+                ids,
+                r.seed as i32,
+                r.width as i32,
+                VOCAB as i32,
+            )
+        };
+        ensure!(e == 0, "CUDA Markov selection failed ({e})");
+        if gate.is_some() {
+            let scores = unsafe { out.as_mut_ptr().add(total + offset) };
+            confidence::launch(
+                rt,
+                unsafe { h.as_ptr().add(offset * hc) },
+                unsafe { mix.as_ptr().add(offset * mc) },
+                ids,
+                r.seed,
+                scores,
+                r.width,
+            )?;
+        }
+    }
+    let host = rt.to_host(&out)?;
+    drop((tmp, out));
+    let selected = split_selection(&host, &widths, gate)?;
+    Ok(requests
+        .iter_mut()
+        .zip(selected)
+        .map(|(r, (proposal, trace))| {
+            if gate.is_some() {
+                r.state.trace = trace;
+            }
+            proposal
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The per-request path's host steps, copied from `Runtime::token_ids`
+    /// and `Gate::evaluate` + `confidence::select` before the batched
+    /// selection existed: ids first, then the confidence gate.
+    fn legacy(
+        ids: &[f32],
+        scores: Option<&[f32]>,
+        threshold: f32,
+        adaptive: bool,
+        trace: bool,
+    ) -> Result<(Vec<u32>, Option<Vec<f32>>)> {
+        let mut proposed = ids
+            .iter()
+            .map(|&x| {
+                ensure!(
+                    (0.0..129280.0).contains(&x),
+                    "invalid or nonfinite logits during token selection"
+                );
+                Ok(x as u32)
+            })
+            .collect::<Result<Vec<u32>>>()?;
+        let Some(logits) = scores else {
+            return Ok((proposed, None));
+        };
+        ensure!(
+            logits.iter().all(|v| v.is_finite()),
+            "nonfinite DSpark confidence logit"
+        );
+        let scores: Vec<f32> = logits.iter().map(|v| 1. / (1. + (-v).exp())).collect();
+        let keep = scores
+            .iter()
+            .position(|&v| v < threshold)
+            .unwrap_or(scores.len());
+        if !adaptive {
+            proposed.truncate(keep);
+        }
+        Ok((proposed, trace.then_some(scores)))
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+        fn id(&mut self) -> f32 {
+            (self.next() % 129280) as f32
+        }
+        fn logit(&mut self) -> f32 {
+            (self.next() % 20001) as f32 / 1000. - 10.
+        }
+    }
+
+    type Selected = Result<Vec<(Vec<u32>, Option<Vec<f32>>)>>;
+
+    fn same(a: &Selected, b: &Selected) -> bool {
+        match (a, b) {
+            (Ok(a), Ok(b)) => {
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|((ia, ta), (ib, tb))| {
+                        ia == ib
+                            && match (ta, tb) {
+                                (None, None) => true,
+                                (Some(x), Some(y)) => {
+                                    x.len() == y.len()
+                                        && x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits())
+                                }
+                                _ => false,
+                            }
+                    })
+            }
+            (Err(a), Err(b)) => a.to_string() == b.to_string(),
+            _ => false,
+        }
+    }
+
+    /// Batched layout: every request's ids, then every request's logits.
+    fn run_both(
+        widths: &[usize],
+        ids: &[Vec<f32>],
+        logits: &[Vec<f32>],
+        gate: Option<(f32, bool, bool)>,
+    ) -> (Selected, Selected) {
+        let mut host: Vec<f32> = ids.concat();
+        if gate.is_some() {
+            host.extend(logits.concat());
+        }
+        let g = gate.map(|(t, a, tr)| confidence::Gate::for_test(t, a, tr));
+        let batched = split_selection(&host, widths, g.as_ref());
+        let reference = ids
+            .iter()
+            .zip(logits)
+            .map(|(i, l)| match gate {
+                Some((t, a, tr)) => legacy(i, Some(l), t, a, tr),
+                None => legacy(i, None, 0., false, false),
+            })
+            .collect();
+        (batched, reference)
+    }
+
+    #[test]
+    fn batched_selection_matches_per_request_selection() {
+        let mut rng = Lcg(0x5eed);
+        let shapes: [&[usize]; 6] = [
+            &[7, 7, 7, 7, 7, 7],
+            &[7],
+            &[1],
+            &[3, 16, 2],
+            &[7, 1, 7, 5, 7],
+            &[16; 6],
+        ];
+        let gates = [
+            None,
+            Some((0., false, false)),
+            Some((0.4, false, false)),
+            Some((0.5, false, true)),
+            Some((0.9, false, false)),
+            Some((1.0, false, true)),
+            Some((0., true, true)),
+            Some((0.5, true, true)),
+        ];
+        let mut cases = 0;
+        for round in 0..200 {
+            for widths in shapes {
+                for gate in gates {
+                    let ids: Vec<Vec<f32>> =
+                        widths.iter().map(|&w| (0..w).map(|_| rng.id()).collect()).collect();
+                    let mut logits: Vec<Vec<f32>> =
+                        widths.iter().map(|&w| (0..w).map(|_| rng.logit()).collect()).collect();
+                    if round % 50 == 7 {
+                        logits[widths.len() - 1][0] = f32::NAN;
+                    }
+                    let (a, b) = run_both(widths, &ids, &logits, gate);
+                    assert!(same(&a, &b), "widths {widths:?} gate {gate:?} round {round}");
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 200 * 6 * 8);
+    }
+
+    #[test]
+    fn batched_selection_fails_on_the_same_invalid_values() {
+        let widths = [3, 4, 2];
+        let ids = vec![vec![5., 6., 7.], vec![1., 2., 3., 4.], vec![9., 10.]];
+        let logits = vec![vec![1.; 3], vec![1.; 4], vec![1.; 2]];
+        for bad in [129280., -1., f32::NAN, f32::INFINITY] {
+            for request in 0..3 {
+                let mut ids = ids.clone();
+                ids[request][0] = bad;
+                for gate in [None, Some((0.4, false, true))] {
+                    let (a, b) = run_both(&widths, &ids, &logits, gate);
+                    assert!(a.is_err() && same(&a, &b), "bad id {bad} in {request}");
+                }
+            }
+        }
+        // An invalid id is reported before a nonfinite logit of the same request.
+        let mut bad_ids = ids.clone();
+        bad_ids[1][2] = -3.;
+        let mut bad_logits = logits.clone();
+        bad_logits[1][0] = f32::NAN;
+        let (a, b) = run_both(&widths, &bad_ids, &bad_logits, Some((0.4, false, false)));
+        assert!(a.is_err() && same(&a, &b));
+        let (a, b) = run_both(&widths, &ids, &bad_logits, Some((0.4, false, false)));
+        assert!(a.is_err() && same(&a, &b));
+    }
+
+    #[test]
+    #[ignore = "requires DS4_TEST_PACK and CUDA_VISIBLE_DEVICES set to two inference GPUs"]
+    fn cuda_batched_selection_matches_per_request_kernels() -> Result<()> {
+        use std::path::PathBuf;
+        ensure!(
+            std::env::var("CUDA_VISIBLE_DEVICES")?.split(',').count() == 2,
+            "select both inference GPUs"
+        );
+        let mut rt = Runtime::open(&PathBuf::from(std::env::var("DS4_TEST_PACK")?), [0, 1])?;
+        rt.layer(39)?;
+        let widths = [7, 3, 7, 1, 7, 5];
+        let rows: usize = widths.iter().sum();
+        let mut rng = Lcg(17);
+        let logits: Vec<f32> = (0..rows * VOCAB).map(|_| rng.logit()).collect();
+        let h: Vec<f32> = (0..rows * 4 * crate::model::DIM).map(|_| rng.logit() / 10.).collect();
+        let mix: Vec<f32> = (0..rows * 24).map(|_| rng.logit() / 10.).collect();
+        let (logits, h, mix) = (rt.to_device(&logits)?, rt.to_device(&h)?, rt.to_device(&mix)?);
+        let seeds: Vec<u32> = widths.iter().map(|_| rng.id() as u32).collect();
+        for gate in [None, Some(confidence::Gate::for_test(0.4, false, true))] {
+            let mut states: Vec<DraftState> = widths.iter().map(|_| DraftState::new()).collect();
+            let mut inputs: Vec<DraftInput<'_>> = states
+                .iter_mut()
+                .zip(widths.iter().zip(&seeds))
+                .map(|(state, (&width, &seed))| DraftInput { state, home: None, pos: 0, seed, width })
+                .collect();
+            let batched = select_batched(&mut rt, &mut inputs, gate.as_ref(), &logits, &h, &mix, rows)?;
+            let traces: Vec<_> = inputs.iter_mut().map(|r| r.state.trace.take()).collect();
+            let mut offset = 0;
+            for (i, r) in inputs.iter_mut().enumerate() {
+                let part = rt.slice(&logits, offset * VOCAB, r.width * VOCAB)?;
+                let ids = rt.markov(&part, r.seed, r.width)?;
+                let hidden = rt.slice(&h, offset * 4 * crate::model::DIM, r.width * 4 * crate::model::DIM)?;
+                let mixture = rt.slice(&mix, offset * 24, r.width * 24)?;
+                let expected = finish_proposal(&mut rt, r, gate.as_ref(), &hidden, &mixture, &ids)?;
+                assert_eq!(batched[i], expected, "request {i}");
+                let trace = r.state.trace.take();
+                assert_eq!(
+                    traces[i].as_ref().map(|t| t.iter().map(|v| v.to_bits()).collect::<Vec<_>>()),
+                    trace.as_ref().map(|t| t.iter().map(|v| v.to_bits()).collect::<Vec<_>>()),
+                    "confidence curve {i}"
+                );
+                offset += r.width;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn selection_layout_and_read_back_size() {
+        assert_eq!(selection_offsets([7, 3, 16]), (vec![0, 7, 10], 26));
+        assert_eq!(selection_offsets(std::iter::empty()), (vec![], 0));
+        let gate = confidence::Gate::for_test(0.4, false, false);
+        assert!(split_selection(&[1.; 5], &[3, 2], Some(&gate)).is_err());
+        assert!(split_selection(&[1.; 10], &[3, 2], Some(&gate)).is_ok());
+        assert!(split_selection(&[1.; 5], &[3, 2], None).is_ok());
     }
 }

@@ -140,6 +140,38 @@ impl Gate {
         Ok((proposed, self.trace.then_some(confidence)))
     }
 
+    /// Host half of `evaluate` for already-read ids and confidence logits:
+    /// the same token checks, gate and trace as `evaluate` applies after its
+    /// two read-backs (`DS4_DRAFT_BATCH_SELECT` reads every request's values
+    /// in one copy, then calls this per request).
+    pub(super) fn finish_host(
+        &self,
+        ids: &[f32],
+        scores: &[f32],
+    ) -> Result<(Vec<u32>, Option<Vec<f32>>)> {
+        ensure!(
+            (1..=16).contains(&ids.len()) && scores.len() == ids.len(),
+            "invalid DSpark confidence dimensions"
+        );
+        let mut proposed = ids_from_host(ids)?;
+        let (keep, confidence) = select(scores, self.threshold)?;
+        if !self.adaptive_budget {
+            proposed.truncate(keep);
+        }
+        Ok((proposed, self.trace.then_some(confidence)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(threshold: f32, adaptive_budget: bool, trace: bool) -> Self {
+        Self {
+            threshold,
+            fallback_threshold: threshold,
+            trace,
+            batch_budget_per_request: None,
+            adaptive_budget,
+        }
+    }
+
     pub(super) fn batch_budget_per_request(&self) -> Option<usize> {
         self.batch_budget_per_request
     }
@@ -151,6 +183,54 @@ impl Gate {
     pub(super) fn fallback_threshold(&self) -> f32 {
         self.fallback_threshold
     }
+}
+
+/// Enqueue the confidence head for one request without reading it back.
+/// `h`, `mix`, `ids` and `out` address that request's rows inside larger
+/// device buffers (`width` rows each); the arguments match `evaluate`'s.
+pub(super) fn launch(
+    rt: &mut Runtime,
+    h: *const f32,
+    mix: *const f32,
+    ids: *const f32,
+    seed: u32,
+    out: *mut f32,
+    width: usize,
+) -> Result<()> {
+    ensure!((1..=16).contains(&width), "invalid DSpark confidence dimensions");
+    let embedding = rt.raw_bf16("mtp.2.markov_head.embed.weight", 129280, 256)?;
+    let w = rt.vector_ptr("mtp.2.confidence_head.proj.weight", DIM + 256)?;
+    let rc = unsafe {
+        ds4_confidence(
+            rt.device,
+            h,
+            mix,
+            w,
+            embedding,
+            ids,
+            seed.try_into()?,
+            129280,
+            out,
+            width.try_into()?,
+        )
+    };
+    ensure!(rc == 0, "CUDA confidence head failed ({rc})");
+    Ok(())
+}
+
+/// `Runtime::token_ids` on values already on the host: the same range check
+/// and message, so an invalid id fails the proposal exactly as before.
+pub(super) fn ids_from_host(values: &[f32]) -> Result<Vec<u32>> {
+    values
+        .iter()
+        .map(|&x| {
+            ensure!(
+                (0.0..129280.0).contains(&x),
+                "invalid or nonfinite logits during token selection"
+            );
+            Ok(x as u32)
+        })
+        .collect()
 }
 
 fn switch(name: &str, default: bool) -> Result<bool> {
