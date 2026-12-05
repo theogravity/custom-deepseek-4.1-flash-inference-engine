@@ -324,20 +324,6 @@ fn finish_proposal(
 
 const VOCAB: usize = 129280;
 
-unsafe extern "C" {
-    fn ds4_markov(
-        device: i32,
-        emb: *const std::ffi::c_void,
-        head: *const std::ffi::c_void,
-        base: *const f32,
-        scratch: *mut f32,
-        ids: *mut f32,
-        seed: i32,
-        rows: i32,
-        vocab: i32,
-    ) -> i32;
-}
-
 /// `DS4_DRAFT_BATCH_SELECT=1`: enqueue every request's Markov chain and
 /// confidence head, then read all ids and confidence logits back in one
 /// synchronous copy. The per-request path slices the head logits, hidden
@@ -408,32 +394,22 @@ fn select_batched(
                 || (h.len() == rows * 4 * crate::model::DIM && mix.len() == rows * 24)),
         "invalid DSpark selection input"
     );
-    let emb = rt.raw_bf16("mtp.2.markov_head.embed.weight", VOCAB, 256)?;
-    let head = rt.raw_bf16("mtp.2.markov_head.head.weight", VOCAB, 256)?;
     // Each Markov position fully rewrites the scratch before reading it, and
     // the launches are ordered on one stream, so one scratch serves all.
-    let mut tmp = rt.buffer(VOCAB.div_ceil(64) * 2)?;
+    let mut tmp = rt.buffer(Runtime::MARKOV_SCRATCH)?;
     let mut out = rt.buffer(if gate.is_some() { 2 * total } else { total })?;
     for (r, &offset) in requests.iter().zip(&offsets) {
-        ensure!(
-            r.seed < VOCAB as u32 && (1..=16).contains(&r.width),
-            "invalid Markov input"
-        );
         let ids = unsafe { out.as_mut_ptr().add(offset) };
-        let e = unsafe {
-            ds4_markov(
-                rt.device,
-                emb,
-                head,
+        // In bounds: offset + width <= rows for the logits and `out`.
+        unsafe {
+            rt.markov_into(
                 logits.as_ptr().add(offset * VOCAB),
                 tmp.as_mut_ptr(),
                 ids,
-                r.seed as i32,
-                r.width as i32,
-                VOCAB as i32,
-            )
+                r.seed,
+                r.width,
+            )?
         };
-        ensure!(e == 0, "CUDA Markov selection failed ({e})");
         if gate.is_some() {
             let scores = unsafe { out.as_mut_ptr().add(total + offset) };
             confidence::launch(
@@ -632,6 +608,8 @@ mod tests {
         assert!(a.is_err() && same(&a, &b));
     }
 
+    /// Run once plain and once with `DS4_BUFFER_FILL=nan`, so a result that
+    /// reads stale pool contents (e.g. the shared Markov scratch) fails.
     #[test]
     #[ignore = "requires DS4_TEST_PACK and CUDA_VISIBLE_DEVICES set to two inference GPUs"]
     fn cuda_batched_selection_matches_per_request_kernels() -> Result<()> {
@@ -642,38 +620,44 @@ mod tests {
         );
         let mut rt = Runtime::open(&PathBuf::from(std::env::var("DS4_TEST_PACK")?), [0, 1])?;
         rt.layer(39)?;
-        let widths = [7, 3, 7, 1, 7, 5];
-        let rows: usize = widths.iter().sum();
         let mut rng = Lcg(17);
-        let logits: Vec<f32> = (0..rows * VOCAB).map(|_| rng.logit()).collect();
-        let h: Vec<f32> = (0..rows * 4 * crate::model::DIM).map(|_| rng.logit() / 10.).collect();
-        let mix: Vec<f32> = (0..rows * 24).map(|_| rng.logit() / 10.).collect();
-        let (logits, h, mix) = (rt.to_device(&logits)?, rt.to_device(&h)?, rt.to_device(&mix)?);
-        let seeds: Vec<u32> = widths.iter().map(|_| rng.id() as u32).collect();
-        for gate in [None, Some(confidence::Gate::for_test(0.4, false, true))] {
-            let mut states: Vec<DraftState> = widths.iter().map(|_| DraftState::new()).collect();
-            let mut inputs: Vec<DraftInput<'_>> = states
-                .iter_mut()
-                .zip(widths.iter().zip(&seeds))
-                .map(|(state, (&width, &seed))| DraftInput { state, home: None, pos: 0, seed, width })
-                .collect();
-            let batched = select_batched(&mut rt, &mut inputs, gate.as_ref(), &logits, &h, &mix, rows)?;
-            let traces: Vec<_> = inputs.iter_mut().map(|r| r.state.trace.take()).collect();
-            let mut offset = 0;
-            for (i, r) in inputs.iter_mut().enumerate() {
-                let part = rt.slice(&logits, offset * VOCAB, r.width * VOCAB)?;
-                let ids = rt.markov(&part, r.seed, r.width)?;
-                let hidden = rt.slice(&h, offset * 4 * crate::model::DIM, r.width * 4 * crate::model::DIM)?;
-                let mixture = rt.slice(&mix, offset * 24, r.width * 24)?;
-                let expected = finish_proposal(&mut rt, r, gate.as_ref(), &hidden, &mixture, &ids)?;
-                assert_eq!(batched[i], expected, "request {i}");
-                let trace = r.state.trace.take();
-                assert_eq!(
-                    traces[i].as_ref().map(|t| t.iter().map(|v| v.to_bits()).collect::<Vec<_>>()),
-                    trace.as_ref().map(|t| t.iter().map(|v| v.to_bits()).collect::<Vec<_>>()),
-                    "confidence curve {i}"
-                );
-                offset += r.width;
+        // Six mixed widths, the maximum width 16, and single requests (the
+        // `propose_many` single-request path returns these directly).
+        let shapes: [&[usize]; 4] = [&[7, 3, 7, 1, 7, 5], &[16, 7, 16, 1], &[16], &[7]];
+        for widths in shapes {
+            let rows: usize = widths.iter().sum();
+            let logits: Vec<f32> = (0..rows * VOCAB).map(|_| rng.logit()).collect();
+            let h: Vec<f32> = (0..rows * 4 * crate::model::DIM).map(|_| rng.logit() / 10.).collect();
+            let mix: Vec<f32> = (0..rows * 24).map(|_| rng.logit() / 10.).collect();
+            let (logits, h, mix) = (rt.to_device(&logits)?, rt.to_device(&h)?, rt.to_device(&mix)?);
+            let seeds: Vec<u32> = widths.iter().map(|_| rng.id() as u32).collect();
+            for gate in [None, Some(confidence::Gate::for_test(0.4, false, true))] {
+                let mut states: Vec<DraftState> = widths.iter().map(|_| DraftState::new()).collect();
+                let mut inputs: Vec<DraftInput<'_>> = states
+                    .iter_mut()
+                    .zip(widths.iter().zip(&seeds))
+                    .map(|(state, (&width, &seed))| DraftInput { state, home: None, pos: 0, seed, width })
+                    .collect();
+                let batched =
+                    select_batched(&mut rt, &mut inputs, gate.as_ref(), &logits, &h, &mix, rows)?;
+                let traces: Vec<_> = inputs.iter_mut().map(|r| r.state.trace.take()).collect();
+                let mut offset = 0;
+                for (i, r) in inputs.iter_mut().enumerate() {
+                    let part = rt.slice(&logits, offset * VOCAB, r.width * VOCAB)?;
+                    let ids = rt.markov(&part, r.seed, r.width)?;
+                    let dim4 = 4 * crate::model::DIM;
+                    let hidden = rt.slice(&h, offset * dim4, r.width * dim4)?;
+                    let mixture = rt.slice(&mix, offset * 24, r.width * 24)?;
+                    let expected =
+                        finish_proposal(&mut rt, r, gate.as_ref(), &hidden, &mixture, &ids)?;
+                    assert_eq!(batched[i], expected, "widths {widths:?} request {i}");
+                    let trace = r.state.trace.take();
+                    let bits = |t: &Option<Vec<f32>>| {
+                        t.as_ref().map(|t| t.iter().map(|v| v.to_bits()).collect::<Vec<_>>())
+                    };
+                    assert_eq!(bits(&traces[i]), bits(&trace), "widths {widths:?} curve {i}");
+                    offset += r.width;
+                }
             }
         }
         Ok(())

@@ -220,7 +220,7 @@ pub(super) fn launch(
 
 /// `Runtime::token_ids` on values already on the host: the same range check
 /// and message, so an invalid id fails the proposal exactly as before.
-pub(super) fn ids_from_host(values: &[f32]) -> Result<Vec<u32>> {
+pub(crate) fn ids_from_host(values: &[f32]) -> Result<Vec<u32>> {
     values
         .iter()
         .map(|&x| {
