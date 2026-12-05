@@ -206,6 +206,7 @@ services:
       DS4_TP2_HITS_FIRST:
       DS4_TP2_MIN_ROWS:
       DS4_TREE_PROBE:
+      DS4_WARMUP_DECODE:
       DS4_WHOLE_GROUPS:
     volumes:
       - ${DS4_CPUEXP_DIR:-/mnt/models/dsv41-flash-exl3/recipe/cpuexp/build}:/cpuexp:ro
