@@ -87,6 +87,8 @@ services:
       DS4_GROUP_WIN: "${DS4_GROUP_WIN:-1}"
       # Size-class transient buffers cost fresh 196k prompts 6 % (decode flat): off.
       DS4_POOL_CLASSES: "${DS4_POOL_CLASSES:-0}"
+      # Round 68: decode layers whose experts are all resident skip capacity() (cudaMemGetInfo + idle-transient reclaim); +7% six-stream 404k coding, +5% 25k C6, all gates passed 2026-12-05.
+      DS4_LAZY_CAPACITY: "${DS4_LAZY_CAPACITY:-1}"
       # Round 25 prompt path: concurrent wo_b input-halves exchange, fused finish with the peer sums,
       # FP16 peer-sum collect (quality-probed), early x staging. Fresh 196k 20.6 -> 18.6 s.
       DS4_HALVES_CONCURRENT: "${DS4_HALVES_CONCURRENT:-1}"
