@@ -1044,6 +1044,9 @@ impl Model {
                 )
             })
             .flatten();
+        // `DS4_DECODE_ARENA=1`: drafting and the target passes below take their
+        // transients from the decode arena (prompt chunks above did not).
+        self.rt.set_decode_arena_scope(concurrent_sessions > 0);
         let draft_started = std::time::Instant::now();
         let (drafts, grouped_draft) =
             self.learned_proposals(&mut inputs, concurrent_sessions, adaptive_cost);
@@ -1093,6 +1096,7 @@ impl Model {
         if !work.is_empty() {
             self.decode_group(&mut work, &mut results);
         }
+        self.rt.set_decode_arena_scope(false);
         if concurrent_sessions > 0 {
             step_timing::step(concurrent_sessions, base_rows, draft_tokens);
         }

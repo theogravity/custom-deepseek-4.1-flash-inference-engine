@@ -1246,6 +1246,9 @@ impl DeviceCache {
         let result = (|| {
             cuda(unsafe { cudaSetDevice(self.device) })?;
             let mut idle_pool = self.idle_pool.as_ref().and_then(|p| p.upgrade());
+            // `DS4_DECODE_ARENA=1`: the arena's idle buffers are released only
+            // once no expert slot is left to evict.
+            let mut arena_idle = idle_pool.clone();
             if let Pressure::Plain { reclaim } = pressure {
                 if let Some(pool) = idle_pool.take() {
                     pool.lock().unwrap_or_else(|p| p.into_inner()).reclaim(reclaim);
@@ -1276,6 +1279,13 @@ impl DeviceCache {
                     continue;
                 }
                 if remaining == 0 {
+                    let released_arena = reclaim_once(&mut arena_idle, |pool| {
+                        Ok(pool.lock().unwrap_or_else(|p| p.into_inner()).release_arena_idle())
+                    })?;
+                    if released_arena != 0 {
+                        eprintln!("scratch recovery device={} decode_arena_released_bytes={released_arena}", self.device);
+                        continue;
+                    }
                     break;
                 }
                 let mut released = 0;
@@ -1681,6 +1691,7 @@ impl DeviceCache {
         })?;
         self.resident_bytes += SLOT_BYTES;
         self.uploads += 1;
+        crate::runtime::decode_arena::note_expert_fill();
         self.promoting.push((key, pending.commit(), done as usize));
         Ok(())
     }
@@ -1875,6 +1886,8 @@ impl DeviceCache {
         self.resident_bytes += key.2.bytes();
         if key.2 != SlotFormat::Full {
             self.rank_bytes += key.2.bytes();
+        } else {
+            crate::runtime::decode_arena::note_expert_fill();
         }
         self.uploads += 1;
         Ok(pending.commit())
@@ -3821,7 +3834,9 @@ fn forward_resident<const E: usize, const K: usize>(
         cuda(status)?;
         dispatch_sync(rt, "resident: peer expert kernels")?;
         let link = work.0;
-        let mut compact = rt.buffer(remote.len().max(1) * HIDDEN)?;
+        // Peer-collect destination (written by the peer's copy engine): pooled,
+        // never in the decode arena.
+        let mut compact = rt.pooled_buffer(remote.len().max(1) * HIDDEN)?;
         // Peer rows are numbered in expert-major, token-ascending order.
         let mut ordered: Vec<&Route> = remote.clone();
         ordered.sort_by_key(|r| (r.expert, r.token));
@@ -4040,7 +4055,7 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
     let (max_jobs, max_rows, splits, fused) = shape;
     let sync_free = sync_free_layer(layer, batch);
     let mut compact = if sync_free && peer_desc.is_some() {
-        Some(rt.buffer(max_rows * HIDDEN)?)
+        Some(rt.pooled_buffer(max_rows * HIDDEN)?)
     } else { None };
     if sync_free {
         let cache = rt.moe_cache.device(primary_id)?;
@@ -4325,7 +4340,7 @@ fn resident_nowait_layer<const E: usize, const K: usize>(
         let link = work.0;
         cuda(unsafe { ds_moe_peer_end(link) })?;
         if peer_rows > 0 {
-            let mut compact = rt.buffer(peer_rows * HIDDEN)?;
+            let mut compact = rt.pooled_buffer(peer_rows * HIDDEN)?;
             cuda(unsafe {
                 ds_moe_peer_collect_dev(
                     link,
@@ -5325,9 +5340,10 @@ pub fn forward_two_homes(
             .router
             .start_ptr(p, rows[s] * K * 2)?;
         let so = shared(rt, &base, xs[s], rows[s])?;
-        let mut w = rt.buffer(total * K * HIDDEN)?;
+        // Two-home exchange buffers cross the link: pooled, never in the arena.
+        let mut w = rt.pooled_buffer(total * K * HIDDEN)?;
         cuda(unsafe { ds_homes_zero(devs[s], w.as_mut_ptr(), w.len()) })?;
-        let mut x = rt.buffer(total * HIDDEN)?;
+        let mut x = rt.pooled_buffer(total * HIDDEN)?;
         cuda(unsafe { ds_homes_copy(devs[s], x.as_mut_ptr(), xs[s].as_ptr(), xs[s].len()) })?;
         weighted.push(w);
         shared_out.push(so);
@@ -5465,7 +5481,7 @@ pub fn forward_two_homes(
     let mut recv = Vec::with_capacity(2);
     for s in 0..2 {
         rt.set_home(Some(devs[s]));
-        recv.push(rt.buffer(rows[s] * K * HIDDEN)?);
+        recv.push(rt.pooled_buffer(rows[s] * K * HIDDEN)?);
     }
     for s in 0..2 {
         let o = 1 - s;
@@ -5794,7 +5810,7 @@ fn forward<const E: usize, const K: usize>(
     // collect, so batch x H floats cross instead of rows x H (~3x fewer).
     let reduce = stage_copy && rt.target_prefill && batch >= 128 && peer_reduce();
     let mut compact = if stage_copy && !remote.is_empty() {
-        Some(rt.buffer(if reduce { batch } else { remote.len() } * HIDDEN)?)
+        Some(rt.pooled_buffer(if reduce { batch } else { remote.len() } * HIDDEN)?)
     } else {
         None
     };
