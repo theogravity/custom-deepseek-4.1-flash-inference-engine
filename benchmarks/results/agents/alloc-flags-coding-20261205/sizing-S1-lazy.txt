@@ -1,0 +1,54 @@
+# S1-lazy-alloctrace (DS4_LAZY_CAPACITY=1), 404k coding measured waves
+step rate 10.52 steps/s from 4 step-timing windows (14:32:30-14:33:43 UTC); 20 s trace window = 210 steps
+window ending 2026-12-05T14:32:38: top-15 allocs 87818 (417/step, 10.4/layer), upper-bound bytes 3774 MiB/step
+window ending 2026-12-05T14:32:58: top-15 allocs 100771 (479/step, 12.0/layer), upper-bound bytes 4307 MiB/step
+window ending 2026-12-05T14:33:18: top-15 allocs 99793 (474/step, 11.9/layer), upper-bound bytes 4205 MiB/step
+window ending 2026-12-05T14:33:38: top-15 allocs 95040 (452/step, 11.3/layer), upper-bound bytes 4203 MiB/step
+
+per call site, mean over 4 decode windows (per step = count / 210); size = max capacity seen
+allocs/step  max MiB MiB/step(ub)  site
+       65.4    10.50        686.8  attention::project < attention::forward_group < model::batch::attend
+       59.8    10.50        627.9  attention::forward_group < model::batch::attend < api::scheduler::schedule
+       49.1     1.64         80.6  moe::shared < moe::forward_resident < moe::forward
+       44.1     1.64         72.3  model::residual::expand_prepare < api::scheduler::schedule < api::serve::{closure#0}
+       40.0     0.92         36.7  attention::apply_span < attention::forward_group < model::batch::attend
+       32.0     1.00         32.0  attention::project < attention::select < attention::apply_span
+       26.9    46.36       1245.2  attention::device_select < attention::select < attention::apply_span
+       23.4     6.19        144.8  moe::forward_resident < moe::forward < moe::forward_dev
+       22.5     9.84        221.6  moe::forward < moe::forward_dev < api::scheduler::schedule
+       21.9     0.01          0.2  model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule
+       19.8     0.88         17.3  attention::project < draft::propose_many < api::scheduler::schedule
+       19.7    20.71        408.1  draft::propose_many < api::scheduler::schedule < api::serve::{closure#0}
+       15.9    41.43        656.7  api::scheduler::schedule < api::serve::{closure#0}
+        8.2     0.12          1.0  attention::project < attention::append_source < attention::apply_span
+        5.1     0.12          0.6  attention::append_source < attention::apply_span < attention::forward_group
+        1.9     8.00         15.3  attention::project < attention::forward_group < attention::forward_dev
+      455.6                4247.2  total (top-15 sites only)
+
+# S1-lazy-alloctrace, 25k C6 on the same boot
+step rate 12.00 steps/s from 4 step-timing windows (14:34:15-14:35:19 UTC); 20 s trace window = 240 steps
+window ending 2026-12-05T14:34:18: top-15 allocs 23883 (100/step, 2.5/layer), upper-bound bytes 1308 MiB/step
+window ending 2026-12-05T14:34:38: top-15 allocs 36462 (152/step, 3.8/layer), upper-bound bytes 3308 MiB/step
+window ending 2026-12-05T14:34:58: top-15 allocs 24962 (104/step, 2.6/layer), upper-bound bytes 2346 MiB/step
+window ending 2026-12-05T14:35:18: top-15 allocs 19478 (81/step, 2.0/layer), upper-bound bytes 1815 MiB/step
+
+per call site, mean over 4 decode windows (per step = count / 240); size = max capacity seen
+allocs/step  max MiB MiB/step(ub)  site
+       13.6     5.94         80.9  moe::shared < moe::forward_resident < moe::forward
+       12.6    38.00        479.9  attention::forward_group < model::batch::attend < api::scheduler::schedule
+       11.9    38.00        450.4  attention::project < attention::forward_group < model::batch::attend
+        9.9     5.94         58.9  model::residual::expand_prepare < api::scheduler::schedule < api::serve::{closure#0}
+        9.3     1.89         17.6  attention::apply_span < attention::forward_group < model::batch::attend
+        9.0     2.00         18.0  attention::project < attention::select < attention::apply_span
+        7.8    35.62        277.1  moe::forward < moe::forward_dev < api::scheduler::schedule
+        7.1     0.88          6.2  attention::project < draft::propose_many < api::scheduler::schedule
+        6.3    20.71        130.8  draft::propose_many < api::scheduler::schedule < api::serve::{closure#0}
+        5.5    48.00        262.6  attention::device_select < attention::select < attention::apply_span
+        4.4     0.03          0.1  model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule
+        4.2    23.79         99.8  moe::forward_resident < moe::forward < moe::forward_dev
+        3.5   149.92        518.0  api::scheduler::schedule < api::serve::{closure#0}
+        1.7     2.00          3.4  attention::project < attention::append_source < attention::apply_span
+        1.4     0.19          0.3  attention::append_source < attention::apply_span < attention::forward_group
+        0.5    12.12          5.9  attention::project < attention::forward_group < attention::forward_dev
+        0.5    12.12          5.9  attention::forward_group < attention::forward_dev < model::batch::attend
+      109.2                2415.8  total (top-15 sites only)

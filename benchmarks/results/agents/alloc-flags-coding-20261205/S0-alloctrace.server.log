@@ -1,0 +1,644 @@
+2026-12-05T11:50:54.695822926Z cold plan: 4900 experts (60.8 GiB) pinned in 24 s from /plans/cold-local.json
+2026-12-05T11:51:34.543090602Z hot set: 10460 experts loaded and pinned in 40 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+2026-12-05T11:51:35.099714620Z embedding table pinned: 1.23 GiB in 0.3 s
+2026-12-05T11:51:35.099747040Z Opened checkpoint in 66.37s
+2026-12-05T11:51:38.366325389Z prefill tokens=24776 reused=0 seconds=3.266
+2026-12-05T11:51:38.454536835Z warm-up: 24776 tokens in 3.4 s, 18.3 GiB of idle transients released
+2026-12-05T11:51:38.472881098Z serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+2026-12-05T11:51:54.780100932Z TP2 prompt index active on owner 0 and peer 1
+2026-12-05T11:51:55.218813313Z alloc trace: 265 allocs (max 62914560 elements) model::residual::expand_prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:51:55.218841123Z alloc trace: 199 allocs (max 377487360 elements) moe::forward::<384, 6> < moe::forward_dev < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:51:55.218845093Z alloc trace: 146 allocs (max 1179648 elements) model::residual::projection < model::residual::expand_prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:51:55.218848253Z alloc trace: 116 allocs (max 402653184 elements) attention::forward_group < attention::forward_dev < model::batch::attend
+2026-12-05T11:51:55.218850363Z alloc trace: 75 allocs (max 100663296 elements) attention::forward_head_parallel < attention::forward_group < attention::forward_dev
+2026-12-05T11:51:55.218854943Z alloc trace: 53 allocs (max 29499008 elements) attention::apply_span < attention::forward_head_parallel < attention::forward_group
+2026-12-05T11:51:55.218856843Z alloc trace: 51 allocs (max 62914560 elements) moe::shared < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:51:55.218858733Z alloc trace: 43 allocs (max 402653184 elements) attention::project < attention::forward_group < attention::forward_dev
+2026-12-05T11:51:55.218860803Z alloc trace: 39 allocs (max 3145728 elements) attention::apply_span < attention::forward_group < attention::forward_dev
+2026-12-05T11:51:55.218863483Z alloc trace: 21 allocs (max 62914560 elements) model::residual::prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:51:55.218878073Z alloc trace: 20 allocs (max 64 elements) attention::apply_span::{closure#8} < attention::apply_span < attention::forward_head_parallel
+2026-12-05T11:51:55.218880123Z alloc trace: 19 allocs (max 1179648 elements) model::residual::projection < model::residual::prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:51:55.218882113Z alloc trace: 17 allocs (max 314572800 elements) engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}> < api::serve
+2026-12-05T11:51:55.218884313Z alloc trace: 16 allocs (max 524288 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:51:55.218886343Z alloc trace: 12 allocs (max 314572800 elements) engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}> < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:52:15.221958048Z alloc trace: 280 allocs (max 377487360 elements) moe::forward::<384, 6> < moe::forward_dev < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:52:15.221986489Z alloc trace: 110 allocs (max 62914560 elements) moe::shared < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:52:15.221989059Z alloc trace: 78 allocs (max 100663296 elements) attention::forward_head_parallel < attention::forward_group < attention::forward_dev
+2026-12-05T11:52:15.221990969Z alloc trace: 57 allocs (max 62914560 elements) model::residual::expand_prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:52:15.222000409Z alloc trace: 54 allocs (max 1179648 elements) model::residual::projection < model::residual::expand_prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:52:15.222001639Z alloc trace: 16 allocs (max 15728640 elements) attention::project < attention::forward_group < attention::forward_dev
+2026-12-05T11:52:15.222003119Z alloc trace: 15 allocs (max 314572800 elements) engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}> < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:52:15.222004229Z alloc trace: 14 allocs (max 125829120 elements) model::residual::embed < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:52:15.222005439Z alloc trace: 8 allocs (max 6291456 elements) attention::apply_span < attention::forward_head_parallel < attention::forward_group
+2026-12-05T11:52:15.222006679Z alloc trace: 8 allocs (max 65536 elements) attention::project < draft_attention::key_values < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:52:15.222007569Z alloc trace: 7 allocs (max 12902144 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:52:15.222008249Z alloc trace: 5 allocs (max 32768 elements) attention::apply_span < attention::forward_group < attention::forward_dev
+2026-12-05T11:52:15.222008899Z alloc trace: 5 allocs (max 100663296 elements) attention::forward_group < attention::forward_dev < model::batch::attend
+2026-12-05T11:52:15.222009549Z alloc trace: 3 allocs (max 62914560 elements) model::residual::prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:52:15.222011979Z alloc trace: 2 allocs (max 393216 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:52:35.257011236Z alloc trace: 248 allocs (max 377487360 elements) moe::forward::<384, 6> < moe::forward_dev < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:52:35.257051546Z alloc trace: 49 allocs (max 50331648 elements) attention::forward_head_parallel < attention::forward_group < attention::forward_dev
+2026-12-05T11:52:35.257054946Z alloc trace: 21 allocs (max 125829120 elements) model::residual::embed < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:52:35.257058926Z alloc trace: 18 allocs (max 655360 elements) moe::shared < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:52:35.257060686Z alloc trace: 12 allocs (max 655360 elements) model::residual::expand_prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:52:35.257063246Z alloc trace: 10 allocs (max 12288 elements) model::residual::projection < model::residual::expand_prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:52:35.257066626Z alloc trace: 5 allocs (max 4194304 elements) attention::project < attention::forward_group < attention::forward_dev
+2026-12-05T11:52:35.257068306Z alloc trace: 4 allocs (max 12902400 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:52:35.257069986Z alloc trace: 2 allocs (max 32768 elements) attention::apply_span < attention::forward_group < attention::forward_dev
+2026-12-05T11:52:35.257071466Z alloc trace: 2 allocs (max 4194304 elements) attention::forward_group < attention::forward_dev < model::batch::attend
+2026-12-05T11:52:35.257084906Z alloc trace: 2 allocs (max 65536 elements) attention::project < draft_attention::key_values < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:52:35.257086726Z alloc trace: 1 allocs (max 62914560 elements) model::residual::prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:52:55.309063039Z alloc trace: 221 allocs (max 377487360 elements) moe::forward::<384, 6> < moe::forward_dev < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:52:55.309101979Z alloc trace: 50 allocs (max 50331648 elements) attention::forward_head_parallel < attention::forward_group < attention::forward_dev
+2026-12-05T11:52:55.309106599Z alloc trace: 20 allocs (max 125829120 elements) model::residual::embed < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:52:55.309111339Z alloc trace: 2 allocs (max 62914560 elements) model::residual::prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:52:55.309114289Z alloc trace: 1 allocs (max 12569856 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:53:15.354844521Z alloc trace: 219 allocs (max 377487360 elements) moe::forward::<384, 6> < moe::forward_dev < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:53:15.354881121Z alloc trace: 52 allocs (max 50331648 elements) attention::forward_head_parallel < attention::forward_group < attention::forward_dev
+2026-12-05T11:53:15.354896411Z alloc trace: 20 allocs (max 125829120 elements) model::residual::embed < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:53:15.354900721Z alloc trace: 3 allocs (max 294912 elements) moe::shared < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:53:15.354902601Z alloc trace: 3 allocs (max 62914560 elements) model::residual::prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:53:15.354905021Z alloc trace: 2 allocs (max 524288 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:53:15.354906411Z alloc trace: 1 allocs (max 12583360 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:53:15.354907851Z alloc trace: 1 allocs (max 4194304 elements) attention::forward_group < attention::forward_dev < model::batch::attend
+2026-12-05T11:53:35.462897907Z alloc trace: 223 allocs (max 377487360 elements) moe::forward::<384, 6> < moe::forward_dev < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:53:35.462934507Z alloc trace: 53 allocs (max 50331648 elements) attention::forward_head_parallel < attention::forward_group < attention::forward_dev
+2026-12-05T11:53:35.462937868Z alloc trace: 18 allocs (max 125829120 elements) model::residual::embed < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:53:35.462941868Z alloc trace: 12 allocs (max 655360 elements) moe::shared < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:53:35.462944168Z alloc trace: 9 allocs (max 12288 elements) model::residual::projection < model::residual::expand_prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:53:35.462956428Z alloc trace: 4 allocs (max 655360 elements) model::residual::expand_prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:53:35.462960138Z alloc trace: 4 allocs (max 4194304 elements) attention::project < attention::forward_group < attention::forward_dev
+2026-12-05T11:53:35.462961678Z alloc trace: 3 allocs (max 62914560 elements) model::residual::prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:53:35.462963858Z alloc trace: 1 allocs (max 655360 elements) attention::project < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:53:35.462965608Z alloc trace: 1 allocs (max 786432 elements) attention::append_resident < attention::append_source < attention::write_last_source
+2026-12-05T11:53:35.462967028Z alloc trace: 1 allocs (max 12583360 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:53:35.462968378Z alloc trace: 1 allocs (max 32768 elements) attention::apply_span < attention::forward_group < attention::forward_dev
+2026-12-05T11:53:35.462969848Z alloc trace: 1 allocs (max 4194304 elements) attention::forward_group < attention::forward_dev < model::batch::attend
+2026-12-05T11:53:35.462971218Z alloc trace: 1 allocs (max 65536 elements) attention::project < draft_attention::key_values < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:53:55.534360529Z alloc trace: 205 allocs (max 377487360 elements) moe::forward::<384, 6> < moe::forward_dev < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:53:55.534388169Z alloc trace: 58 allocs (max 50331648 elements) attention::forward_head_parallel < attention::forward_group < attention::forward_dev
+2026-12-05T11:53:55.534391519Z alloc trace: 19 allocs (max 125829120 elements) model::residual::embed < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:53:55.534409809Z alloc trace: 3 allocs (max 62914560 elements) model::residual::prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:54:15.659276351Z alloc trace: 202 allocs (max 377487360 elements) moe::forward::<384, 6> < moe::forward_dev < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:54:15.659313241Z alloc trace: 56 allocs (max 50331648 elements) attention::forward_head_parallel < attention::forward_group < attention::forward_dev
+2026-12-05T11:54:15.659316861Z alloc trace: 18 allocs (max 125829120 elements) model::residual::embed < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:54:15.659320311Z alloc trace: 2 allocs (max 62914560 elements) model::residual::prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:54:35.691610615Z alloc trace: 195 allocs (max 377487360 elements) moe::forward::<384, 6> < moe::forward_dev < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:54:35.691639175Z alloc trace: 55 allocs (max 50331648 elements) attention::forward_head_parallel < attention::forward_group < attention::forward_dev
+2026-12-05T11:54:35.691650065Z alloc trace: 18 allocs (max 125829120 elements) model::residual::embed < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:54:35.691652205Z alloc trace: 3 allocs (max 62914560 elements) model::residual::prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:54:55.767685240Z alloc trace: 191 allocs (max 377487360 elements) moe::forward::<384, 6> < moe::forward_dev < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:54:55.767730490Z alloc trace: 53 allocs (max 50331648 elements) attention::forward_head_parallel < attention::forward_group < attention::forward_dev
+2026-12-05T11:54:55.767734850Z alloc trace: 17 allocs (max 125829120 elements) model::residual::embed < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:54:55.767738550Z alloc trace: 3 allocs (max 62914560 elements) model::residual::prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:54:55.767741530Z alloc trace: 1 allocs (max 12570752 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:55:11.956888795Z prefill tokens=404000 reused=0 seconds=203.978
+2026-12-05T11:55:15.776901986Z alloc trace: 231 allocs (max 377487360 elements) moe::forward::<384, 6> < moe::forward_dev < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:55:15.776942466Z alloc trace: 147 allocs (max 62914560 elements) moe::shared < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:55:15.776945416Z alloc trace: 87 allocs (max 100663296 elements) attention::forward_head_parallel < attention::forward_group < attention::forward_dev
+2026-12-05T11:55:15.776947336Z alloc trace: 68 allocs (max 1179648 elements) model::residual::projection < model::residual::expand_prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:55:15.776949666Z alloc trace: 47 allocs (max 62914560 elements) model::residual::expand_prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:55:15.776952016Z alloc trace: 25 allocs (max 15728640 elements) attention::project < attention::forward_group < attention::forward_dev
+2026-12-05T11:55:15.776954866Z alloc trace: 20 allocs (max 275251200 elements) engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}> < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:55:15.776957636Z alloc trace: 18 allocs (max 100663296 elements) attention::forward_group < attention::forward_dev < model::batch::attend
+2026-12-05T11:55:15.776959016Z alloc trace: 14 allocs (max 125829120 elements) model::residual::embed < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:55:15.776961216Z alloc trace: 10 allocs (max 12583360 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:55:15.776964756Z alloc trace: 8 allocs (max 32768 elements) attention::apply_span < attention::forward_group < attention::forward_dev
+2026-12-05T11:55:15.776966316Z alloc trace: 5 allocs (max 393216 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:55:15.776967926Z alloc trace: 4 allocs (max 3145728 elements) attention::device_pool_pairs < attention::append_source < attention::apply_span
+2026-12-05T11:55:15.776969506Z alloc trace: 4 allocs (max 62914560 elements) model::residual::prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0} < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>
+2026-12-05T11:55:15.776971696Z alloc trace: 3 allocs (max 3145728 elements) attention::apply_span < attention::forward_head_parallel < attention::forward_group
+2026-12-05T11:55:18.636300853Z prefill tokens=404000 reused=0 seconds=209.705
+2026-12-05T11:55:18.920125100Z prefill tokens=404000 reused=0 seconds=209.972
+2026-12-05T11:55:19.145998444Z prefill tokens=404000 reused=0 seconds=210.182
+2026-12-05T11:55:19.368239219Z prefill tokens=404000 reused=0 seconds=210.389
+2026-12-05T11:55:19.576844095Z prefill tokens=404000 reused=0 seconds=210.582
+2026-12-05T11:55:20.792470430Z speculative source=learned rounds=6 proposed=29 accepted=27
+2026-12-05T11:55:20.792499030Z speculative source=lookup rounds=4 proposed=90 accepted=90
+2026-12-05T11:55:20.956906012Z speculative source=learned rounds=6 proposed=27 accepted=26
+2026-12-05T11:55:20.956924573Z speculative source=lookup rounds=4 proposed=91 accepted=91
+2026-12-05T11:55:20.959575736Z speculative source=learned rounds=7 proposed=34 accepted=32
+2026-12-05T11:55:20.959585266Z speculative source=lookup rounds=3 proposed=85 accepted=85
+2026-12-05T11:55:20.962250539Z speculative source=learned rounds=7 proposed=34 accepted=33
+2026-12-05T11:55:20.962255749Z speculative source=lookup rounds=3 proposed=84 accepted=84
+2026-12-05T11:55:21.010113962Z speculative source=learned rounds=7 proposed=26 accepted=24
+2026-12-05T11:55:21.010123072Z speculative source=lookup rounds=4 proposed=92 accepted=92
+2026-12-05T11:55:21.012764245Z speculative source=learned rounds=7 proposed=24 accepted=24
+2026-12-05T11:55:21.012774445Z speculative source=lookup rounds=4 proposed=92 accepted=92
+2026-12-05T11:55:31.098933121Z prefix tier=ram tokens=393216
+2026-12-05T11:55:31.099964447Z prefix DSpark tokens=393216
+2026-12-05T11:55:32.319814723Z prefix tier=ram tokens=393216
+2026-12-05T11:55:32.320812038Z prefix DSpark tokens=393216
+2026-12-05T11:55:32.777882752Z prefix tier=disk tokens=393216
+2026-12-05T11:55:32.779130278Z prefix DSpark tokens=393216
+2026-12-05T11:55:33.188027639Z prefix tier=disk tokens=393216
+2026-12-05T11:55:33.189150744Z prefix DSpark tokens=393216
+2026-12-05T11:55:33.587777572Z prefix tier=disk tokens=393216
+2026-12-05T11:55:33.588891108Z prefix DSpark tokens=393216
+2026-12-05T11:55:33.973873667Z prefix tier=disk tokens=393216
+2026-12-05T11:55:33.994123570Z prefix DSpark tokens=393216
+2026-12-05T11:55:34.327964600Z prefill tokens=404160 reused=393216 seconds=3.215
+2026-12-05T11:55:35.790552885Z alloc trace: 456 allocs (max 993280 elements) moe::shared < moe::forward_resident::<384, 6> < moe::forward::<384, 6>
+2026-12-05T11:55:35.790576965Z alloc trace: 361 allocs (max 6356992 elements) attention::forward_group < model::batch::attend < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:55:35.790578855Z alloc trace: 340 allocs (max 524288 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:55:35.790579975Z alloc trace: 335 allocs (max 189440 elements) attention::apply_span < attention::forward_group < model::batch::attend
+2026-12-05T11:55:35.790581015Z alloc trace: 296 allocs (max 6356992 elements) attention::project < attention::forward_group < model::batch::attend
+2026-12-05T11:55:35.790581955Z alloc trace: 238 allocs (max 12583360 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:55:35.790582835Z alloc trace: 206 allocs (max 993280 elements) model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:55:35.790583745Z alloc trace: 185 allocs (max 56033280 elements) moe::shared < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:55:35.790584645Z alloc trace: 156 allocs (max 229376 elements) attention::project < draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:55:35.790585575Z alloc trace: 151 allocs (max 3655680 elements) moe::forward_resident::<384, 6> < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:55:35.790586435Z alloc trace: 142 allocs (max 336199680 elements) moe::forward::<384, 6> < moe::forward_dev < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:55:35.790587755Z alloc trace: 139 allocs (max 4656 elements) model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:55:35.790589635Z alloc trace: 136 allocs (max 1044480 elements) model::residual::projection < model::residual::expand_prepare < engram::with_prefetched_engrams::<alloc::vec::Vec<core::result::Result<ds4_flash_rs::model::Target, anyhow::Error>>, <ds4_flash_rs::model::Model>::forward_valid::{closure#2}, <ds4_flash_rs::model::Model>::forward_valid::{closure#3}>::{closure#0}
+2026-12-05T11:55:35.790599885Z alloc trace: 126 allocs (max 5959680 elements) moe::forward::<384, 6> < moe::forward_dev < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:55:35.790600835Z alloc trace: 121 allocs (max 18616320 elements) api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:55:40.905550102Z prefill tokens=404151 reused=393216 seconds=8.571
+2026-12-05T11:55:41.118309599Z prefill tokens=404165 reused=393216 seconds=8.323
+2026-12-05T11:55:41.445373515Z prefill tokens=404155 reused=393216 seconds=8.241
+2026-12-05T11:55:41.673806242Z prefill tokens=404170 reused=393216 seconds=8.071
+2026-12-05T11:55:41.975354169Z prefill tokens=404156 reused=393216 seconds=7.964
+2026-12-05T11:55:55.699914316Z speculative source=learned rounds=120 proposed=752 accepted=647
+2026-12-05T11:55:55.790629605Z alloc trace: 15667 allocs (max 2588672 elements) attention::project < attention::forward_group < model::batch::attend
+2026-12-05T11:55:55.790646785Z alloc trace: 15064 allocs (max 2588672 elements) attention::forward_group < model::batch::attend < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:55:55.790648635Z alloc trace: 10175 allocs (max 404480 elements) moe::shared < moe::forward_resident::<384, 6> < moe::forward::<384, 6>
+2026-12-05T11:55:55.790649945Z alloc trace: 9808 allocs (max 404480 elements) model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:55:55.790650855Z alloc trace: 6391 allocs (max 240640 elements) attention::apply_span < attention::forward_group < model::batch::attend
+2026-12-05T11:55:55.790651755Z alloc trace: 5430 allocs (max 1896 elements) model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:55:55.790652575Z alloc trace: 5230 allocs (max 350208 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:55:55.790653385Z alloc trace: 4219 allocs (max 1536000 elements) moe::forward_resident::<384, 6> < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:55:55.790654185Z alloc trace: 4066 allocs (max 2426880 elements) moe::forward::<384, 6> < moe::forward_dev < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:55:55.790655025Z alloc trace: 3974 allocs (max 12583360 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:55:55.790655745Z alloc trace: 3583 allocs (max 229376 elements) attention::project < draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:55:55.790656545Z alloc trace: 3019 allocs (max 5429760 elements) draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:55:55.790665885Z alloc trace: 2717 allocs (max 10213120 elements) api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:55:55.790666775Z alloc trace: 1523 allocs (max 30720 elements) attention::project < attention::append_source < attention::apply_span
+2026-12-05T11:55:55.790667815Z alloc trace: 1406 allocs (max 30720 elements) attention::append_source < attention::apply_span < attention::forward_group
+2026-12-05T11:55:55.959603941Z speculative source=learned rounds=120 proposed=743 accepted=607
+2026-12-05T11:55:55.959625431Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T11:55:56.726498613Z speculative source=learned rounds=133 proposed=760 accepted=634
+2026-12-05T11:55:57.970644033Z speculative source=learned rounds=147 proposed=733 accepted=598
+2026-12-05T11:55:57.970666053Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T11:55:58.533184251Z speculative source=learned rounds=164 proposed=770 accepted=589
+2026-12-05T11:55:58.533215031Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T11:55:59.650866890Z speculative source=learned rounds=198 proposed=762 accepted=568
+2026-12-05T11:55:59.669126062Z prefix tier=ram tokens=404160
+2026-12-05T11:55:59.671794075Z prefix DSpark tokens=404160
+2026-12-05T11:55:59.757595980Z prefill tokens=404165 reused=404160 seconds=0.070
+2026-12-05T11:55:59.758906957Z prefix tier=ram tokens=404160
+2026-12-05T11:55:59.759985382Z prefix DSpark tokens=404160
+2026-12-05T11:55:59.776017703Z prefix tier=ram tokens=404096
+2026-12-05T11:55:59.777275629Z prefix DSpark tokens=404096
+2026-12-05T11:55:59.791772063Z prefix tier=ram tokens=404096
+2026-12-05T11:55:59.793032969Z prefix DSpark tokens=404096
+2026-12-05T11:55:59.807484792Z prefix tier=ram tokens=404096
+2026-12-05T11:55:59.808759199Z prefix DSpark tokens=404096
+2026-12-05T11:55:59.823622234Z prefix tier=ram tokens=404096
+2026-12-05T11:55:59.824924821Z prefix DSpark tokens=404096
+2026-12-05T11:55:59.923923762Z prefill tokens=404170 reused=404160 seconds=0.149
+2026-12-05T11:56:00.084093413Z prefill tokens=404155 reused=404096 seconds=0.294
+2026-12-05T11:56:00.249450640Z prefill tokens=404151 reused=404096 seconds=0.443
+2026-12-05T11:56:00.418239295Z prefill tokens=404160 reused=404096 seconds=0.596
+2026-12-05T11:56:00.593522642Z prefill tokens=404156 reused=404096 seconds=0.755
+2026-12-05T11:56:08.577293494Z step-timing steps=256 sessions=5.45 base_rows=8.4 draft_width=37.2 draft_ms=10.89 forward_ms=87.96 finish_ms=1.35
+2026-12-05T11:56:13.057185796Z speculative source=learned rounds=121 proposed=757 accepted=646
+2026-12-05T11:56:13.308933790Z speculative source=learned rounds=120 proposed=743 accepted=607
+2026-12-05T11:56:13.308952750Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T11:56:14.022760765Z speculative source=learned rounds=133 proposed=760 accepted=634
+2026-12-05T11:56:15.265747901Z speculative source=learned rounds=147 proposed=733 accepted=598
+2026-12-05T11:56:15.265779431Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T11:56:15.792287828Z alloc trace: 22722 allocs (max 2752512 elements) attention::project < attention::forward_group < model::batch::attend
+2026-12-05T11:56:15.792307148Z alloc trace: 22258 allocs (max 2752512 elements) attention::forward_group < model::batch::attend < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:56:15.792310088Z alloc trace: 14955 allocs (max 430080 elements) moe::shared < moe::forward_resident::<384, 6> < moe::forward::<384, 6>
+2026-12-05T11:56:15.792312088Z alloc trace: 14887 allocs (max 430080 elements) model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:56:15.792313748Z alloc trace: 8159 allocs (max 2016 elements) model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:56:15.792315548Z alloc trace: 7859 allocs (max 240640 elements) attention::apply_span < attention::forward_group < model::batch::attend
+2026-12-05T11:56:15.792316898Z alloc trace: 6480 allocs (max 262144 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:56:15.792318168Z alloc trace: 6434 allocs (max 1638400 elements) moe::forward_resident::<384, 6> < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:56:15.792319788Z alloc trace: 5256 allocs (max 2580480 elements) moe::forward::<384, 6> < moe::forward_dev < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:56:15.792321318Z alloc trace: 5052 allocs (max 12152256 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:56:15.792322778Z alloc trace: 4042 allocs (max 229376 elements) attention::project < draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:56:15.792324378Z alloc trace: 3922 allocs (max 10859520 elements) api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:56:15.792325758Z alloc trace: 3746 allocs (max 5429760 elements) draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:56:15.792327338Z alloc trace: 2394 allocs (max 2097152 elements) attention::project < attention::forward_group < attention::forward_dev
+2026-12-05T11:56:15.792329538Z alloc trace: 1976 allocs (max 2097152 elements) attention::forward_group < attention::forward_dev < model::batch::attend
+2026-12-05T11:56:15.811514625Z speculative source=learned rounds=164 proposed=772 accepted=589
+2026-12-05T11:56:15.811522565Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T11:56:17.036228758Z speculative source=learned rounds=198 proposed=753 accepted=568
+2026-12-05T11:56:17.063685878Z prefix tier=ram tokens=404096
+2026-12-05T11:56:17.064960664Z prefix DSpark tokens=404096
+2026-12-05T11:56:17.083092986Z prefix tier=ram tokens=404160
+2026-12-05T11:56:17.084379662Z prefix DSpark tokens=404160
+2026-12-05T11:56:17.246363253Z prefill tokens=404156 reused=404096 seconds=0.165
+2026-12-05T11:56:17.315876635Z prefill tokens=404165 reused=404160 seconds=0.218
+2026-12-05T11:56:17.317230112Z prefix tier=ram tokens=404096
+2026-12-05T11:56:17.318373757Z prefix DSpark tokens=404096
+2026-12-05T11:56:17.335608725Z prefix tier=ram tokens=404096
+2026-12-05T11:56:17.336890551Z prefix DSpark tokens=404096
+2026-12-05T11:56:17.352186969Z prefix tier=ram tokens=404096
+2026-12-05T11:56:17.353522336Z prefix DSpark tokens=404096
+2026-12-05T11:56:17.368371291Z prefix tier=ram tokens=404160
+2026-12-05T11:56:17.369653167Z prefix DSpark tokens=404160
+2026-12-05T11:56:17.545118516Z prefill tokens=404151 reused=404096 seconds=0.211
+2026-12-05T11:56:17.697832909Z prefill tokens=404155 reused=404096 seconds=0.347
+2026-12-05T11:56:17.864969146Z prefill tokens=404160 reused=404096 seconds=0.498
+2026-12-05T11:56:17.955434184Z prefill tokens=404170 reused=404160 seconds=0.572
+2026-12-05T11:56:30.492095653Z speculative source=learned rounds=121 proposed=758 accepted=646
+2026-12-05T11:56:30.731022493Z speculative source=learned rounds=120 proposed=743 accepted=607
+2026-12-05T11:56:30.731045853Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T11:56:31.435209660Z speculative source=learned rounds=133 proposed=760 accepted=634
+2026-12-05T11:56:32.619229687Z speculative source=learned rounds=148 proposed=739 accepted=597
+2026-12-05T11:56:32.619260197Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T11:56:33.176731211Z speculative source=learned rounds=164 proposed=772 accepted=589
+2026-12-05T11:56:33.176756631Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T11:56:34.203641382Z speculative source=learned rounds=198 proposed=753 accepted=568
+2026-12-05T11:56:34.226805999Z prefix tier=ram tokens=404096
+2026-12-05T11:56:34.228006145Z prefix DSpark tokens=404096
+2026-12-05T11:56:34.395628124Z prefill tokens=404151 reused=404096 seconds=0.154
+2026-12-05T11:56:34.396989581Z prefix tier=ram tokens=404096
+2026-12-05T11:56:34.398201177Z prefix DSpark tokens=404096
+2026-12-05T11:56:34.414169398Z prefix tier=ram tokens=404096
+2026-12-05T11:56:34.415469165Z prefix DSpark tokens=404096
+2026-12-05T11:56:34.430006369Z prefix tier=ram tokens=404160
+2026-12-05T11:56:34.431308435Z prefix DSpark tokens=404160
+2026-12-05T11:56:34.446366691Z prefix tier=ram tokens=404096
+2026-12-05T11:56:34.447666208Z prefix DSpark tokens=404096
+2026-12-05T11:56:34.462386862Z prefix tier=ram tokens=404160
+2026-12-05T11:56:34.463665299Z prefix DSpark tokens=404160
+2026-12-05T11:56:34.628733615Z prefill tokens=404155 reused=404096 seconds=0.216
+2026-12-05T11:56:34.791270608Z prefill tokens=404160 reused=404096 seconds=0.363
+2026-12-05T11:56:34.862565069Z prefill tokens=404165 reused=404160 seconds=0.418
+2026-12-05T11:56:35.030279619Z prefill tokens=404156 reused=404096 seconds=0.569
+2026-12-05T11:56:35.121976093Z prefill tokens=404170 reused=404160 seconds=0.645
+2026-12-05T11:56:35.356907013Z step-timing steps=256 sessions=4.92 base_rows=6.4 draft_width=33.8 draft_ms=7.05 forward_ms=79.97 finish_ms=1.25
+2026-12-05T11:56:35.792451489Z alloc trace: 22443 allocs (max 2752512 elements) attention::project < attention::forward_group < model::batch::attend
+2026-12-05T11:56:35.792478119Z alloc trace: 21454 allocs (max 2752512 elements) attention::forward_group < model::batch::attend < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:56:35.792481359Z alloc trace: 15478 allocs (max 430080 elements) model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:56:35.792483149Z alloc trace: 14923 allocs (max 430080 elements) moe::shared < moe::forward_resident::<384, 6> < moe::forward::<384, 6>
+2026-12-05T11:56:35.792484519Z alloc trace: 8498 allocs (max 2016 elements) model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:56:35.792485859Z alloc trace: 7718 allocs (max 240640 elements) attention::apply_span < attention::forward_group < model::batch::attend
+2026-12-05T11:56:35.792487089Z alloc trace: 6534 allocs (max 262144 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:56:35.792488359Z alloc trace: 6383 allocs (max 1638400 elements) moe::forward_resident::<384, 6> < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:56:35.792489639Z alloc trace: 5358 allocs (max 2580480 elements) moe::forward::<384, 6> < moe::forward_dev < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:56:35.792490989Z alloc trace: 5225 allocs (max 12152256 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:56:35.792492149Z alloc trace: 4041 allocs (max 2097152 elements) attention::project < attention::forward_group < attention::forward_dev
+2026-12-05T11:56:35.792493329Z alloc trace: 3975 allocs (max 229376 elements) attention::project < draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:56:35.792506489Z alloc trace: 3857 allocs (max 10859520 elements) api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:56:35.792507899Z alloc trace: 3645 allocs (max 5429760 elements) draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:56:35.792509979Z alloc trace: 3502 allocs (max 2097152 elements) attention::forward_group < attention::forward_dev < model::batch::attend
+2026-12-05T11:56:47.468311798Z speculative source=learned rounds=120 proposed=749 accepted=647
+2026-12-05T11:56:47.726496766Z speculative source=learned rounds=120 proposed=743 accepted=607
+2026-12-05T11:56:47.726520006Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T11:56:48.367363922Z speculative source=learned rounds=133 proposed=758 accepted=634
+2026-12-05T11:56:49.766461768Z speculative source=learned rounds=148 proposed=738 accepted=597
+2026-12-05T11:56:49.766483458Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T11:56:50.339763642Z speculative source=learned rounds=164 proposed=773 accepted=589
+2026-12-05T11:56:50.339794322Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T11:56:51.398672715Z speculative source=learned rounds=198 proposed=753 accepted=568
+2026-12-05T11:56:51.422885378Z prefix tier=ram tokens=404096
+2026-12-05T11:56:51.424120384Z prefix DSpark tokens=404096
+2026-12-05T11:56:51.593712173Z prefill tokens=404151 reused=404096 seconds=0.153
+2026-12-05T11:56:51.595062990Z prefix tier=ram tokens=404160
+2026-12-05T11:56:51.596252446Z prefix DSpark tokens=404160
+2026-12-05T11:56:51.612952801Z prefix tier=ram tokens=404096
+2026-12-05T11:56:51.614213567Z prefix DSpark tokens=404096
+2026-12-05T11:56:51.628780161Z prefix tier=ram tokens=404096
+2026-12-05T11:56:51.630027817Z prefix DSpark tokens=404096
+2026-12-05T11:56:51.644491260Z prefix tier=ram tokens=404096
+2026-12-05T11:56:51.645751667Z prefix DSpark tokens=404096
+2026-12-05T11:56:51.660747343Z prefix tier=ram tokens=404160
+2026-12-05T11:56:51.662022739Z prefix DSpark tokens=404160
+2026-12-05T11:56:51.761811735Z prefill tokens=404170 reused=404160 seconds=0.150
+2026-12-05T11:56:51.921759265Z prefill tokens=404155 reused=404096 seconds=0.294
+2026-12-05T11:56:52.091795146Z prefill tokens=404160 reused=404096 seconds=0.449
+2026-12-05T11:56:52.257426415Z prefill tokens=404156 reused=404096 seconds=0.598
+2026-12-05T11:56:52.325512300Z prefill tokens=404165 reused=404160 seconds=0.650
+2026-12-05T11:56:55.792827052Z alloc trace: 25633 allocs (max 2752512 elements) attention::project < attention::forward_group < model::batch::attend
+2026-12-05T11:56:55.792869572Z alloc trace: 24791 allocs (max 2752512 elements) attention::forward_group < model::batch::attend < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:56:55.792872532Z alloc trace: 16668 allocs (max 430080 elements) model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:56:55.792874632Z alloc trace: 15699 allocs (max 430080 elements) moe::shared < moe::forward_resident::<384, 6> < moe::forward::<384, 6>
+2026-12-05T11:56:55.792876242Z alloc trace: 8976 allocs (max 240640 elements) attention::apply_span < attention::forward_group < model::batch::attend
+2026-12-05T11:56:55.792877952Z alloc trace: 8748 allocs (max 2016 elements) model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:56:55.792879532Z alloc trace: 7319 allocs (max 262144 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:56:55.792880952Z alloc trace: 6975 allocs (max 1623040 elements) moe::forward_resident::<384, 6> < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:56:55.792882832Z alloc trace: 6002 allocs (max 12152256 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:56:55.792884282Z alloc trace: 5200 allocs (max 2580480 elements) moe::forward::<384, 6> < moe::forward_dev < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:56:55.792885832Z alloc trace: 4663 allocs (max 229376 elements) attention::project < draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:56:55.792887502Z alloc trace: 4420 allocs (max 10859520 elements) api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:56:55.792888872Z alloc trace: 4328 allocs (max 5429760 elements) draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:56:55.792890292Z alloc trace: 2088 allocs (max 32768 elements) attention::project < attention::append_source < attention::apply_span
+2026-12-05T11:56:55.792892752Z alloc trace: 1939 allocs (max 2097152 elements) attention::project < attention::forward_group < attention::forward_dev
+2026-12-05T11:57:01.708928707Z step-timing steps=256 sessions=5.47 base_rows=6.4 draft_width=37.9 draft_ms=8.18 forward_ms=85.35 finish_ms=1.28
+2026-12-05T11:57:04.710389240Z speculative source=learned rounds=120 proposed=749 accepted=647
+2026-12-05T11:57:04.966296696Z speculative source=learned rounds=120 proposed=743 accepted=607
+2026-12-05T11:57:04.966321956Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T11:57:05.612174927Z speculative source=learned rounds=133 proposed=758 accepted=634
+2026-12-05T11:57:06.935189278Z speculative source=learned rounds=148 proposed=738 accepted=597
+2026-12-05T11:57:06.935232658Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T11:57:07.444538798Z speculative source=learned rounds=164 proposed=773 accepted=589
+2026-12-05T11:57:07.444564788Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T11:57:08.530097087Z speculative source=learned rounds=198 proposed=753 accepted=568
+2026-12-05T11:57:08.554323639Z prefix tier=ram tokens=404160
+2026-12-05T11:57:08.555571576Z prefix DSpark tokens=404160
+2026-12-05T11:57:08.641270740Z prefill tokens=404165 reused=404160 seconds=0.069
+2026-12-05T11:57:08.642607746Z prefix tier=ram tokens=404096
+2026-12-05T11:57:08.643685442Z prefix DSpark tokens=404096
+2026-12-05T11:57:08.660050175Z prefix tier=ram tokens=404096
+2026-12-05T11:57:08.661286941Z prefix DSpark tokens=404096
+2026-12-05T11:57:08.676004406Z prefix tier=ram tokens=404160
+2026-12-05T11:57:08.677271842Z prefix DSpark tokens=404160
+2026-12-05T11:57:08.692292758Z prefix tier=ram tokens=404096
+2026-12-05T11:57:08.693590515Z prefix DSpark tokens=404096
+2026-12-05T11:57:08.708779862Z prefix tier=ram tokens=404096
+2026-12-05T11:57:08.710097088Z prefix DSpark tokens=404096
+2026-12-05T11:57:08.887417516Z prefill tokens=404160 reused=404096 seconds=0.229
+2026-12-05T11:57:09.051728719Z prefill tokens=404151 reused=404096 seconds=0.377
+2026-12-05T11:57:09.138956241Z prefill tokens=404170 reused=404160 seconds=0.448
+2026-12-05T11:57:09.311039492Z prefill tokens=404156 reused=404096 seconds=0.604
+2026-12-05T11:57:09.478358460Z prefill tokens=404155 reused=404096 seconds=0.755
+2026-12-05T11:57:15.793156844Z alloc trace: 24297 allocs (max 2752512 elements) attention::project < attention::forward_group < model::batch::attend
+2026-12-05T11:57:15.793183464Z alloc trace: 22966 allocs (max 2752512 elements) attention::forward_group < model::batch::attend < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:57:15.793185244Z alloc trace: 15857 allocs (max 430080 elements) model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:57:15.793186434Z alloc trace: 15795 allocs (max 430080 elements) moe::shared < moe::forward_resident::<384, 6> < moe::forward::<384, 6>
+2026-12-05T11:57:15.793187364Z alloc trace: 8883 allocs (max 240640 elements) attention::apply_span < attention::forward_group < model::batch::attend
+2026-12-05T11:57:15.793188274Z alloc trace: 8554 allocs (max 2016 elements) model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:57:15.793189214Z alloc trace: 6911 allocs (max 262144 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:57:15.793189954Z alloc trace: 6780 allocs (max 1623040 elements) moe::forward_resident::<384, 6> < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:57:15.793199344Z alloc trace: 5525 allocs (max 12152256 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:57:15.793200194Z alloc trace: 5232 allocs (max 2580480 elements) moe::forward::<384, 6> < moe::forward_dev < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:57:15.793201064Z alloc trace: 4402 allocs (max 229376 elements) attention::project < draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:57:15.793201875Z alloc trace: 4273 allocs (max 10859520 elements) api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:57:15.793202635Z alloc trace: 4153 allocs (max 5429760 elements) draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:57:15.793203445Z alloc trace: 2149 allocs (max 2097152 elements) attention::project < attention::forward_group < attention::forward_dev
+2026-12-05T11:57:15.793205055Z alloc trace: 2092 allocs (max 32768 elements) attention::project < attention::append_source < attention::apply_span
+2026-12-05T11:57:21.998442114Z speculative source=learned rounds=121 proposed=757 accepted=646
+2026-12-05T11:57:22.273773609Z speculative source=learned rounds=120 proposed=743 accepted=607
+2026-12-05T11:57:22.273798479Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T11:57:22.978665489Z speculative source=learned rounds=133 proposed=760 accepted=634
+2026-12-05T11:57:24.203727874Z speculative source=learned rounds=147 proposed=733 accepted=598
+2026-12-05T11:57:24.203759514Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T11:57:24.750524234Z speculative source=learned rounds=164 proposed=772 accepted=589
+2026-12-05T11:57:24.750547364Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T11:57:25.675521779Z speculative source=learned rounds=198 proposed=753 accepted=568
+2026-12-05T11:57:25.698270904Z prefix tier=ram tokens=404096
+2026-12-05T11:57:25.699444000Z prefix DSpark tokens=404096
+2026-12-05T11:57:25.873605632Z prefill tokens=404160 reused=404096 seconds=0.161
+2026-12-05T11:57:25.874932539Z prefix tier=ram tokens=404096
+2026-12-05T11:57:25.876066014Z prefix DSpark tokens=404096
+2026-12-05T11:57:25.893409762Z prefix tier=ram tokens=404096
+2026-12-05T11:57:25.894724059Z prefix DSpark tokens=404096
+2026-12-05T11:57:25.909744015Z prefix tier=ram tokens=404096
+2026-12-05T11:57:25.911028892Z prefix DSpark tokens=404096
+2026-12-05T11:57:25.926030268Z prefix tier=ram tokens=404160
+2026-12-05T11:57:25.927125653Z prefix DSpark tokens=404160
+2026-12-05T11:57:25.942093149Z prefix tier=ram tokens=404160
+2026-12-05T11:57:25.943395376Z prefix DSpark tokens=404160
+2026-12-05T11:57:26.115505727Z prefill tokens=404156 reused=404096 seconds=0.223
+2026-12-05T11:57:26.272953865Z prefill tokens=404155 reused=404096 seconds=0.365
+2026-12-05T11:57:26.441310168Z prefill tokens=404151 reused=404096 seconds=0.517
+2026-12-05T11:57:26.530470279Z prefill tokens=404170 reused=404160 seconds=0.590
+2026-12-05T11:57:26.597871760Z prefill tokens=404165 reused=404160 seconds=0.641
+2026-12-05T11:57:28.051901105Z step-timing steps=256 sessions=4.94 base_rows=6.4 draft_width=33.9 draft_ms=7.17 forward_ms=78.75 finish_ms=1.22
+2026-12-05T11:57:35.793282856Z alloc trace: 22229 allocs (max 2752512 elements) attention::project < attention::forward_group < model::batch::attend
+2026-12-05T11:57:35.793309126Z alloc trace: 21466 allocs (max 2752512 elements) attention::forward_group < model::batch::attend < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:57:35.793311536Z alloc trace: 15739 allocs (max 430080 elements) moe::shared < moe::forward_resident::<384, 6> < moe::forward::<384, 6>
+2026-12-05T11:57:35.793312816Z alloc trace: 13847 allocs (max 430080 elements) model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:57:35.793313806Z alloc trace: 9048 allocs (max 240640 elements) attention::apply_span < attention::forward_group < model::batch::attend
+2026-12-05T11:57:35.793314806Z alloc trace: 7822 allocs (max 2016 elements) model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:57:35.793315756Z alloc trace: 7310 allocs (max 262144 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:57:35.793316506Z alloc trace: 6677 allocs (max 1638400 elements) moe::forward_resident::<384, 6> < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:57:35.793317806Z alloc trace: 5952 allocs (max 12152256 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:57:35.793318966Z alloc trace: 5315 allocs (max 2580480 elements) moe::forward::<384, 6> < moe::forward_dev < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:57:35.793320196Z alloc trace: 4380 allocs (max 229376 elements) attention::project < draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:57:35.793321546Z alloc trace: 4055 allocs (max 5429760 elements) draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:57:35.793322386Z alloc trace: 3952 allocs (max 10859520 elements) api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:57:35.793323196Z alloc trace: 2126 allocs (max 32768 elements) attention::project < attention::append_source < attention::apply_span
+2026-12-05T11:57:35.793334676Z alloc trace: 1845 allocs (max 28160 elements) attention::append_source < attention::apply_span < attention::forward_group
+2026-12-05T11:57:38.730385442Z speculative source=learned rounds=120 proposed=752 accepted=647
+2026-12-05T11:57:38.980256928Z speculative source=learned rounds=120 proposed=743 accepted=607
+2026-12-05T11:57:38.980277848Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T11:57:39.690147683Z speculative source=learned rounds=133 proposed=760 accepted=634
+2026-12-05T11:57:40.871263796Z speculative source=learned rounds=147 proposed=733 accepted=598
+2026-12-05T11:57:40.871294086Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T11:57:41.442277868Z speculative source=learned rounds=164 proposed=770 accepted=589
+2026-12-05T11:57:41.442297988Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T11:57:42.343258921Z speculative source=learned rounds=198 proposed=762 accepted=568
+2026-12-05T11:57:42.542156149Z MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=788529152 physical_free=1016332288 evicted_slots=0 recovery=retry
+2026-12-05T11:57:42.624270875Z MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=788529152 physical_free=800325632 evicted_slots=53 recovery=retry
+2026-12-05T11:57:54.194904341Z prefill tokens=25625 reused=0 seconds=11.703
+2026-12-05T11:57:55.197393298Z prefill tokens=25625 reused=0 seconds=11.582
+2026-12-05T11:57:55.249157300Z prefill tokens=25625 reused=0 seconds=11.633
+2026-12-05T11:57:55.309397925Z prefill tokens=25625 reused=0 seconds=11.693
+2026-12-05T11:57:55.359490309Z prefill tokens=25625 reused=0 seconds=11.742
+2026-12-05T11:57:55.409475812Z prefill tokens=25625 reused=0 seconds=11.792
+2026-12-05T11:57:55.793316616Z alloc trace: 5674 allocs (max 2588672 elements) attention::forward_group < model::batch::attend < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:57:55.793339277Z alloc trace: 5584 allocs (max 2588672 elements) attention::project < attention::forward_group < model::batch::attend
+2026-12-05T11:57:55.793341147Z alloc trace: 4838 allocs (max 404480 elements) moe::shared < moe::forward_resident::<384, 6> < moe::forward::<384, 6>
+2026-12-05T11:57:55.793342767Z alloc trace: 3525 allocs (max 404480 elements) model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:57:55.793344027Z alloc trace: 2312 allocs (max 240640 elements) attention::apply_span < attention::forward_group < model::batch::attend
+2026-12-05T11:57:55.793345067Z alloc trace: 2156 allocs (max 2400 elements) model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:57:55.793346117Z alloc trace: 1992 allocs (max 1536000 elements) moe::forward_resident::<384, 6> < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:57:55.793359307Z alloc trace: 1946 allocs (max 50331648 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:57:55.793360207Z alloc trace: 1743 allocs (max 2426880 elements) moe::forward::<384, 6> < moe::forward_dev < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:57:55.793361087Z alloc trace: 1697 allocs (max 12583360 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:57:55.793361837Z alloc trace: 1205 allocs (max 229376 elements) attention::project < draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:57:55.793362647Z alloc trace: 1087 allocs (max 10213120 elements) api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:57:55.793363417Z alloc trace: 1058 allocs (max 5429760 elements) draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:57:55.793364207Z alloc trace: 547 allocs (max 100663296 elements) attention::forward_group < attention::forward_dev < model::batch::attend
+2026-12-05T11:57:55.793365767Z alloc trace: 537 allocs (max 6291456 elements) attention::project < attention::append_source < attention::apply_span
+2026-12-05T11:58:01.823874611Z step-timing steps=256 sessions=5.47 base_rows=6.3 draft_width=37.9 draft_ms=7.84 forward_ms=67.90 finish_ms=1.34
+2026-12-05T11:58:07.447595196Z speculative source=learned rounds=148 proposed=484 accepted=338
+2026-12-05T11:58:07.447623946Z speculative source=lookup rounds=14 proposed=1009 accepted=999
+2026-12-05T11:58:09.953940080Z speculative source=learned rounds=157 proposed=528 accepted=372
+2026-12-05T11:58:09.953970620Z speculative source=lookup rounds=20 proposed=1037 accepted=950
+2026-12-05T11:58:10.284318884Z speculative source=learned rounds=155 proposed=483 accepted=326
+2026-12-05T11:58:10.284343244Z speculative source=lookup rounds=24 proposed=1135 accepted=994
+2026-12-05T11:58:11.553072120Z speculative source=learned rounds=143 proposed=528 accepted=388
+2026-12-05T11:58:11.553097080Z speculative source=lookup rounds=47 proposed=1673 accepted=921
+2026-12-05T11:58:12.016524897Z speculative source=learned rounds=179 proposed=632 accepted=455
+2026-12-05T11:58:12.016547718Z speculative source=lookup rounds=16 proposed=907 accepted=849
+2026-12-05T11:58:13.055192668Z speculative source=learned rounds=196 proposed=665 accepted=441
+2026-12-05T11:58:13.055209708Z speculative source=lookup rounds=13 proposed=878 accepted=849
+2026-12-05T11:58:13.059429240Z prefix tier=ram tokens=25600
+2026-12-05T11:58:13.059717821Z prefix DSpark tokens=25600
+2026-12-05T11:58:13.120339158Z prefill tokens=25625 reused=25600 seconds=0.060
+2026-12-05T11:58:13.120634460Z prefix tier=ram tokens=25600
+2026-12-05T11:58:13.120730970Z prefix DSpark tokens=25600
+2026-12-05T11:58:13.121556444Z prefix tier=ram tokens=25600
+2026-12-05T11:58:13.121837286Z prefix DSpark tokens=25600
+2026-12-05T11:58:13.122634500Z prefix tier=ram tokens=25600
+2026-12-05T11:58:13.122878281Z prefix DSpark tokens=25600
+2026-12-05T11:58:13.123651575Z prefix tier=ram tokens=25600
+2026-12-05T11:58:13.123888626Z prefix DSpark tokens=25600
+2026-12-05T11:58:13.124656200Z prefix tier=ram tokens=25600
+2026-12-05T11:58:13.124893861Z prefix DSpark tokens=25600
+2026-12-05T11:58:13.180761034Z prefill tokens=25625 reused=25600 seconds=0.059
+2026-12-05T11:58:13.233168380Z prefill tokens=25625 reused=25600 seconds=0.111
+2026-12-05T11:58:13.289991178Z prefill tokens=25625 reused=25600 seconds=0.167
+2026-12-05T11:58:13.343739810Z prefill tokens=25625 reused=25600 seconds=0.219
+2026-12-05T11:58:13.400565438Z prefill tokens=25625 reused=25600 seconds=0.275
+2026-12-05T11:58:15.793732119Z alloc trace: 6129 allocs (max 1382400 elements) moe::shared < moe::forward_resident::<384, 6> < moe::forward::<384, 6>
+2026-12-05T11:58:15.793763289Z alloc trace: 4510 allocs (max 8847360 elements) attention::forward_group < model::batch::attend < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:58:15.793767209Z alloc trace: 3247 allocs (max 496640 elements) attention::apply_span < attention::forward_group < model::batch::attend
+2026-12-05T11:58:15.793769360Z alloc trace: 3051 allocs (max 397312 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:58:15.793770990Z alloc trace: 3043 allocs (max 8847360 elements) attention::project < attention::forward_group < model::batch::attend
+2026-12-05T11:58:15.793772770Z alloc trace: 2522 allocs (max 229376 elements) attention::project < draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:58:15.793774340Z alloc trace: 2465 allocs (max 5422080 elements) moe::forward_resident::<384, 6> < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:58:15.793775830Z alloc trace: 2144 allocs (max 5429760 elements) draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:58:15.793777530Z alloc trace: 2095 allocs (max 1382400 elements) model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:58:15.793778880Z alloc trace: 2033 allocs (max 12567104 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:58:15.793780410Z alloc trace: 1994 allocs (max 8294400 elements) moe::forward::<384, 6> < moe::forward_dev < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:58:15.793781900Z alloc trace: 1459 allocs (max 6480 elements) model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:58:15.793795130Z alloc trace: 1237 allocs (max 34905600 elements) api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:58:15.793796880Z alloc trace: 875 allocs (max 49664 elements) attention::project < attention::append_source < attention::apply_span
+2026-12-05T11:58:15.793799360Z alloc trace: 795 allocs (max 49664 elements) attention::append_source < attention::apply_span < attention::forward_group
+2026-12-05T11:58:24.704687703Z speculative source=learned rounds=148 proposed=484 accepted=338
+2026-12-05T11:58:24.704709194Z speculative source=lookup rounds=14 proposed=1009 accepted=999
+2026-12-05T11:58:25.335420308Z step-timing steps=256 sessions=5.70 base_rows=39.0 draft_width=34.6 draft_ms=6.12 forward_ms=78.18 finish_ms=1.82
+2026-12-05T11:58:27.265601375Z speculative source=learned rounds=157 proposed=532 accepted=372
+2026-12-05T11:58:27.265626475Z speculative source=lookup rounds=20 proposed=1037 accepted=950
+2026-12-05T11:58:27.430999312Z speculative source=learned rounds=155 proposed=477 accepted=326
+2026-12-05T11:58:27.431027592Z speculative source=lookup rounds=24 proposed=1135 accepted=994
+2026-12-05T11:58:28.460723968Z speculative source=learned rounds=142 proposed=526 accepted=389
+2026-12-05T11:58:28.460751158Z speculative source=lookup rounds=47 proposed=1673 accepted=921
+2026-12-05T11:58:29.139992678Z speculative source=learned rounds=180 proposed=633 accepted=454
+2026-12-05T11:58:29.140021278Z speculative source=lookup rounds=16 proposed=907 accepted=849
+2026-12-05T11:58:30.105200027Z speculative source=learned rounds=196 proposed=665 accepted=441
+2026-12-05T11:58:30.105230127Z speculative source=lookup rounds=13 proposed=878 accepted=849
+2026-12-05T11:58:30.109881281Z prefix tier=ram tokens=25600
+2026-12-05T11:58:30.110024032Z prefix DSpark tokens=25600
+2026-12-05T11:58:30.166679029Z prefill tokens=25625 reused=25600 seconds=0.056
+2026-12-05T11:58:30.166992120Z prefix tier=ram tokens=25600
+2026-12-05T11:58:30.167238611Z prefix DSpark tokens=25600
+2026-12-05T11:58:30.168068976Z prefix tier=ram tokens=25600
+2026-12-05T11:58:30.168311667Z prefix DSpark tokens=25600
+2026-12-05T11:58:30.169119871Z prefix tier=ram tokens=25600
+2026-12-05T11:58:30.169354192Z prefix DSpark tokens=25600
+2026-12-05T11:58:30.170144096Z prefix tier=ram tokens=25600
+2026-12-05T11:58:30.170383747Z prefix DSpark tokens=25600
+2026-12-05T11:58:30.171166591Z prefix tier=ram tokens=25600
+2026-12-05T11:58:30.171400593Z prefix DSpark tokens=25600
+2026-12-05T11:58:30.225014464Z prefill tokens=25625 reused=25600 seconds=0.057
+2026-12-05T11:58:30.279900062Z prefill tokens=25625 reused=25600 seconds=0.111
+2026-12-05T11:58:30.333002481Z prefill tokens=25625 reused=25600 seconds=0.163
+2026-12-05T11:58:30.387144145Z prefill tokens=25625 reused=25600 seconds=0.216
+2026-12-05T11:58:30.439018218Z prefill tokens=25625 reused=25600 seconds=0.267
+2026-12-05T11:58:35.795421478Z alloc trace: 7589 allocs (max 1218560 elements) moe::shared < moe::forward_resident::<384, 6> < moe::forward::<384, 6>
+2026-12-05T11:58:35.795451728Z alloc trace: 5746 allocs (max 7798784 elements) attention::forward_group < model::batch::attend < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:58:35.795454898Z alloc trace: 4197 allocs (max 496640 elements) attention::apply_span < attention::forward_group < model::batch::attend
+2026-12-05T11:58:35.795456898Z alloc trace: 3861 allocs (max 397312 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:58:35.795458508Z alloc trace: 3641 allocs (max 7798784 elements) attention::project < attention::forward_group < model::batch::attend
+2026-12-05T11:58:35.795460098Z alloc trace: 3160 allocs (max 229376 elements) attention::project < draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:58:35.795461748Z alloc trace: 2963 allocs (max 4659200 elements) moe::forward_resident::<384, 6> < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:58:35.795463258Z alloc trace: 2862 allocs (max 5429760 elements) draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:58:35.795464918Z alloc trace: 2544 allocs (max 12565824 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:58:35.795466468Z alloc trace: 2453 allocs (max 1218560 elements) model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:58:35.795467838Z alloc trace: 1992 allocs (max 7311360 elements) moe::forward::<384, 6> < moe::forward_dev < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:58:35.795469519Z alloc trace: 1840 allocs (max 5712 elements) model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:58:35.795471009Z alloc trace: 1652 allocs (max 30380800 elements) api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:58:35.795472359Z alloc trace: 789 allocs (max 49664 elements) attention::project < attention::append_source < attention::apply_span
+2026-12-05T11:58:35.795474779Z alloc trace: 574 allocs (max 49664 elements) attention::append_source < attention::apply_span < attention::forward_group
+2026-12-05T11:58:41.532506367Z speculative source=learned rounds=148 proposed=485 accepted=338
+2026-12-05T11:58:41.532537077Z speculative source=lookup rounds=14 proposed=1009 accepted=999
+2026-12-05T11:58:44.212411991Z speculative source=learned rounds=157 proposed=528 accepted=372
+2026-12-05T11:58:44.212449851Z speculative source=lookup rounds=20 proposed=1037 accepted=950
+2026-12-05T11:58:44.342308279Z speculative source=learned rounds=156 proposed=478 accepted=325
+2026-12-05T11:58:44.342333819Z speculative source=lookup rounds=24 proposed=1135 accepted=994
+2026-12-05T11:58:45.621171796Z speculative source=learned rounds=143 proposed=528 accepted=388
+2026-12-05T11:58:45.621201696Z speculative source=lookup rounds=47 proposed=1673 accepted=921
+2026-12-05T11:58:45.957174568Z speculative source=learned rounds=178 proposed=631 accepted=456
+2026-12-05T11:58:45.957204298Z speculative source=lookup rounds=16 proposed=907 accepted=849
+2026-12-05T11:58:46.976662872Z speculative source=learned rounds=196 proposed=664 accepted=441
+2026-12-05T11:58:46.976689362Z speculative source=lookup rounds=13 proposed=878 accepted=849
+2026-12-05T11:58:46.981256545Z prefix tier=ram tokens=25600
+2026-12-05T11:58:46.981367186Z prefix DSpark tokens=25600
+2026-12-05T11:58:47.038799987Z prefill tokens=25625 reused=25600 seconds=0.057
+2026-12-05T11:58:47.039120398Z prefix tier=ram tokens=25600
+2026-12-05T11:58:47.039213789Z prefix DSpark tokens=25600
+2026-12-05T11:58:47.040050013Z prefix tier=ram tokens=25600
+2026-12-05T11:58:47.040180643Z prefix DSpark tokens=25600
+2026-12-05T11:58:47.041003088Z prefix tier=ram tokens=25600
+2026-12-05T11:58:47.041245959Z prefix DSpark tokens=25600
+2026-12-05T11:58:47.042058553Z prefix tier=ram tokens=25600
+2026-12-05T11:58:47.042308654Z prefix DSpark tokens=25600
+2026-12-05T11:58:47.043115958Z prefix tier=ram tokens=25600
+2026-12-05T11:58:47.043372440Z prefix DSpark tokens=25600
+2026-12-05T11:58:47.099264063Z prefill tokens=25625 reused=25600 seconds=0.059
+2026-12-05T11:58:47.151381317Z prefill tokens=25625 reused=25600 seconds=0.111
+2026-12-05T11:58:47.204815807Z prefill tokens=25625 reused=25600 seconds=0.163
+2026-12-05T11:58:47.261202113Z prefill tokens=25625 reused=25600 seconds=0.218
+2026-12-05T11:58:47.315937020Z prefill tokens=25625 reused=25600 seconds=0.272
+2026-12-05T11:58:48.944610889Z step-timing steps=256 sessions=5.45 base_rows=40.6 draft_width=33.3 draft_ms=5.80 forward_ms=73.73 finish_ms=1.90
+2026-12-05T11:58:55.796327034Z alloc trace: 7148 allocs (max 1382400 elements) moe::shared < moe::forward_resident::<384, 6> < moe::forward::<384, 6>
+2026-12-05T11:58:55.796358494Z alloc trace: 4997 allocs (max 8847360 elements) attention::forward_group < model::batch::attend < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:58:55.796362564Z alloc trace: 3639 allocs (max 496640 elements) attention::apply_span < attention::forward_group < model::batch::attend
+2026-12-05T11:58:55.796364674Z alloc trace: 3470 allocs (max 397312 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:58:55.796379454Z alloc trace: 3204 allocs (max 8847360 elements) attention::project < attention::forward_group < model::batch::attend
+2026-12-05T11:58:55.796381644Z alloc trace: 3023 allocs (max 4730880 elements) moe::forward_resident::<384, 6> < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:58:55.796383244Z alloc trace: 2688 allocs (max 229376 elements) attention::project < draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:58:55.796384864Z alloc trace: 2405 allocs (max 12567104 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:58:55.796386644Z alloc trace: 2189 allocs (max 5429760 elements) draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:58:55.796388214Z alloc trace: 2142 allocs (max 1382400 elements) model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:58:55.796389614Z alloc trace: 1870 allocs (max 8294400 elements) moe::forward::<384, 6> < moe::forward_dev < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:58:55.796391364Z alloc trace: 1749 allocs (max 6480 elements) model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:58:55.796392834Z alloc trace: 1436 allocs (max 34905600 elements) api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:58:55.796394284Z alloc trace: 770 allocs (max 49664 elements) attention::project < attention::append_source < attention::apply_span
+2026-12-05T11:58:55.796396674Z alloc trace: 604 allocs (max 49664 elements) attention::append_source < attention::apply_span < attention::forward_group
+2026-12-05T11:58:58.550193982Z speculative source=learned rounds=148 proposed=487 accepted=338
+2026-12-05T11:58:58.550227492Z speculative source=lookup rounds=14 proposed=1009 accepted=999
+2026-12-05T11:59:00.935399153Z speculative source=learned rounds=157 proposed=532 accepted=372
+2026-12-05T11:59:00.935424063Z speculative source=lookup rounds=20 proposed=1037 accepted=950
+2026-12-05T11:59:01.060010294Z speculative source=learned rounds=154 proposed=472 accepted=327
+2026-12-05T11:59:01.060032774Z speculative source=lookup rounds=24 proposed=1135 accepted=994
+2026-12-05T11:59:02.311308312Z speculative source=learned rounds=143 proposed=528 accepted=388
+2026-12-05T11:59:02.311334022Z speculative source=lookup rounds=47 proposed=1673 accepted=921
+2026-12-05T11:59:02.871585780Z speculative source=learned rounds=180 proposed=634 accepted=454
+2026-12-05T11:59:02.871618740Z speculative source=lookup rounds=16 proposed=907 accepted=849
+2026-12-05T11:59:03.858341938Z speculative source=learned rounds=197 proposed=668 accepted=440
+2026-12-05T11:59:03.858366008Z speculative source=lookup rounds=13 proposed=878 accepted=849
+2026-12-05T11:59:03.862888931Z prefix tier=ram tokens=25600
+2026-12-05T11:59:03.863016142Z prefix DSpark tokens=25600
+2026-12-05T11:59:03.919483848Z prefill tokens=25625 reused=25600 seconds=0.056
+2026-12-05T11:59:03.919783549Z prefix tier=ram tokens=25600
+2026-12-05T11:59:03.919901790Z prefix DSpark tokens=25600
+2026-12-05T11:59:03.920717104Z prefix tier=ram tokens=25600
+2026-12-05T11:59:03.920975625Z prefix DSpark tokens=25600
+2026-12-05T11:59:03.921756459Z prefix tier=ram tokens=25600
+2026-12-05T11:59:03.922012991Z prefix DSpark tokens=25600
+2026-12-05T11:59:03.922793454Z prefix tier=ram tokens=25600
+2026-12-05T11:59:03.923056436Z prefix DSpark tokens=25600
+2026-12-05T11:59:03.923825630Z prefix tier=ram tokens=25600
+2026-12-05T11:59:03.924075231Z prefix DSpark tokens=25600
+2026-12-05T11:59:03.978460116Z prefill tokens=25625 reused=25600 seconds=0.058
+2026-12-05T11:59:04.033394965Z prefill tokens=25625 reused=25600 seconds=0.112
+2026-12-05T11:59:04.086631614Z prefill tokens=25625 reused=25600 seconds=0.164
+2026-12-05T11:59:04.140677788Z prefill tokens=25625 reused=25600 seconds=0.217
+2026-12-05T11:59:04.193520266Z prefill tokens=25625 reused=25600 seconds=0.269
+2026-12-05T11:59:09.167049987Z step-timing steps=256 sessions=5.70 base_rows=28.5 draft_width=36.5 draft_ms=6.21 forward_ms=65.79 finish_ms=1.57
+2026-12-05T11:59:15.286831504Z speculative source=learned rounds=148 proposed=485 accepted=338
+2026-12-05T11:59:15.286865864Z speculative source=lookup rounds=14 proposed=1009 accepted=999
+2026-12-05T11:59:15.799544881Z alloc trace: 6614 allocs (max 1541120 elements) moe::shared < moe::forward_resident::<384, 6> < moe::forward::<384, 6>
+2026-12-05T11:59:15.799575531Z alloc trace: 4872 allocs (max 9863168 elements) attention::forward_group < model::batch::attend < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:59:15.799578541Z alloc trace: 3510 allocs (max 496640 elements) attention::apply_span < attention::forward_group < model::batch::attend
+2026-12-05T11:59:15.799580511Z alloc trace: 3383 allocs (max 397312 elements) attention::project < attention::select < attention::apply_span
+2026-12-05T11:59:15.799582231Z alloc trace: 3226 allocs (max 9863168 elements) attention::project < attention::forward_group < model::batch::attend
+2026-12-05T11:59:15.799583771Z alloc trace: 2759 allocs (max 5002240 elements) moe::forward_resident::<384, 6> < moe::forward::<384, 6> < moe::forward_dev
+2026-12-05T11:59:15.799585381Z alloc trace: 2449 allocs (max 229376 elements) attention::project < draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:59:15.799587141Z alloc trace: 2146 allocs (max 12567104 elements) attention::device_select < attention::select < attention::apply_span
+2026-12-05T11:59:15.799601041Z alloc trace: 2114 allocs (max 5429760 elements) draft::propose_many < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:59:15.799602781Z alloc trace: 2052 allocs (max 1541120 elements) model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:59:15.799604181Z alloc trace: 1660 allocs (max 8693760 elements) moe::forward::<384, 6> < moe::forward_dev < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:59:15.799606321Z alloc trace: 1627 allocs (max 7224 elements) model::residual::projection < model::residual::expand_prepare < api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel>
+2026-12-05T11:59:15.799607781Z alloc trace: 1413 allocs (max 38913280 elements) api::scheduler::schedule::<ds4_flash_rs::api::scheduler::ServingModel> < api::serve::{closure#0}
+2026-12-05T11:59:15.799609121Z alloc trace: 718 allocs (max 49664 elements) attention::project < attention::append_source < attention::apply_span
+2026-12-05T11:59:15.799611601Z alloc trace: 584 allocs (max 49664 elements) attention::append_source < attention::apply_span < attention::forward_group
+2026-12-05T11:59:17.970603147Z speculative source=learned rounds=157 proposed=528 accepted=372
+2026-12-05T11:59:17.970624457Z speculative source=lookup rounds=20 proposed=1037 accepted=950
+2026-12-05T11:59:18.098581665Z speculative source=learned rounds=156 proposed=478 accepted=325
+2026-12-05T11:59:18.098601575Z speculative source=lookup rounds=24 proposed=1135 accepted=994
+2026-12-05T11:59:19.487576101Z speculative source=learned rounds=143 proposed=528 accepted=388
+2026-12-05T11:59:19.487601211Z speculative source=lookup rounds=47 proposed=1673 accepted=921
+2026-12-05T11:59:19.661165660Z speculative source=learned rounds=178 proposed=631 accepted=456
+2026-12-05T11:59:19.661191000Z speculative source=lookup rounds=16 proposed=907 accepted=849
+2026-12-05T11:59:20.709405489Z speculative source=learned rounds=196 proposed=664 accepted=441
+2026-12-05T11:59:20.709425869Z speculative source=lookup rounds=13 proposed=878 accepted=849

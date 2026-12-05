@@ -1,0 +1,3 @@
+Dec 05 01:48:39 theo-linux-ai kernel: NVRM: Xid (PCI:0000:e1:00): 13, Graphics Exception: ESR 0x505730=0x8000017 0x505734=0x20 0x505728=0x1c81fb60 0x50572c=0x1174
+Dec 05 01:48:39 theo-linux-ai kernel: NVRM: Xid (PCI:0000:e1:00): 43, pid=249313, name=fault, channel 0x00000002
+Dec 05 01:48:53 theo-linux-ai kernel: NVRM: Xid (PCI:0000:e1:00): 31, pid=251092, name=fault, intr 00000000. MMU Fault: ENGINE GRAPHICS GPC0 GPCCLIENT_T1_0 faulted @ 0x7553_dba00000. Fault is of type FAULT_PDE ACCESS_TYPE_VIRT_READ
