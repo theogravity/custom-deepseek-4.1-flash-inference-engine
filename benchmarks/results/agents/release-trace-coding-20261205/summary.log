@@ -1,0 +1,8 @@
+00:45:11 attempt label=coding-1 arm=native compose=/tmp/ds4-trace-native-compose.yml xid_before=6
+00:50:14 coding-1 prime=211.4123717090115s client_rc=0 new_xids=0 trace_dump=0
+00:50:15 attempt label=coding-2 arm=native compose=/tmp/ds4-trace-native-compose.yml xid_before=6
+00:55:19 coding-2 prime=212.19700177101186s client_rc=0 new_xids=0 trace_dump=0
+00:55:19 attempt label=coding-3 arm=native compose=/tmp/ds4-trace-native-compose.yml xid_before=6
+00:59:28 coding-3 prime=nones client_rc=1 new_xids=1 trace_dump=1
+fault or client error: stopping
+00:59:28 trace loop done

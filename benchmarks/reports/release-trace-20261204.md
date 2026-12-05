@@ -53,6 +53,10 @@ The v2 image has now completed **25 consecutive cold six-client 400k primes with
 
 **Recommendation.** The next time the GPUs are free, run the loop on the v1-style image (`ds4-flash-rs:release-trace-20261204`, native-only tracing without Rust wrappers), or on a v2 build with only the Rust wrappers removed. If the fault returns there and not on v2, the Rust-side allocation timing is part of the race, and the Rust allocation sites become the place to look. Also keep the process-map dump, which is native-only and does not alter timing, so the next catch can be classified exactly. Until a dump with a process map exists, the attribution stays at "a host-side address, not engine-allocated device memory".
 
+### 2026-12-05: a dump with the faulting process map (coding prime)
+
+On the native-only trace image (`release-trace-native-20261205`, Rust wrappers reverted), the cold six-client 404k **coding** prime faulted on its third attempt, 115.5 s in, on device 1 (Xid 31 at `0x786f_95913000`). The dump settles the classification: **the address was outside every mapping of the faulting process**, 109.6 GiB above `ld.so` (the top of the `mmap` area) and 547 GiB above the device region, and the process had released no pinned host memory at all (49 `host_alloc`, 0 `host_free`). The fault therefore comes from a bad pointer value (a computed out-of-range address, or a stale value loaded from a descriptor), not from a use-after-free of device, pinned or checkpoint memory, and no lifetime fence can fix it. The next step is a lightweight GPU core dump to name the faulting kernel. [Coding-prime catch](release-trace-coding-20261205.md)
+
 ## Hazards found while reading
 
 - `src/moe/scratch_preflight.rs` (pressure release): evicts an expert slot and frees it with a raw synchronous `cudaFree`, bypassing `ds_slot_free` and every reader fence; the comment assumes all users have finished. It also frees drained plain buffers raw. Both now go through traced wrappers, so a fault on either shows its tag.

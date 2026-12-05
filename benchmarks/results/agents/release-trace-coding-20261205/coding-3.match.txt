@@ -1,0 +1,69 @@
+release-trace dump: why="terminating worker" at=native/dense.cu:142 t=1796461113681146196 pid=63 entries=20493 live=12288 capacity=65536
+20493 entries, 12288 live ranges, 846 process mappings at the dump
+
+== 0x786f_95913000
+  no traced allocation or release covered this address
+  live at dump: none
+  not inside any process mapping at the dump; nearest below 0x78542f863000-0x78542f865000 /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 ; nearest above 0x7ffdb05ed000-0x7ffdb060e000 [stack]
+
+== last 60 entries before the dump
+  seq=20433 00:58:32.215416 dev=0 malloc       ptr=0x77e480000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20434 00:58:32.296077 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20435 00:58:32.296974 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20436 00:58:32.301840 dev=0 malloc       ptr=0x77e320000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20437 00:58:32.381121 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20438 00:58:32.381970 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20439 00:58:32.386752 dev=0 malloc       ptr=0x77e320000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20440 00:58:32.401780 dev=1 malloc       ptr=0x77df1f200000 bytes=201326592 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20441 00:58:32.454648 dev=0 free         ptr=0x77e22b600000 bytes=503316480 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:180
+  seq=20442 00:58:32.457418 dev=0 malloc       ptr=0x77e22b600000 bytes=503316480 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20443 00:58:32.477955 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20444 00:58:32.478828 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20445 00:58:32.483428 dev=0 malloc       ptr=0x77e320000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20446 00:58:32.494879 dev=0 malloc       ptr=0x77e0bb400000 bytes=301989888 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20447 00:58:32.534184 dev=0 free         ptr=0x77e0bb400000 bytes=301989888 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:180
+  seq=20448 00:58:32.534191 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20449 00:58:32.535322 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20450 00:58:32.538400 dev=0 malloc       ptr=0x77e480000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20451 00:58:32.567140 dev=1 free         ptr=0x77dd48a00000 bytes=15728640 stream=(nil) rc=0 a0=0 a1=0 at=native/attention_peer_index.cuh:60
+  seq=20452 00:58:32.567303 dev=1 malloc       ptr=0x77dd48a00000 bytes=16777216 stream=(nil) rc=0 a0=0 a1=0 at=native/attention_peer_index.cuh:145
+  seq=20453 00:58:32.678006 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20454 00:58:32.678838 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20455 00:58:32.683693 dev=0 malloc       ptr=0x77e480000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20456 00:58:32.737420 dev=1 malloc       ptr=0x77e0bb400000 bytes=201326592 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20457 00:58:32.760317 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20458 00:58:32.761431 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20459 00:58:32.765683 dev=0 malloc       ptr=0x77e480000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20460 00:58:32.809609 dev=1 free         ptr=0x77e0bb400000 bytes=201326592 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:180
+  seq=20461 00:58:32.810043 dev=1 free         ptr=0x77df3b200000 bytes=201326592 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:180
+  seq=20462 00:58:32.847753 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20463 00:58:32.848589 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20464 00:58:32.852792 dev=0 malloc       ptr=0x77e480000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20465 00:58:32.882770 dev=1 free         ptr=0x77dd49a00000 bytes=15728640 stream=(nil) rc=0 a0=0 a1=0 at=native/attention_peer_index.cuh:60
+  seq=20466 00:58:32.882926 dev=1 malloc       ptr=0x77dd49a00000 bytes=16777216 stream=(nil) rc=0 a0=0 a1=0 at=native/attention_peer_index.cuh:145
+  seq=20467 00:58:32.993085 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20468 00:58:32.993927 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20469 00:58:32.997673 dev=0 malloc       ptr=0x77e480000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20470 00:58:33.074584 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20471 00:58:33.075421 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20472 00:58:33.079689 dev=0 malloc       ptr=0x77e480000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20473 00:58:33.134881 dev=1 malloc       ptr=0x77df3b200000 bytes=201326592 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20474 00:58:33.159849 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20475 00:58:33.160651 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20476 00:58:33.165906 dev=0 malloc       ptr=0x77e480000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20477 00:58:33.178207 dev=0 malloc       ptr=0x77e0bb400000 bytes=301989888 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20478 00:58:33.209441 dev=1 free         ptr=0x77dd4aa00000 bytes=15728640 stream=(nil) rc=0 a0=0 a1=0 at=native/attention_peer_index.cuh:60
+  seq=20479 00:58:33.209591 dev=1 malloc       ptr=0x77dd4aa00000 bytes=16777216 stream=(nil) rc=0 a0=0 a1=0 at=native/attention_peer_index.cuh:145
+  seq=20480 00:58:33.282538 dev=0 free         ptr=0x77e0bb400000 bytes=301989888 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:180
+  seq=20481 00:58:33.282545 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20482 00:58:33.283560 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20483 00:58:33.287745 dev=0 malloc       ptr=0x77dcc0000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20484 00:58:33.367578 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20485 00:58:33.368409 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20486 00:58:33.374026 dev=0 malloc       ptr=0x77e480000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20487 00:58:33.452739 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20488 00:58:33.453583 dev=0 trim         ptr=0x0 bytes=0 stream=(nil) rc=0 a0=69524783104 a1=69524783104 at=native/moe.cu:696
+  seq=20489 00:58:33.457791 dev=0 malloc       ptr=0x77e480000000 bytes=1509949440 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20490 00:58:33.526198 dev=0 free         ptr=0x77e22b600000 bytes=503316480 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:180
+  seq=20491 00:58:33.526992 dev=1 malloc       ptr=0x77e0bb400000 bytes=251658240 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478
+  seq=20492 00:58:33.529528 dev=0 malloc       ptr=0x77e22b600000 bytes=503316480 stream=(nil) rc=0 a0=0 a1=0 at=native/dense.cu:478

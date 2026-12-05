@@ -1,0 +1,1 @@
+Dec 05 00:58:33 theo-linux-ai kernel: NVRM: Xid (PCI:0000:f1:00): 31, pid=4011856, name=ds4-flash-rs, intr 00000000. MMU Fault: ENGINE GRAPHICS GPC2 GPCCLIENT_T1_1 faulted @ 0x786f_95913000. Fault is of type FAULT_PDE ACCESS_TYPE_VIRT_READ
