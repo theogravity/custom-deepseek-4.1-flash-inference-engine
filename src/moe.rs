@@ -2362,15 +2362,21 @@ fn report_pass(
             Layer::Draft(_) => "draft",
         };
         let census = |device: i32| {
-            rt.moe_cache.devices.get(&device).map_or((0, 0), |c| {
+            rt.moe_cache.devices.get(&device).map_or((0, 0, 0), |c| {
                 let full = c.slots.keys().filter(|k| k.2 == SlotFormat::Full).count();
-                (full, c.slots.len() - full)
+                // Resident drafter slots: their misses compete with the target's.
+                let draft = c
+                    .slots
+                    .keys()
+                    .filter(|k| k.2 == SlotFormat::Full && matches!(k.0, Layer::Draft(_)))
+                    .count();
+                (full, c.slots.len() - full, draft)
             })
         };
-        let (full, shards) = census(rt.device);
-        let (peer_full, peer_shards) = census(rt.peer_device());
+        let (full, shards, draft) = census(rt.device);
+        let (peer_full, peer_shards, peer_draft) = census(rt.peer_device());
         let m = &rt.moe_cache.metrics;
-        eprintln!("moe pass={kind} rows={batch} routes={} unique_layer_experts={} expert_uploads={} expert_h2d_bytes={} capacity_queries={} full_slots={full} rank_slots={shards} peer_full_slots={peer_full} peer_rank_slots={peer_shards}",
+        eprintln!("moe pass={kind} rows={batch} routes={} unique_layer_experts={} expert_uploads={} expert_h2d_bytes={} capacity_queries={} full_slots={full} rank_slots={shards} peer_full_slots={peer_full} peer_rank_slots={peer_shards} draft_slots={draft} peer_draft_slots={peer_draft}",
                   m.routes, m.unique, m.uploads, m.uploads * SLOT_BYTES, m.capacity_queries);
     }
 }
@@ -2563,11 +2569,37 @@ pub(crate) fn load_hot_set(rt: &mut Runtime) -> Result<()> {
     }
     // `DS4_PIN_DRAFTS=1`: also pin the drafter's experts (3 stages x 128,
     // 5 GiB) on both devices; otherwise the LFU remainder holds them as before.
-    let pin_drafts = std::env::var("DS4_PIN_DRAFTS").as_deref() == Ok("1");
-    for &device in devices.iter().filter(|_| pin_drafts) {
+    // `DS4_PIN_DRAFTS=owner`: pin each drafter expert only where the draft
+    // layers compute it: all 384 on layer 39's device; with
+    // `DS4_EXPERT_PARALLEL_DRAFT=1` the owner's share there and the rest on
+    // the peer (`primary_has`); both devices in full with `DS4_HOMES=2`.
+    // Residency only: the arithmetic is unchanged.
+    // Entries: (device, Some(on_primary share) or None for every expert).
+    let draft_devices: Vec<(i32, Option<bool>)> =
+        match std::env::var("DS4_PIN_DRAFTS").as_deref() {
+            Ok("1") => devices.iter().map(|&d| (d, None)).collect(),
+            Ok("owner") if crate::runtime::Runtime::homes() == 2 => {
+                devices.iter().map(|&d| (d, None)).collect()
+            }
+            Ok("owner") => {
+                let current = rt.device;
+                rt.layer(39)?;
+                let owner = rt.device;
+                let peer = rt.peer_device();
+                rt.device = current;
+                let cache = rt.moe_cache.device(owner)?;
+                if cache.parallel && cache.parallel_draft {
+                    vec![(owner, Some(true)), (peer, Some(false))]
+                } else {
+                    vec![(owner, None)]
+                }
+            }
+            _ => Vec::new(),
+        };
+    for &(device, share) in &draft_devices {
         cuda(unsafe { cudaSetDevice(device) })?;
         for stage in 0..3 {
-            for expert in 0..DRAFT_EXPERTS {
+            for expert in (0..DRAFT_EXPERTS).filter(|&e| share.is_none_or(|p| on_primary(e) == p)) {
                 let key = Key(Layer::Draft(stage), expert, SlotFormat::Full);
                 let cache = rt.moe_cache.device(device)?;
                 if cache.slots.contains_key(&key) {

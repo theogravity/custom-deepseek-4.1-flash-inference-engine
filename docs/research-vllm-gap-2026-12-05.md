@@ -94,7 +94,9 @@ at 25k) and slower prefill.
    mirroring KV. Expected 15–25 % at 400k, some gain at 25k. Needs the item 3 groundwork first.
 5. **Session-aware drafter policy** (1–2 days): accept-rate-driven choice between code-tuned and
    released drafter weights per session would raise tokens per step on prose. Cost caveat: the
-   drafter's 384 experts are pinned on both devices (~4.9 GB per device); holding two drafters
+   drafter's 384 experts (~4.8 GiB) are not pinned in production (correction 2026-12-05: `DS4_HOT_PIN`
+   pins backbone experts only; see `drafter-host-time-2026-12-05.md`), the LFU holds them on the
+   drafting GPU and they already miss at 404k; holding two drafters
    costs expert-cache room, which this regime cannot spare (see §2). Only viable if item 1 shows
    acceptance is the bulk of the essay gap and a shared-expert layout can be found.
 6. **vLLM's layout (rank shards everywhere, TP decode experts)**: the one change that removes the

@@ -1759,16 +1759,7 @@ impl Runtime {
         Ok(m.ptr.cast_const())
     }
     pub(crate) fn token_ids(&self, ids: &Dev) -> Result<Vec<u32>> {
-        self.to_host(ids)?
-            .into_iter()
-            .map(|x| {
-                ensure!(
-                    (0.0..129280.0).contains(&x),
-                    "invalid or nonfinite logits during token selection"
-                );
-                Ok(x as u32)
-            })
-            .collect()
+        crate::draft::confidence::ids_from_host(&self.to_host(ids)?)
     }
     pub fn sample(
         &mut self,
@@ -1822,25 +1813,51 @@ impl Runtime {
                 && logits.device() == self.device,
             "invalid Markov input"
         );
+        let mut tmp = self.buffer(Self::MARKOV_SCRATCH)?;
+        let mut ids = self.buffer(rows)?;
+        unsafe { self.markov_into(logits.as_ptr(), tmp.as_mut_ptr(), ids.as_mut_ptr(), seed, rows)? };
+        Ok(ids)
+    }
+    /// Floats of Markov scratch one chain needs (rewritten at every position).
+    pub(crate) const MARKOV_SCRATCH: usize = 129280usize.div_ceil(64) * 2;
+    /// Enqueue the greedy Markov chain of `rows` positions from `logits`
+    /// (`rows` x vocabulary floats) into `ids` (`rows` floats), using
+    /// `scratch` (`MARKOV_SCRATCH` floats). Nothing is read back.
+    ///
+    /// # Safety
+    /// All three pointers must address live device memory of at least those
+    /// sizes on the current device, valid until the launches complete
+    /// (stream-ordered frees of pooled buffers satisfy this).
+    pub(crate) unsafe fn markov_into(
+        &mut self,
+        logits: *const f32,
+        scratch: *mut f32,
+        ids: *mut f32,
+        seed: u32,
+        rows: usize,
+    ) -> Result<()> {
+        const VOCAB: usize = 129280;
+        ensure!(
+            seed < VOCAB as u32 && (1..=16).contains(&rows),
+            "invalid Markov input"
+        );
         let emb = self.raw_bf16("mtp.2.markov_head.embed.weight", VOCAB, 256)?;
         let head = self.raw_bf16("mtp.2.markov_head.head.weight", VOCAB, 256)?;
-        let mut tmp = self.buffer(VOCAB.div_ceil(64) * 2)?;
-        let mut ids = self.buffer(rows)?;
         let e = unsafe {
             ds4_markov(
                 self.device,
                 emb,
                 head,
-                logits.as_ptr(),
-                tmp.as_mut_ptr(),
-                ids.as_mut_ptr(),
+                logits,
+                scratch,
+                ids,
                 seed as i32,
                 rows as i32,
                 VOCAB as i32,
             )
         };
         ensure!(e == 0, "CUDA Markov selection failed ({e})");
-        Ok(ids)
+        Ok(())
     }
     /// `markov` plus the runner-up token at the first step (`DS4_TREE_PROBE`);
     /// the chain is identical to `markov`'s.
