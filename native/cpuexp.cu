@@ -119,7 +119,7 @@ PublishedJob pending_job;
 
 [[noreturn]] void mailbox_fatal(const char *operation, int status) {
     std::fprintf(stderr, "CPU expert mailbox could not %s (status=%d); terminating worker\n", operation, status);
-    std::_Exit(EXIT_FAILURE);
+    ds_release_trace_exit(__FILE__, __LINE__);
 }
 
 void acknowledge_job(int slot) {
@@ -553,7 +553,7 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
         if (drained != cudaSuccess) {
             std::fprintf(stderr, "CPU expert publisher on device %d could not retire its activation reader "
                          "(join=%d, synchronize=%d); terminating worker\n", device, int(rc), int(drained));
-            std::_Exit(EXIT_FAILURE);
+            ds_release_trace_exit(__FILE__, __LINE__);
         }
     }
     pending_job = {slot, device, side};

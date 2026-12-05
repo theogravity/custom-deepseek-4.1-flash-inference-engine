@@ -1,0 +1,251 @@
+diff --git a/build.rs b/build.rs
+index d37fe9a..bda47e4 100644
+--- a/build.rs
++++ b/build.rs
+@@ -103,6 +103,8 @@ fn main() {
+         assert!(
+             Command::new(cuda.join("bin/nvcc"))
+                 .args(["-std=c++17", "-O3", &target, "-Xcompiler", "-fPIC", "-c"])
++                // Record every native device allocation and release (see release_trace.cuh).
++                .args(["-include", "native/release_trace.cuh"])
+                 .args(
+                     if matches!(
+                         path.file_name().and_then(|x| x.to_str()),
+diff --git a/native/attention.cu b/native/attention.cu
+index ad4fa8c..38ad4d9 100644
+--- a/native/attention.cu
++++ b/native/attention.cu
+@@ -749,10 +749,10 @@ extern "C" void ds4_attn_drain_pair(int owner, int peer) {
+         if (rc == cudaSuccess) rc = cudaDeviceSynchronize();
+         if (rc != cudaSuccess) {
+             std::fprintf(stderr, "Unable to retire attention on device %d (status=%d)\n", dev, int(rc));
+-            std::_Exit(EXIT_FAILURE);
++            ds_release_trace_exit(__FILE__, __LINE__);
+         }
+     }
+-    if (cudaSetDevice(owner) != cudaSuccess) std::_Exit(EXIT_FAILURE);
++    if (cudaSetDevice(owner) != cudaSuccess) ds_release_trace_exit(__FILE__, __LINE__);
+ }
+ extern "C" int ds4_attn_flash_peer_rot(int dev, void *scratch, int peer, void *peer_scratch,
+         int pos, int batch, int compressed_rows, const int *picks, int *peer_picks, int width,
+diff --git a/native/cpuexp.cu b/native/cpuexp.cu
+index cacb899..6928ad3 100644
+--- a/native/cpuexp.cu
++++ b/native/cpuexp.cu
+@@ -119,7 +119,7 @@ PublishedJob pending_job;
+ 
+ [[noreturn]] void mailbox_fatal(const char *operation, int status) {
+     std::fprintf(stderr, "CPU expert mailbox could not %s (status=%d); terminating worker\n", operation, status);
+-    std::_Exit(EXIT_FAILURE);
++    ds_release_trace_exit(__FILE__, __LINE__);
+ }
+ 
+ void acknowledge_job(int slot) {
+@@ -553,7 +553,7 @@ extern "C" int ds_cpuexp_publish_dev(int slot, const float *packed, int batch, i
+         if (drained != cudaSuccess) {
+             std::fprintf(stderr, "CPU expert publisher on device %d could not retire its activation reader "
+                          "(join=%d, synchronize=%d); terminating worker\n", device, int(rc), int(drained));
+-            std::_Exit(EXIT_FAILURE);
++            ds_release_trace_exit(__FILE__, __LINE__);
+         }
+     }
+     pending_job = {slot, device, side};
+diff --git a/native/dense.cu b/native/dense.cu
+index 5054a15..53d5e42 100644
+--- a/native/dense.cu
++++ b/native/dense.cu
+@@ -139,7 +139,7 @@ void require_retirement(cudaError_t status, const char *where) {
+   if (status != cudaSuccess) {
+     std::fprintf(stderr, "Could not retire plain CUDA memory (%s, error %d); terminating worker\n",
+                  where, int(status));
+-    std::_Exit(EXIT_FAILURE);
++    ds_release_trace_exit(__FILE__, __LINE__);
+   }
+ }
+ int device_count() {
+@@ -803,3 +803,15 @@ extern "C" int ds_gemm(Context *c, const void *w, const float *x, float *y,
+ 
+ extern "C" void ds_dense_y_bf16_once(Context *c) { if (c) c->y_bf16 = true; }
+ extern "C" void ds_dense_x_bf16_once(Context *c) { if (c) c->x_bf16 = true; }
++
++// Print the release trace on demand (tests, future signal handlers).
++extern "C" void ds_release_trace_dump_now(const char *why) { ds_trace::dump(why ? why : "requested", __FILE__, __LINE__); }
++// Rust-side allocations and releases, recorded under the caller's tag.
++extern "C" int ds_trace_cuda_malloc(void **ptr, size_t bytes, const char *tag) {
++    return int(ds_trace_cudaMalloc(ptr, bytes, tag, 0));
++}
++extern "C" int ds_trace_cuda_free(void *ptr, const char *tag) { return int(ds_trace_cudaFree(ptr, tag, 0)); }
++extern "C" int ds_trace_cuda_host_alloc(void **ptr, size_t bytes, unsigned flags, const char *tag) {
++    return int(ds_trace_cudaHostAlloc(ptr, bytes, flags, tag, 0));
++}
++extern "C" int ds_trace_cuda_free_host(void *ptr, const char *tag) { return int(ds_trace_cudaFreeHost(ptr, tag, 0)); }
+diff --git a/native/moe.cu b/native/moe.cu
+index 1a02678..d64213c 100644
+--- a/native/moe.cu
++++ b/native/moe.cu
+@@ -1529,7 +1529,7 @@ struct UnjoinedTransfer {
+         auto rc = cudaStreamSynchronize(stream);
+         if (rc != cudaSuccess) {
+             std::fprintf(stderr, "Could not retire peer transfer (%d); terminating worker\n", int(rc));
+-            std::_Exit(EXIT_FAILURE);
++            ds_release_trace_exit(__FILE__, __LINE__);
+         }
+     }
+     void joined() { stream = nullptr; }
+@@ -1737,7 +1737,7 @@ extern "C" void ds_moe_deferred_cancel(int dev) {
+     if (rc != cudaSuccess) {
+         std::fprintf(stderr, "Deferred MoE finish on device %d could not retire transfers (%d); terminating worker\n",
+                      dev, int(rc));
+-        std::_Exit(EXIT_FAILURE);
++        ds_release_trace_exit(__FILE__, __LINE__);
+     }
+ }
+ static int launch_finish_slice(const DeferredFinish &d, int k) {
+@@ -1946,7 +1946,7 @@ extern "C" int ds_moe_peer_end(PeerEvents *p) {
+         if (drain == cudaSuccess) drain = cudaSetDevice(p->primary);
+         if (drain != cudaSuccess) {
+             std::fprintf(stderr, "Could not retire peer work (%d); terminating worker\n", int(drain));
+-            std::_Exit(EXIT_FAILURE);
++            ds_release_trace_exit(__FILE__, __LINE__);
+         }
+     }
+     return int(status);
+diff --git a/native/pool_lifetime.cuh b/native/pool_lifetime.cuh
+index c4e8f91..815192b 100644
+--- a/native/pool_lifetime.cuh
++++ b/native/pool_lifetime.cuh
+@@ -161,7 +161,7 @@ void ds_pool_free_batch(int device, void *const *ptrs, size_t count) {
+     if (rc != cudaSuccess) {
+         remember_failure(rc, "current device");
+         std::fprintf(stderr, "Could not retire pooled CUDA memory (error %d); terminating worker\n", int(rc));
+-        std::_Exit(EXIT_FAILURE);
++        ds_release_trace_exit(__FILE__, __LINE__);
+     }
+     cudaStream_t retire = nullptr;
+     rc = join_readers(device, &retire);
+@@ -173,7 +173,7 @@ void ds_pool_free_batch(int device, void *const *ptrs, size_t count) {
+     if (rc == cudaSuccess) rc = restore;
+     if (rc != cudaSuccess) {
+         std::fprintf(stderr, "Could not retire pooled CUDA memory batch (error %d); terminating worker\n", int(rc));
+-        std::_Exit(EXIT_FAILURE);
++        ds_release_trace_exit(__FILE__, __LINE__);
+     }
+ }
+ void ds_pool_free(int device, void *ptr) {
+diff --git a/native/recipe_prefill.cu b/native/recipe_prefill.cu
+index 0f77c09..4ef4054 100644
+--- a/native/recipe_prefill.cu
++++ b/native/recipe_prefill.cu
+@@ -126,7 +126,7 @@ struct PendingRecipeWork {
+         auto rc = cudaStreamSynchronize(stream);
+         if (rc != cudaSuccess) {
+             std::fprintf(stderr, "Could not retire %s (%d); terminating worker\n", operation, int(rc));
+-            std::_Exit(EXIT_FAILURE);
++            ds_release_trace_exit(__FILE__, __LINE__);
+         }
+     }
+ };
+diff --git a/src/moe.rs b/src/moe.rs
+index fe303d9..c5f1808 100644
+--- a/src/moe.rs
++++ b/src/moe.rs
+@@ -89,7 +89,7 @@ unsafe extern "C" {
+     fn cudaGetDevice(device: *mut i32) -> i32;
+     fn cudaPeekAtLastError() -> i32;
+     fn cudaGetLastError() -> i32;
+-    fn cudaMalloc(slot: *mut *mut c_void, bytes: usize) -> i32;
++    fn ds_trace_cuda_malloc(slot: *mut *mut c_void, bytes: usize, tag: *const std::ffi::c_char) -> i32;
+     fn ds_moe_upload_parts(slot: *mut c_void, parts: *const *const c_void, coalesce: i32) -> i32;
+     fn ds_moe_free_full_uploads(device: i32, uploads: *mut c_void);
+     fn ds_cold_alloc(bytes: usize, ptr: *mut *mut c_void) -> i32;
+@@ -1388,7 +1388,7 @@ impl DeviceCache {
+         }
+         let mut raw = ptr::null_mut();
+         self.allocation("kernel-scratch", bytes, group_start, || unsafe {
+-            cudaMalloc(&mut raw, bytes)
++            ds_trace_cuda_malloc(&mut raw, bytes, c"src/moe.rs:kernel-scratch".as_ptr())
+         })?;
+         self.scratch = raw as usize;
+         self.scratch_bytes = bytes;
+diff --git a/src/moe/scratch_preflight.rs b/src/moe/scratch_preflight.rs
+index 4dcb217..259463a 100644
+--- a/src/moe/scratch_preflight.rs
++++ b/src/moe/scratch_preflight.rs
+@@ -6,7 +6,7 @@ use std::{ffi::c_void, sync::Mutex, time::Instant};
+ 
+ unsafe extern "C" {
+     fn cudaMemGetInfo(free: *mut usize, total: *mut usize) -> i32;
+-    fn cudaFree(ptr: *mut c_void) -> i32;
++    fn ds_trace_cuda_free(ptr: *mut c_void, tag: *const std::ffi::c_char) -> i32;
+ }
+ 
+ fn on_device<T>(device: i32, run: impl FnOnce() -> Result<T>) -> Result<T> {
+@@ -130,7 +130,7 @@ impl MoeCache {
+                         || drained_physical_free(device, &self.execution_devices),
+                         |missing| {
+                             idle.reclaim_drained_plain(missing, |ptr| {
+-                                cuda(unsafe { cudaFree(ptr) })
++                                cuda(unsafe { ds_trace_cuda_free(ptr, c"src/moe/scratch_preflight.rs:drained-plain".as_ptr()) })
+                             })
+                         },
+                         || {
+@@ -143,7 +143,7 @@ impl MoeCache {
+                             let (ptr, size) = cache.remove_victim(victim)?;
+                             // cudaFree accepts mallocAsync slots after all users have
+                             // finished. The next drain trims backing pages to the driver.
+-                            cuda(unsafe { cudaFree(ptr as *mut c_void) })?;
++                            cuda(unsafe { ds_trace_cuda_free(ptr as *mut c_void, c"src/moe/scratch_preflight.rs:evicted-slot".as_ptr()) })?;
+                             Ok(Some(size))
+                         },
+                     )
+diff --git a/src/moe/tp2.rs b/src/moe/tp2.rs
+index 8b6b18e..5b95909 100644
+--- a/src/moe/tp2.rs
++++ b/src/moe/tp2.rs
+@@ -122,8 +122,9 @@ unsafe extern "C" {
+         bounce: *mut f32,
+         count: usize,
+     ) -> i32;
+-    fn cudaHostAlloc(host: *mut *mut c_void, bytes: usize, flags: u32) -> i32;
+-    fn cudaFreeHost(host: *mut c_void) -> i32;
++    fn ds_trace_cuda_host_alloc(host: *mut *mut c_void, bytes: usize, flags: u32, tag: *const std::ffi::c_char) -> i32;
++    fn ds_trace_cuda_free_host(host: *mut c_void, tag: *const std::ffi::c_char) -> i32;
++    fn ds_trace_cuda_malloc(ptr: *mut *mut c_void, bytes: usize, tag: *const std::ffi::c_char) -> i32;
+     fn cudaStreamSynchronize(stream: *mut c_void) -> i32;
+ }
+ 
+@@ -320,7 +321,7 @@ impl Workspace {
+             ds_moe_free(device, self.io as *mut c_void);
+             ds_moe_free(device, self.receive as *mut c_void);
+             if self.bounce != 0 {
+-                cudaFreeHost(self.bounce as *mut c_void);
++                ds_trace_cuda_free_host(self.bounce as *mut c_void, c"src/moe/tp2.rs:bounce".as_ptr());
+             }
+         }
+     }
+@@ -349,7 +350,7 @@ impl DeviceCache {
+             self.rank_workspace.io_bytes = 0;
+             let mut io = ptr::null_mut();
+             self.allocation("rank-io", bytes, self.clock, || unsafe {
+-                cudaMalloc(&mut io, bytes)
++                ds_trace_cuda_malloc(&mut io, bytes, c"src/moe/tp2.rs:rank-io".as_ptr())
+             })?;
+             self.rank_workspace.io = io as usize;
+             self.rank_workspace.io_bytes = bytes;
+@@ -362,14 +363,14 @@ impl DeviceCache {
+         if self.rank_workspace.bounce == 0 {
+             let mut bounce = ptr::null_mut();
+             // cudaHostAllocPortable: both contexts DMA to/from this host page.
+-            cuda(unsafe { cudaHostAlloc(&mut bounce, COPY_FLOATS * size_of::<f32>(), 1) })?;
++            cuda(unsafe { ds_trace_cuda_host_alloc(&mut bounce, COPY_FLOATS * size_of::<f32>(), 1, c"src/moe/tp2.rs:bounce".as_ptr()) })?;
+             self.rank_workspace.bounce = bounce as usize;
+         }
+         if self.rank_workspace.receive == 0 {
+             let mut receive = ptr::null_mut();
+             let bytes = COPY_FLOATS * size_of::<f32>();
+             self.allocation("rank-receive", bytes, self.clock, || unsafe {
+-                cudaMalloc(&mut receive, bytes)
++                ds_trace_cuda_malloc(&mut receive, bytes, c"src/moe/tp2.rs:rank-receive".as_ptr())
+             })?;
+             self.rank_workspace.receive = receive as usize;
+         }

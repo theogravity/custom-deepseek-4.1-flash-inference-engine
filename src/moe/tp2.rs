@@ -122,8 +122,9 @@ unsafe extern "C" {
         bounce: *mut f32,
         count: usize,
     ) -> i32;
-    fn cudaHostAlloc(host: *mut *mut c_void, bytes: usize, flags: u32) -> i32;
-    fn cudaFreeHost(host: *mut c_void) -> i32;
+    fn ds_trace_cuda_host_alloc(host: *mut *mut c_void, bytes: usize, flags: u32, tag: *const std::ffi::c_char) -> i32;
+    fn ds_trace_cuda_free_host(host: *mut c_void, tag: *const std::ffi::c_char) -> i32;
+    fn ds_trace_cuda_malloc(ptr: *mut *mut c_void, bytes: usize, tag: *const std::ffi::c_char) -> i32;
     fn cudaStreamSynchronize(stream: *mut c_void) -> i32;
 }
 
@@ -320,7 +321,7 @@ impl Workspace {
             ds_moe_free(device, self.io as *mut c_void);
             ds_moe_free(device, self.receive as *mut c_void);
             if self.bounce != 0 {
-                cudaFreeHost(self.bounce as *mut c_void);
+                ds_trace_cuda_free_host(self.bounce as *mut c_void, c"src/moe/tp2.rs:bounce".as_ptr());
             }
         }
     }
@@ -349,7 +350,7 @@ impl DeviceCache {
             self.rank_workspace.io_bytes = 0;
             let mut io = ptr::null_mut();
             self.allocation("rank-io", bytes, self.clock, || unsafe {
-                cudaMalloc(&mut io, bytes)
+                ds_trace_cuda_malloc(&mut io, bytes, c"src/moe/tp2.rs:rank-io".as_ptr())
             })?;
             self.rank_workspace.io = io as usize;
             self.rank_workspace.io_bytes = bytes;
@@ -362,14 +363,14 @@ impl DeviceCache {
         if self.rank_workspace.bounce == 0 {
             let mut bounce = ptr::null_mut();
             // cudaHostAllocPortable: both contexts DMA to/from this host page.
-            cuda(unsafe { cudaHostAlloc(&mut bounce, COPY_FLOATS * size_of::<f32>(), 1) })?;
+            cuda(unsafe { ds_trace_cuda_host_alloc(&mut bounce, COPY_FLOATS * size_of::<f32>(), 1, c"src/moe/tp2.rs:bounce".as_ptr()) })?;
             self.rank_workspace.bounce = bounce as usize;
         }
         if self.rank_workspace.receive == 0 {
             let mut receive = ptr::null_mut();
             let bytes = COPY_FLOATS * size_of::<f32>();
             self.allocation("rank-receive", bytes, self.clock, || unsafe {
-                cudaMalloc(&mut receive, bytes)
+                ds_trace_cuda_malloc(&mut receive, bytes, c"src/moe/tp2.rs:rank-receive".as_ptr())
             })?;
             self.rank_workspace.receive = receive as usize;
         }

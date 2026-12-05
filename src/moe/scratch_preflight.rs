@@ -6,7 +6,7 @@ use std::{ffi::c_void, sync::Mutex, time::Instant};
 
 unsafe extern "C" {
     fn cudaMemGetInfo(free: *mut usize, total: *mut usize) -> i32;
-    fn cudaFree(ptr: *mut c_void) -> i32;
+    fn ds_trace_cuda_free(ptr: *mut c_void, tag: *const std::ffi::c_char) -> i32;
 }
 
 fn on_device<T>(device: i32, run: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -130,7 +130,7 @@ impl MoeCache {
                         || drained_physical_free(device, &self.execution_devices),
                         |missing| {
                             idle.reclaim_drained_plain(missing, |ptr| {
-                                cuda(unsafe { cudaFree(ptr) })
+                                cuda(unsafe { ds_trace_cuda_free(ptr, c"src/moe/scratch_preflight.rs:drained-plain".as_ptr()) })
                             })
                         },
                         || {
@@ -143,7 +143,7 @@ impl MoeCache {
                             let (ptr, size) = cache.remove_victim(victim)?;
                             // cudaFree accepts mallocAsync slots after all users have
                             // finished. The next drain trims backing pages to the driver.
-                            cuda(unsafe { cudaFree(ptr as *mut c_void) })?;
+                            cuda(unsafe { ds_trace_cuda_free(ptr as *mut c_void, c"src/moe/scratch_preflight.rs:evicted-slot".as_ptr()) })?;
                             Ok(Some(size))
                         },
                     )

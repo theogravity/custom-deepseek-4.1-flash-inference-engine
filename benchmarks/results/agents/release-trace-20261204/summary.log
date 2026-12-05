@@ -1,0 +1,40 @@
+21:05:21 attempt label=prod-1 arm=prod xid_before=4
+21:10:31 prod-1 prime=214.45784647099208s client_rc=0 new_xids=0 trace_dump=0
+21:10:32 attempt label=prod-2 arm=prod xid_before=4
+21:15:16 prod-2 prime=nones client_rc=1 new_xids=1 trace_dump=1
+fault or client error: stopping
+21:15:16 trace loop done
+21:21:08 attempt label=v2-prod-1 arm=prod xid_before=5
+21:26:15 v2-prod-1 prime=214.75879383200663s client_rc=0 new_xids=0 trace_dump=0
+21:26:15 attempt label=v2-prod-2 arm=prod xid_before=5
+21:31:23 v2-prod-2 prime=215.48852069300483s client_rc=0 new_xids=0 trace_dump=0
+21:31:23 attempt label=v2-prod-3 arm=prod xid_before=5
+21:36:29 v2-prod-3 prime=214.34011148498394s client_rc=0 new_xids=0 trace_dump=0
+21:36:29 attempt label=v2-prod-4 arm=prod xid_before=5
+21:41:36 v2-prod-4 prime=214.89982330301427s client_rc=0 new_xids=0 trace_dump=0
+21:41:36 attempt label=v2-hr512-1 arm=hr512 xid_before=5
+21:46:43 v2-hr512-1 prime=215.0775525009958s client_rc=0 new_xids=0 trace_dump=0
+21:46:43 attempt label=v2-hr512-2 arm=hr512 xid_before=5
+21:51:49 v2-hr512-2 prime=215.09658382998896s client_rc=0 new_xids=0 trace_dump=0
+21:51:50 attempt label=v2-hr512-3 arm=hr512 xid_before=5
+21:56:56 v2-hr512-3 prime=214.7474038239743s client_rc=0 new_xids=0 trace_dump=0
+21:56:57 attempt label=v2-hr512-4 arm=hr512 xid_before=5
+22:02:03 v2-hr512-4 prime=214.69881214399356s client_rc=0 new_xids=0 trace_dump=0
+22:02:03 trace loop done
+22:03:31 attempt label=v3-prod-1 arm=prod xid_before=5
+22:08:43 v3-prod-1 prime=215.2994382129982s client_rc=0 new_xids=0 trace_dump=0
+22:08:43 attempt label=v3-prod-2 arm=prod xid_before=5
+22:13:50 v3-prod-2 prime=214.5423909590172s client_rc=0 new_xids=0 trace_dump=0
+22:13:50 attempt label=v3-prod-3 arm=prod xid_before=5
+22:18:57 v3-prod-3 prime=215.21565032500075s client_rc=0 new_xids=0 trace_dump=0
+22:18:57 attempt label=v3-prod-4 arm=prod xid_before=5
+22:24:04 v3-prod-4 prime=215.08424257099978s client_rc=0 new_xids=0 trace_dump=0
+22:24:04 attempt label=v3-prod-5 arm=prod xid_before=5
+22:29:11 v3-prod-5 prime=215.10321958802524s client_rc=0 new_xids=0 trace_dump=0
+22:29:11 attempt label=v3-prod-6 arm=prod xid_before=5
+22:34:18 v3-prod-6 prime=214.93055018701125s client_rc=0 new_xids=0 trace_dump=0
+22:34:18 attempt label=v3-prod-7 arm=prod xid_before=5
+22:39:24 v3-prod-7 prime=213.76072282899986s client_rc=0 new_xids=0 trace_dump=0
+22:39:24 attempt label=v3-prod-8 arm=prod xid_before=5
+22:44:31 v3-prod-8 prime=214.8649943030032s client_rc=0 new_xids=0 trace_dump=0
+22:44:31 trace loop done

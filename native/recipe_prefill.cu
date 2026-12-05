@@ -126,7 +126,7 @@ struct PendingRecipeWork {
         auto rc = cudaStreamSynchronize(stream);
         if (rc != cudaSuccess) {
             std::fprintf(stderr, "Could not retire %s (%d); terminating worker\n", operation, int(rc));
-            std::_Exit(EXIT_FAILURE);
+            ds_release_trace_exit(__FILE__, __LINE__);
         }
     }
 };

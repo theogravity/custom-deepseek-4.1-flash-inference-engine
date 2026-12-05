@@ -161,7 +161,7 @@ void ds_pool_free_batch(int device, void *const *ptrs, size_t count) {
     if (rc != cudaSuccess) {
         remember_failure(rc, "current device");
         std::fprintf(stderr, "Could not retire pooled CUDA memory (error %d); terminating worker\n", int(rc));
-        std::_Exit(EXIT_FAILURE);
+        ds_release_trace_exit(__FILE__, __LINE__);
     }
     cudaStream_t retire = nullptr;
     rc = join_readers(device, &retire);
@@ -173,7 +173,7 @@ void ds_pool_free_batch(int device, void *const *ptrs, size_t count) {
     if (rc == cudaSuccess) rc = restore;
     if (rc != cudaSuccess) {
         std::fprintf(stderr, "Could not retire pooled CUDA memory batch (error %d); terminating worker\n", int(rc));
-        std::_Exit(EXIT_FAILURE);
+        ds_release_trace_exit(__FILE__, __LINE__);
     }
 }
 void ds_pool_free(int device, void *ptr) {

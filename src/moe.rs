@@ -89,7 +89,7 @@ unsafe extern "C" {
     fn cudaGetDevice(device: *mut i32) -> i32;
     fn cudaPeekAtLastError() -> i32;
     fn cudaGetLastError() -> i32;
-    fn cudaMalloc(slot: *mut *mut c_void, bytes: usize) -> i32;
+    fn ds_trace_cuda_malloc(slot: *mut *mut c_void, bytes: usize, tag: *const std::ffi::c_char) -> i32;
     fn ds_moe_upload_parts(slot: *mut c_void, parts: *const *const c_void, coalesce: i32) -> i32;
     fn ds_moe_free_full_uploads(device: i32, uploads: *mut c_void);
     fn ds_cold_alloc(bytes: usize, ptr: *mut *mut c_void) -> i32;
@@ -1388,7 +1388,7 @@ impl DeviceCache {
         }
         let mut raw = ptr::null_mut();
         self.allocation("kernel-scratch", bytes, group_start, || unsafe {
-            cudaMalloc(&mut raw, bytes)
+            ds_trace_cuda_malloc(&mut raw, bytes, c"src/moe.rs:kernel-scratch".as_ptr())
         })?;
         self.scratch = raw as usize;
         self.scratch_bytes = bytes;

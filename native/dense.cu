@@ -139,7 +139,7 @@ void require_retirement(cudaError_t status, const char *where) {
   if (status != cudaSuccess) {
     std::fprintf(stderr, "Could not retire plain CUDA memory (%s, error %d); terminating worker\n",
                  where, int(status));
-    std::_Exit(EXIT_FAILURE);
+    ds_release_trace_exit(__FILE__, __LINE__);
   }
 }
 int device_count() {
@@ -803,3 +803,15 @@ extern "C" int ds_gemm(Context *c, const void *w, const float *x, float *y,
 
 extern "C" void ds_dense_y_bf16_once(Context *c) { if (c) c->y_bf16 = true; }
 extern "C" void ds_dense_x_bf16_once(Context *c) { if (c) c->x_bf16 = true; }
+
+// Print the release trace on demand (tests, future signal handlers).
+extern "C" void ds_release_trace_dump_now(const char *why) { ds_trace::dump(why ? why : "requested", __FILE__, __LINE__); }
+// Rust-side allocations and releases, recorded under the caller's tag.
+extern "C" int ds_trace_cuda_malloc(void **ptr, size_t bytes, const char *tag) {
+    return int(ds_trace_cudaMalloc(ptr, bytes, tag, 0));
+}
+extern "C" int ds_trace_cuda_free(void *ptr, const char *tag) { return int(ds_trace_cudaFree(ptr, tag, 0)); }
+extern "C" int ds_trace_cuda_host_alloc(void **ptr, size_t bytes, unsigned flags, const char *tag) {
+    return int(ds_trace_cudaHostAlloc(ptr, bytes, flags, tag, 0));
+}
+extern "C" int ds_trace_cuda_free_host(void *ptr, const char *tag) { return int(ds_trace_cudaFreeHost(ptr, tag, 0)); }

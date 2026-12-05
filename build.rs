@@ -103,6 +103,8 @@ fn main() {
         assert!(
             Command::new(cuda.join("bin/nvcc"))
                 .args(["-std=c++17", "-O3", &target, "-Xcompiler", "-fPIC", "-c"])
+                // Record every native device allocation and release (see release_trace.cuh).
+                .args(["-include", "native/release_trace.cuh"])
                 .args(
                     if matches!(
                         path.file_name().and_then(|x| x.to_str()),

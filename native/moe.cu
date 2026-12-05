@@ -1529,7 +1529,7 @@ struct UnjoinedTransfer {
         auto rc = cudaStreamSynchronize(stream);
         if (rc != cudaSuccess) {
             std::fprintf(stderr, "Could not retire peer transfer (%d); terminating worker\n", int(rc));
-            std::_Exit(EXIT_FAILURE);
+            ds_release_trace_exit(__FILE__, __LINE__);
         }
     }
     void joined() { stream = nullptr; }
@@ -1737,7 +1737,7 @@ extern "C" void ds_moe_deferred_cancel(int dev) {
     if (rc != cudaSuccess) {
         std::fprintf(stderr, "Deferred MoE finish on device %d could not retire transfers (%d); terminating worker\n",
                      dev, int(rc));
-        std::_Exit(EXIT_FAILURE);
+        ds_release_trace_exit(__FILE__, __LINE__);
     }
 }
 static int launch_finish_slice(const DeferredFinish &d, int k) {
@@ -1946,7 +1946,7 @@ extern "C" int ds_moe_peer_end(PeerEvents *p) {
         if (drain == cudaSuccess) drain = cudaSetDevice(p->primary);
         if (drain != cudaSuccess) {
             std::fprintf(stderr, "Could not retire peer work (%d); terminating worker\n", int(drain));
-            std::_Exit(EXIT_FAILURE);
+            ds_release_trace_exit(__FILE__, __LINE__);
         }
     }
     return int(status);

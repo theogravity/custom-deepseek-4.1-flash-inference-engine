@@ -749,10 +749,10 @@ extern "C" void ds4_attn_drain_pair(int owner, int peer) {
         if (rc == cudaSuccess) rc = cudaDeviceSynchronize();
         if (rc != cudaSuccess) {
             std::fprintf(stderr, "Unable to retire attention on device %d (status=%d)\n", dev, int(rc));
-            std::_Exit(EXIT_FAILURE);
+            ds_release_trace_exit(__FILE__, __LINE__);
         }
     }
-    if (cudaSetDevice(owner) != cudaSuccess) std::_Exit(EXIT_FAILURE);
+    if (cudaSetDevice(owner) != cudaSuccess) ds_release_trace_exit(__FILE__, __LINE__);
 }
 extern "C" int ds4_attn_flash_peer_rot(int dev, void *scratch, int peer, void *peer_scratch,
         int pos, int batch, int compressed_rows, const int *picks, int *peer_picks, int width,
