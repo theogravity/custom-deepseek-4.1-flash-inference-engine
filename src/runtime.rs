@@ -157,6 +157,7 @@ extern "C" {
     fn ds_scratch_query(event: *mut c_void, ready: *mut bool) -> c_int;
     fn ds_scratch_destroy(event: *mut c_void);
     fn ds_free(device: c_int, ptr: *mut c_void);
+    fn ds_free_batch(device: c_int, ptrs: *const *mut c_void, count: usize, wait: usize);
     fn ds_free_collect(device: c_int, force: c_int);
     fn ds_dense_error() -> *const c_char;
     fn ds_set_device(device: c_int) -> c_int;
@@ -181,6 +182,18 @@ fn dev_free(device: c_int, ptr: *mut c_void) {
         return fake_cuda::free(ptr);
     }
     unsafe { ds_free(device, ptr) }
+}
+// `DS4_FREE_BATCH=1`: retire several plain buffers of one device behind one
+// all-stream fence (`ds_free_batch`); otherwise one `ds_free` each. `wait`:
+// the caller re-measures free memory next, so give the fence a short poll
+// window (`DS4_FREE_BATCH_SPIN_US` per buffer) before deferring the frees.
+fn dev_free_batch(device: c_int, ptrs: &[*mut c_void], wait: bool) {
+    #[cfg(test)]
+    if fake_cuda::on() {
+        return fake_cuda::free_batch(ptrs, wait);
+    }
+    let waited = if wait { ptrs.len() } else { 0 };
+    unsafe { ds_free_batch(device, ptrs.as_ptr(), ptrs.len(), waited) }
 }
 // Issue the deferred plain frees whose all-stream fences have completed.
 fn dev_free_collect(device: c_int) {
@@ -217,6 +230,9 @@ pub(crate) mod fake_cuda {
         static FREES: Cell<usize> = const { Cell::new(0) };
         static SNAPSHOTS: Cell<usize> = const { Cell::new(0) };
         static FENCE_READY: Cell<bool> = const { Cell::new(true) };
+        static BATCHES: Cell<usize> = const { Cell::new(0) };
+        static WAITED_BATCHES: Cell<usize> = const { Cell::new(0) };
+        static FREED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     }
     /// Route this thread's allocator calls to the fake until dropped.
     pub(crate) struct Guard;
@@ -249,6 +265,28 @@ pub(crate) mod fake_cuda {
         }
         assert!(LIVE.with(|l| l.borrow_mut().remove(&(ptr as usize))), "fake free of an unknown pointer");
         FREES.with(|f| f.set(f.get() + 1));
+        FREED.with(|f| f.borrow_mut().push(ptr as usize));
+    }
+    /// One retirement fence for the whole batch (`ds_free_batch`).
+    pub(super) fn free_batch(ptrs: &[*mut c_void], wait: bool) {
+        BATCHES.with(|b| b.set(b.get() + 1));
+        if wait {
+            WAITED_BATCHES.with(|b| b.set(b.get() + 1));
+        }
+        for &ptr in ptrs {
+            free(ptr);
+        }
+    }
+    pub(crate) fn batches() -> usize {
+        BATCHES.with(Cell::get)
+    }
+    /// Batches whose caller asked for the fence poll window.
+    pub(crate) fn waited_batches() -> usize {
+        WAITED_BATCHES.with(Cell::get)
+    }
+    /// Pointers freed so far on this thread, in order (drains the log).
+    pub(crate) fn take_freed() -> Vec<usize> {
+        FREED.with(|f| std::mem::take(&mut *f.borrow_mut()))
     }
     pub(crate) fn mallocs() -> usize {
         MALLOCS.with(Cell::get)
@@ -528,13 +566,23 @@ impl Drop for Allocation {
 // All entries in a Rust scratch pool belong to the same device. Transfer
 // ownership to the batched native retirement before their destructors run.
 fn release_cached(allocations: &mut Vec<Allocation>) {
-    if async_transients() && allocations.len() > 1 {
+    release_cached_mode(allocations, async_transients(), free_batch(), false)
+}
+// `batch` (`DS4_FREE_BATCH=1`): plain buffers retire behind one shared
+// all-stream fence instead of one `ds_free` (and one fence) each. The same
+// buffers are freed either way; only the fence count changes.
+fn release_cached_mode(allocations: &mut Vec<Allocation>, async_mode: bool, batch: bool, wait: bool) {
+    if (async_mode || batch) && allocations.len() > 1 {
         let device = allocations[0].device;
         let mut pointers: Vec<_> = allocations.iter_mut().map(|a| {
             debug_assert_eq!(a.device, device);
             std::mem::replace(&mut a.ptr, ptr::null_mut()).cast()
         }).collect();
-        unsafe { ds_free_scratch_batch(device, pointers.as_mut_ptr(), pointers.len()) };
+        if async_mode {
+            unsafe { ds_free_scratch_batch(device, pointers.as_mut_ptr(), pointers.len()) };
+        } else {
+            dev_free_batch(device, &pointers, wait);
+        }
     }
     allocations.clear();
 }
@@ -628,7 +676,21 @@ impl Pool {
         self.elements = 0;
         freed
     }
+    /// Free idle buffers until `bytes` are reclaimed. The caller measures free
+    /// memory next (`capacity()`, `reserve_storage`): with `DS4_FREE_BATCH=1`
+    /// the batch polls its fence briefly so those frees are visible.
     pub(crate) fn reclaim(&mut self, bytes: usize) -> usize {
+        self.reclaim_mode(bytes, async_transients(), free_batch(), true)
+    }
+    /// `reclaim` for callers that drain the devices and collect every
+    /// deferred free themselves (allocation pressure): no poll window.
+    pub(crate) fn reclaim_no_wait(&mut self, bytes: usize) -> usize {
+        self.reclaim_mode(bytes, async_transients(), free_batch(), false)
+    }
+    /// `reclaim` with the retirement mode explicit (tests). The victims and
+    /// their order are the same in every mode; `batch` only retires them
+    /// behind one fence after the loop instead of one `ds_free` per pop.
+    fn reclaim_mode(&mut self, bytes: usize, async_mode: bool, batch: bool, wait: bool) -> usize {
         let mut reclaimed = 0;
         // `DS4_RECLAIM_LARGE_FIRST=1`: free the largest idle buffers first
         // (prompt leftovers). The small per-layer decode transients stay
@@ -649,11 +711,11 @@ impl Pool {
             let Some(a) = self.idle.pop() else { break };
             self.elements -= a.capacity;
             reclaimed += a.capacity * 4;
-            if async_transients() {
+            if async_mode || batch {
                 victims.push(a);
             }
         }
-        release_cached(&mut victims);
+        release_cached_mode(&mut victims, async_mode, batch, wait);
         if reclaimed < bytes {
             if let Some(cache) = self.peer_index.take() {
                 reclaimed += cache.bytes();
@@ -801,6 +863,14 @@ pub(crate) fn decode_full_dense() -> bool {
 pub(crate) fn decode_peer_move() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_DECODE_PEER_MOVE").as_deref() == Ok("1"))
+}
+/// `DS4_FREE_BATCH=1`: the idle-pool reclaim and trim retire their plain
+/// buffers behind one all-stream fence per batch (`ds_free_batch`) instead of
+/// one per buffer. Same buffers, same cudaFree count; ~15 fewer CUDA API
+/// calls (event records/waits, event create/destroy) per freed buffer.
+pub(crate) fn free_batch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_FREE_BATCH").as_deref() == Ok("1"))
 }
 pub(crate) fn async_transients() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2651,6 +2721,63 @@ mod tests {
     }
 
     #[test]
+    fn batched_reclaim_frees_the_same_buffers_behind_one_fence() {
+        let _fake = fake_cuda::enable();
+        // Same idle pool contents, reclaimed per buffer and as one batch.
+        let fill = || {
+            let mut pool = Pool { limit: usize::MAX, ..Pool::default() };
+            let mut pointers = Vec::new();
+            for capacity in [4096usize, 1 << 18, 640, 1 << 20, 77, 1 << 16] {
+                let mut raw = ptr::null_mut();
+                assert_eq!(dev_alloc_f32(0, &mut raw, capacity), 0);
+                pool.idle.push(Allocation { device: 0, generation: 0, ptr: raw, capacity });
+                pool.elements += capacity;
+                pointers.push(raw as usize);
+            }
+            (pool, pointers)
+        };
+        let want = ((1 << 20) + (1 << 16) + 77) * 4;
+        let (mut plain, plain_ptrs) = fill();
+        let (mut batched, batched_ptrs) = fill();
+        let batches = fake_cuda::batches();
+        fake_cuda::take_freed();
+        let got_plain = plain.reclaim_mode(want, false, false, true);
+        let freed_plain = fake_cuda::take_freed();
+        assert_eq!(fake_cuda::batches(), batches, "per-buffer mode never batches");
+        let waited = fake_cuda::waited_batches();
+        let got_batched = batched.reclaim_mode(want, false, true, true);
+        let freed_batched = fake_cuda::take_freed();
+        assert_eq!(fake_cuda::batches(), batches + 1, "one fence for the whole reclaim");
+        assert_eq!(fake_cuda::waited_batches(), waited + 1, "a measured reclaim polls its fence");
+        assert_eq!(got_plain, got_batched);
+        assert_eq!((plain.elements, plain.idle.len()), (batched.elements, batched.idle.len()));
+        // Same victims (by pool position) in the same order.
+        let index = |ptrs: &[usize], freed: &[usize]| -> Vec<usize> {
+            freed.iter().map(|p| ptrs.iter().position(|q| q == p).unwrap()).collect()
+        };
+        assert_eq!(index(&plain_ptrs, &freed_plain), vec![5, 4, 3]);
+        assert_eq!(index(&plain_ptrs, &freed_plain), index(&batched_ptrs, &freed_batched));
+        // Pressure passes (no re-measure) batch without the poll window.
+        let (mut pressure, _) = fill();
+        let waited = fake_cuda::waited_batches();
+        assert_eq!(pressure.reclaim_mode(want, false, true, false), got_batched);
+        assert_eq!(fake_cuda::waited_batches(), waited);
+        assert_eq!(fake_cuda::batches(), batches + 2);
+        fake_cuda::take_freed();
+        pressure.trim();
+        fake_cuda::take_freed();
+        // A single victim takes the per-buffer path.
+        assert_eq!(batched.reclaim_mode(1, false, true, true), 640 * 4);
+        assert_eq!(fake_cuda::batches(), batches + 2);
+        assert_eq!(index(&batched_ptrs, &fake_cuda::take_freed()), vec![2]);
+        let trimmed = batched.elements * 4;
+        assert_eq!(batched.trim(), trimmed);
+        assert_eq!(fake_cuda::take_freed().len(), 2);
+        plain.trim();
+        fake_cuda::take_freed();
+    }
+
+    #[test]
     fn decode_arena_survives_reclaim_and_trim_and_waits_for_readers() -> Result<()> {
         use decode_arena::class;
         let null = ptr::null_mut();
@@ -3078,6 +3205,187 @@ mod tests {
         ensure!(
             observed.to_ne_bytes() == [0x2a; 4],
             "peer read changed the scratch contents: {:02x?}",
+            observed.to_ne_bytes()
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires DS4_FREE_ALL_DEVICES=1 and two CUDA devices"]
+    // `DS4_FREE_BATCH`: a batched reclaim must not free any buffer while a
+    // registered side stream of the peer GPU still reads one of them (the one
+    // shared fence covers every buffer of the batch). Run (GPU agent, both
+    // inference GPUs idle):
+    // DS4_FREE_ALL_DEVICES=1 DS4_TEST_DEVICE=0 DS4_TEST_PEER=1 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1,2 \
+    //   cargo test --release --locked --features recipe-prefill,flashinfer-prefill \
+    //   cuda_batched_reclaim_waits_for_peer_side_stream -- --ignored
+    fn cuda_batched_reclaim_waits_for_peer_side_stream() -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        unsafe extern "C" {
+            fn cudaLaunchHostFunc(
+                stream: *mut c_void,
+                callback: extern "C" fn(*mut c_void),
+                data: *mut c_void,
+            ) -> i32;
+            fn cudaDeviceCanAccessPeer(can_access: *mut i32, device: i32, peer: i32) -> i32;
+            fn cudaDeviceEnablePeerAccess(peer: i32, flags: u32) -> i32;
+            fn cudaDeviceSynchronize() -> i32;
+            fn cudaGetLastError() -> i32;
+            fn cudaMemcpyPeerAsync(
+                dst: *mut c_void,
+                dst_device: i32,
+                src: *const c_void,
+                src_device: i32,
+                bytes: usize,
+                stream: *mut c_void,
+            ) -> i32;
+            fn cudaStreamSynchronize(stream: *mut c_void) -> i32;
+            fn ds_free_deferred_pending(device: i32) -> usize;
+        }
+        type Gate = (AtomicBool, AtomicBool, AtomicBool);
+        extern "C" fn hold_reader(data: *mut c_void) {
+            let gate = unsafe { Arc::from_raw(data.cast::<Gate>()) };
+            gate.0.store(true, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !gate.1.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            if !gate.1.load(Ordering::SeqCst) {
+                gate.2.store(true, Ordering::SeqCst);
+            }
+        }
+        struct ReleaseReader(Arc<Gate>);
+        impl Drop for ReleaseReader {
+            fn drop(&mut self) {
+                self.0.1.store(true, Ordering::SeqCst);
+            }
+        }
+        struct TrackedStream {
+            device: i32,
+            raw: *mut c_void,
+        }
+        impl Drop for TrackedStream {
+            fn drop(&mut self) {
+                unsafe {
+                    ds_set_device(self.device);
+                    ds_tracked_stream_destroy(self.raw);
+                }
+            }
+        }
+        struct TestBuffer {
+            device: i32,
+            raw: *mut c_void,
+        }
+        impl Drop for TestBuffer {
+            fn drop(&mut self) {
+                unsafe { ds_free(self.device, self.raw) };
+            }
+        }
+
+        ensure!(!async_transients(), "test requires plain scratch allocations");
+        ensure!(
+            std::env::var("DS4_FREE_ALL_DEVICES").is_ok_and(|v| free_all_devices_tracking(&v)),
+            "test requires cross-device lifetime tracking"
+        );
+        let owner: i32 = std::env::var("DS4_TEST_DEVICE")?.parse()?;
+        let peer: i32 = std::env::var("DS4_TEST_PEER")?.parse()?;
+        ensure!(owner != peer, "test requires different devices");
+
+        let mut stream = ptr::null_mut();
+        checked(unsafe { ds_set_device(peer) })?;
+        let mut peer_capable = 0;
+        checked(unsafe { cudaDeviceCanAccessPeer(&mut peer_capable, peer, owner) })?;
+        ensure!(peer_capable != 0, "test GPUs do not support peer access");
+        let peer_access = unsafe { cudaDeviceEnablePeerAccess(owner, 0) };
+        const PEER_ACCESS_ALREADY_ENABLED: i32 = 704;
+        if peer_access != 0 && peer_access != PEER_ACCESS_ALREADY_ENABLED {
+            anyhow::bail!("could not enable peer access ({peer_access})");
+        }
+        if peer_access == PEER_ACCESS_ALREADY_ENABLED {
+            unsafe { cudaGetLastError() };
+        }
+        checked(unsafe { ds_tracked_stream_create(&mut stream, 1) })?;
+        let stream = TrackedStream { device: peer, raw: stream };
+
+        // Four idle buffers on the owner; the peer side stream reads the first.
+        let capacity = 1 << 18;
+        let mut pool = Pool { limit: usize::MAX, ..Pool::default() };
+        let mut first = ptr::null_mut();
+        for i in 0..4 {
+            let mut raw = ptr::null_mut();
+            checked(unsafe { ds_alloc_f32(owner, &mut raw, capacity) })?;
+            if i == 0 {
+                first = raw;
+                checked(unsafe { ds_fill_bytes(owner, raw.cast(), size_of::<f32>(), 0x2a) })?;
+            }
+            pool.idle.push(Allocation { generation: 0, device: owner, ptr: raw, capacity });
+            pool.elements += capacity;
+        }
+        // The read buffer is the oldest idle entry (popped last): the other
+        // three ride on the same fence and must wait for it too.
+        checked(unsafe { ds_set_device(owner) })?;
+        let init_sync = unsafe { cudaDeviceSynchronize() };
+        ensure!(init_sync == 0, "could not initialize scratch contents ({init_sync})");
+        let mut peer_copy = ptr::null_mut();
+        checked(unsafe { ds_alloc_f32(peer, &mut peer_copy, 1) })?;
+        let peer_copy = TestBuffer { device: peer, raw: peer_copy.cast() };
+
+        let gate = Arc::new((AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)));
+        let _release = ReleaseReader(gate.clone());
+        let ticket = Arc::into_raw(gate.clone());
+        let rc = unsafe { cudaLaunchHostFunc(stream.raw, hold_reader, ticket.cast_mut().cast()) };
+        if rc != 0 {
+            drop(unsafe { Arc::from_raw(ticket) });
+            anyhow::bail!("could not enqueue held peer side-stream read ({rc})");
+        }
+        for _ in 0..5000 {
+            if gate.0.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        ensure!(gate.0.load(Ordering::SeqCst), "peer stream callback did not start");
+        let copy_status = unsafe {
+            cudaMemcpyPeerAsync(peer_copy.raw, peer, first.cast(), owner, size_of::<f32>(), stream.raw)
+        };
+        ensure!(copy_status == 0, "could not enqueue delayed peer read ({copy_status})");
+
+        let baseline = unsafe { ds_free_deferred_pending(owner) };
+        let held = (|| -> Result<Vec<usize>> {
+            let reclaimed = pool.reclaim_mode(usize::MAX, false, true, true);
+            ensure!(reclaimed == 4 * capacity * size_of::<f32>(), "reclaimed {reclaimed} bytes");
+            let mut pending = Vec::new();
+            for _ in 0..50 {
+                unsafe { ds_free_collect(owner, 0) };
+                pending.push(unsafe { ds_free_deferred_pending(owner) });
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Ok(pending)
+        })();
+        gate.1.store(true, Ordering::SeqCst);
+        let held = held?;
+        let stream_status = unsafe { cudaStreamSynchronize(stream.raw) };
+        ensure!(stream_status == 0, "peer copy stream failed ({stream_status})");
+        ensure!(!gate.2.load(Ordering::SeqCst), "held peer callback exceeded its timeout");
+        let mut drained = false;
+        for _ in 0..5000 {
+            unsafe { ds_free_collect(owner, 0) };
+            if unsafe { ds_free_deferred_pending(owner) } <= baseline {
+                drained = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mut observed = 0f32;
+        checked(unsafe { ds_copy_f32(peer, &mut observed, peer_copy.raw.cast(), 1, 1) })?;
+        ensure!(
+            held.iter().all(|&n| n == baseline + 4),
+            "a batched buffer was freed while the peer side stream still read it: pending {held:?}, baseline {baseline}"
+        );
+        ensure!(drained, "the batch was not freed after the reader finished");
+        ensure!(
+            observed.to_ne_bytes() == [0x2a; 4],
+            "peer read changed: {:02x?}",
             observed.to_ne_bytes()
         );
         Ok(())

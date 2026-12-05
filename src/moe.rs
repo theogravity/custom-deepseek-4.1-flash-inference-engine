@@ -226,6 +226,10 @@ unsafe extern "C" {
     fn ds_slot_table_alloc(device: i32, entries: i32, table: *mut *mut c_void) -> i32;
     fn ds_slot_table_free(device: i32, table: *mut c_void);
     fn ds_slot_table_set(table: *mut c_void, index: i32, value: u64) -> i32;
+    fn ds_slot_table_set_many(table: *mut c_void, index: *const i32, value: *const u64, n: i32) -> i32;
+    // Tests replace the fatal path with a panic (`table_divergence_fatal`).
+    #[cfg_attr(test, allow(dead_code))]
+    fn ds_fatal_exit(what: *const c_char);
     fn ds_slot_table_read(device: i32, table: *const c_void, entries: i32, host: *mut u64) -> i32;
     fn ds_homes_begin(link: *mut *mut c_void, a: i32, b: i32) -> i32;
     fn ds_homes_pull(
@@ -940,6 +944,57 @@ impl SlotFormat {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Key(Layer, usize, SlotFormat);
+
+/// Hasher for the expert cache's `Key` maps. The keys are internal (layer,
+/// expert, format), so std's DoS-resistant SipHash buys nothing, and every
+/// routed expert costs several lookups per decode layer (`touch`: the slot,
+/// its pinned check and both sibling formats). A multiply-rotate hash (the
+/// rustc `FxHasher` step) is several times cheaper. Only the iteration order
+/// of these maps changes (std's was randomized per process); no decision
+/// depends on it: eviction follows `eviction_order`, a `BTreeSet`.
+#[derive(Default, Clone, Copy)]
+struct KeyHasher(u64);
+impl KeyHasher {
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+impl std::hash::Hasher for KeyHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.add(u64::from(b));
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, n: u8) {
+        self.add(u64::from(n));
+    }
+    #[inline]
+    fn write_u32(&mut self, n: u32) {
+        self.add(u64::from(n));
+    }
+    #[inline]
+    fn write_u64(&mut self, n: u64) {
+        self.add(n);
+    }
+    #[inline]
+    fn write_usize(&mut self, n: usize) {
+        self.add(n as u64);
+    }
+    #[inline]
+    fn write_isize(&mut self, n: isize) {
+        self.add(n as u64);
+    }
+}
+type KeyBuild = std::hash::BuildHasherDefault<KeyHasher>;
+type KeyMap<V> = HashMap<Key, V, KeyBuild>;
+type KeySet = std::collections::HashSet<Key, KeyBuild>;
 const EXPERT_KEYS: usize = 40 * EXPERTS + 3 * DRAFT_EXPERTS;
 
 fn frequency_index(Key(layer, expert, _): Key) -> usize {
@@ -1110,11 +1165,11 @@ struct DeviceCache {
     limit_bytes: usize,
     #[cfg(feature = "recipe-prefill")]
     prefill_limit_bytes: Option<usize>,
-    slots: HashMap<Key, (usize, u64)>,
+    slots: KeyMap<(usize, u64)>,
     resident_bytes: usize,
     eviction_order: BTreeSet<(u64, u64, Key)>,
     // Static hot set (`DS4_HOT_PIN=1`): never evicted.
-    pinned: std::collections::HashSet<Key>,
+    pinned: KeySet,
     frequencies: Option<Box<[u64]>>,
     // Full-format (decode) misses evict prefill rank shards before any full
     // slot. Shards inherit their expert's decode count, so LFU alone keeps
@@ -1192,6 +1247,10 @@ struct DeviceCache {
     shard_builder: *mut c_void,
     // Device mirror of the full-slot pointers (`DS4_GPU_SLOT_TABLE=1`).
     slot_table: *mut c_void,
+    // `DS4_SLOT_TABLE_BATCH=1`: while set, `mirror_slot` queues its updates
+    // (index, value) in order; `end_table_batch` launches them at once.
+    table_batch: bool,
+    table_pending: Vec<(i32, u64)>,
     // Persistent storage for the resident decode descriptors (`DS4_GPU_DISPATCH=1`).
     desc: *mut c_void,
     desc_bytes: usize,
@@ -1257,16 +1316,18 @@ impl DeviceCache {
             #[cfg(feature = "recipe-prefill")]
             shard_builder: ptr::null_mut(),
             slot_table: ptr::null_mut(),
+            table_batch: false,
+            table_pending: Vec::new(),
             desc: ptr::null_mut(),
             desc_bytes: 0,
             device,
             limit_bytes,
             #[cfg(feature = "recipe-prefill")]
             prefill_limit_bytes,
-            slots: HashMap::new(),
+            slots: KeyMap::default(),
             resident_bytes: 0,
             eviction_order: BTreeSet::new(),
-            pinned: std::collections::HashSet::new(),
+            pinned: KeySet::default(),
             frequencies: match std::env::var("DS4_EXPERT_EVICTION").as_deref() {
                 Err(std::env::VarError::NotPresent) | Ok("lru") => None,
                 Ok("lfu") => Some(vec![0; EXPERT_KEYS].into_boxed_slice()),
@@ -1346,7 +1407,9 @@ impl DeviceCache {
             let arena_idle = idle_pool.clone();
             if let Pressure::Plain { reclaim } = pressure {
                 if let Some(pool) = idle_pool.take() {
-                    pool.lock().unwrap_or_else(|p| p.into_inner()).reclaim(reclaim);
+                    // The pressure pass drains every device and collects all
+                    // deferred frees before it measures: no poll window.
+                    pool.lock().unwrap_or_else(|p| p.into_inner()).reclaim_no_wait(reclaim);
                 }
             }
             let idle_scratch = idle_pool.clone();
@@ -1815,9 +1878,61 @@ impl DeviceCache {
             })?;
             self.slot_table = table;
         }
-        cuda(unsafe {
-            ds_slot_table_set(self.slot_table, frequency_index(key) as i32, slot as u64)
-        })
+        self.table_update(frequency_index(key) as i32, slot as u64)
+    }
+
+    fn table_update(&mut self, index: i32, value: u64) -> Result<()> {
+        if self.table_batch {
+            self.table_pending.push((index, value));
+            return Ok(());
+        }
+        cuda(unsafe { ds_slot_table_set(self.slot_table, index, value) })
+    }
+
+    /// Start queueing slot-table updates (`DS4_SLOT_TABLE_BATCH=1`). Every
+    /// call must be paired with `end_table_batch` before anything reads the
+    /// device table (the descriptor builders, `verify_slot_table`).
+    fn begin_table_batch(&mut self) {
+        debug_assert!(self.table_pending.is_empty());
+        self.table_batch = slot_table_batch();
+    }
+
+    /// Launch the queued updates in order (one launch per 30) on the current
+    /// device's stream, the stream the single updates used; stop queueing.
+    ///
+    /// Unlike the immediate path (which mirrors before touching the host map,
+    /// so a failed launch leaves both unchanged), the queued updates belong to
+    /// host-map changes and slot frees that already happened. A table left
+    /// behind could hand a descriptor builder a freed slot (the Xid 31
+    /// pattern), so a failed launch is retried once and a second failure is
+    /// fatal, like a failed allocator retirement.
+    fn end_table_batch(&mut self) -> Result<()> {
+        self.table_batch = false;
+        if self.table_pending.is_empty() {
+            return Ok(());
+        }
+        let (index, value): (Vec<i32>, Vec<u64>) = self.table_pending.drain(..).unzip();
+        let n: i32 = index.len().try_into()?;
+        let mut status = table_set_many(self.slot_table, &index, &value, n);
+        if status != 0 {
+            // Launch errors are not sticky: clear this one and retry (all
+            // updates again; reapplying the ones that landed is idempotent).
+            if unsafe { cudaPeekAtLastError() } == status {
+                unsafe { cudaGetLastError() };
+            }
+            eprintln!(
+                "slot table batch: launch of {n} updates on device {} failed ({status}), retrying",
+                self.device
+            );
+            status = table_set_many(self.slot_table, &index, &value, n);
+        }
+        if status != 0 {
+            table_divergence_fatal(&format!(
+                "slot table batch: {n} updates on device {} failed twice ({status}); the device table no longer matches the expert cache",
+                self.device
+            ));
+        }
+        Ok(())
     }
 
     /// `DS4_SLOT_TABLE_VERIFY=1`: compare the device table with the host map.
@@ -1825,6 +1940,16 @@ impl DeviceCache {
         if self.slot_table.is_null() {
             return Ok(());
         }
+        let (resident, mismatched) = self.slot_table_mismatches()?;
+        eprintln!(
+            "slot table verify: device {} {resident} full slots, {mismatched} mismatched entries",
+            self.device
+        );
+        Ok(())
+    }
+
+    /// (resident full slots, device table entries that differ from the host map).
+    fn slot_table_mismatches(&self) -> Result<(usize, usize)> {
         let mut host = vec![0u64; EXPERT_KEYS];
         cuda(unsafe {
             ds_slot_table_read(
@@ -1842,11 +1967,7 @@ impl DeviceCache {
         }
         let mismatched = host.iter().zip(&expected).filter(|(a, b)| a != b).count();
         let resident = expected.iter().filter(|v| **v != 0).count();
-        eprintln!(
-            "slot table verify: device {} {resident} full slots, {mismatched} mismatched entries",
-            self.device
-        );
-        Ok(())
+        Ok((resident, mismatched))
     }
 
     fn touch(&mut self, key: Key, stamp: u64) -> Option<usize> {
@@ -2300,6 +2421,76 @@ fn full_tail_rows() -> usize {
 }
 
 /// `DS4_GPU_SLOT_TABLE=1`: keep a device-resident mirror of the full-slot pointers.
+fn table_set_many(table: *mut c_void, index: &[i32], value: &[u64], n: i32) -> i32 {
+    #[cfg(test)]
+    if let Some(status) = fake_table::launch(index, value) {
+        return status;
+    }
+    unsafe { ds_slot_table_set_many(table, index.as_ptr(), value.as_ptr(), n) }
+}
+
+/// Terminate the worker (release trace dumped). Tests panic instead.
+fn table_divergence_fatal(what: &str) -> ! {
+    #[cfg(test)]
+    panic!("{what}");
+    #[cfg(not(test))]
+    {
+        let what = std::ffi::CString::new(what).unwrap_or_default();
+        unsafe { ds_fatal_exit(what.as_ptr()) };
+        std::process::abort()
+    }
+}
+
+/// Test double for `ds_slot_table_set_many`: while enabled, launches are
+/// logged on this thread and the next `fail` launches return an error.
+#[cfg(test)]
+mod fake_table {
+    use std::cell::{Cell, RefCell};
+    thread_local! {
+        static ON: Cell<bool> = const { Cell::new(false) };
+        static FAIL: Cell<usize> = const { Cell::new(0) };
+        static LOG: RefCell<Vec<Vec<(i32, u64)>>> = const { RefCell::new(Vec::new()) };
+    }
+    pub(super) struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ON.with(|c| c.set(false));
+        }
+    }
+    pub(super) fn enable(fail: usize) -> Guard {
+        ON.with(|c| c.set(true));
+        FAIL.with(|c| c.set(fail));
+        LOG.with(|l| l.borrow_mut().clear());
+        Guard
+    }
+    pub(super) fn launch(index: &[i32], value: &[u64]) -> Option<i32> {
+        if !ON.with(Cell::get) {
+            return None;
+        }
+        if FAIL.with(|f| {
+            let n = f.get();
+            f.set(n.saturating_sub(1));
+            n > 0
+        }) {
+            return Some(719);
+        }
+        LOG.with(|l| l.borrow_mut().push(index.iter().copied().zip(value.iter().copied()).collect()));
+        Some(0)
+    }
+    pub(super) fn launches() -> Vec<Vec<(i32, u64)>> {
+        LOG.with(|l| l.borrow().clone())
+    }
+}
+
+/// `DS4_SLOT_TABLE_BATCH=1`: a resident decode layer's slot-table updates
+/// (evictions and uploads during `capacity()` and the acquires) are queued
+/// and launched as one kernel before the descriptor build, instead of one
+/// `slot_table_set` launch each. The table the builders read is identical.
+fn slot_table_batch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_SLOT_TABLE_BATCH").as_deref() == Ok("1"))
+}
+
 fn gpu_slot_table() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_GPU_SLOT_TABLE").as_deref() == Ok("1"))
@@ -3789,37 +3980,42 @@ fn forward_resident<const E: usize, const K: usize>(
             continue;
         }
         cuda(unsafe { cudaSetDevice(device) })?;
+        let weights = rt.weights.clone();
         let cache = rt.moe_cache.device(device)?;
-        // `DS4_LAZY_CAPACITY=1`: query free memory (and reclaim pooled
-        // transients) only when an expert must be uploaded. At 6 x 400k the
-        // per-layer query sat below the headroom every layer, freed the idle
-        // transients and the next layer re-allocated them (cudaMemGetInfo,
-        // cudaFree and cudaMalloc ~27 % of the host thread's time).
-        let all_resident = lazy_capacity()
-            && unique.iter().all(|&e| cache.slots.contains_key(&layer.full(e)));
-        let capacity = if all_resident {
-            usize::MAX
-        } else {
-            queries += 1;
-            cache.capacity(SLOT_BYTES)?
-        };
-        if unique.len() > capacity {
-            cuda(unsafe { cudaSetDevice(primary_id) })?;
-            return Err(anyhow::anyhow!(
-                "resident dispatch: {} experts exceed slot capacity {capacity}",
-                unique.len()
-            ));
-        }
-        let group_start = cache.clock;
-        for &expert in &unique {
-            cache.acquire(
-                &rt.weights.clone(),
-                layer.full(expert),
-                capacity,
-                group_start,
-            )?;
-        }
+        // `DS4_SLOT_TABLE_BATCH=1`: this device's table updates (capacity
+        // evictions, miss evictions and uploads) go out as one launch below,
+        // before the build reads the table, whatever the outcome.
+        cache.begin_table_batch();
+        let acquired = (|| -> Result<()> {
+            // `DS4_LAZY_CAPACITY=1`: query free memory (and reclaim pooled
+            // transients) only when an expert must be uploaded. At 6 x 400k the
+            // per-layer query sat below the headroom every layer, freed the idle
+            // transients and the next layer re-allocated them (cudaMemGetInfo,
+            // cudaFree and cudaMalloc ~27 % of the host thread's time).
+            let all_resident = lazy_capacity()
+                && unique.iter().all(|&e| cache.slots.contains_key(&layer.full(e)));
+            let capacity = if all_resident {
+                usize::MAX
+            } else {
+                queries += 1;
+                cache.capacity(SLOT_BYTES)?
+            };
+            if unique.len() > capacity {
+                return Err(anyhow::anyhow!(
+                    "resident dispatch: {} experts exceed slot capacity {capacity}",
+                    unique.len()
+                ));
+            }
+            let group_start = cache.clock;
+            for &expert in &unique {
+                cache.acquire(&weights, layer.full(expert), capacity, group_start)?;
+            }
+            Ok(())
+        })();
+        let flushed = cache.end_table_batch();
         cuda(unsafe { cudaSetDevice(primary_id) })?;
+        acquired?;
+        flushed?;
         // Build after the acquires: every slot the descriptors reference is
         // resident and protected from eviction for this layer.
         let packed_ptr = if device == primary_id {
@@ -7161,5 +7357,305 @@ mod tests {
         assert!((selected.iter().map(|r| r.weight).sum::<f32>() - 1.5).abs() < 1e-6);
         assert_eq!(selected[0].weight, selected[5].weight);
         assert!(selected[4].weight > selected[5].weight);
+    }
+
+    /// Eviction choices and slot assignments on a canned decode-like
+    /// sequence (hits, misses with evictions under group protection, pinned
+    /// keys, and with recipe-prefill rank siblings sharing the expert's
+    /// count) follow an independent reference model of the LFU order:
+    /// the victim is the evictable resident key with the smallest
+    /// (count, stamp, key) whose stamp predates the group. Guards the
+    /// `KeyMap` hasher swap and any later restructuring of the order.
+    #[test]
+    fn lfu_eviction_sequence_matches_reference_model() {
+        let mut cache = DeviceCache::new(0).unwrap();
+        cache.frequencies = Some(vec![0; EXPERT_KEYS].into_boxed_slice());
+        cache.rank_first = false;
+        let mut counts = vec![0u64; EXPERT_KEYS];
+        let mut model: std::collections::BTreeMap<Key, (usize, u64)> = Default::default();
+        let mut pinned = std::collections::BTreeSet::new();
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let capacity = 48usize;
+        let mut next_slot = 0x1000usize;
+        let mut victims = Vec::new();
+        let mut model_victims = Vec::new();
+        for _ in 0..12 {
+            let key = Backbone(next(4) as usize).full(next(64) as usize);
+            if pinned.insert(key) {
+                cache.pinned.insert(key);
+            }
+        }
+        for step in 0..3000 {
+            let layer = Backbone((step % 4) as usize);
+            // One group per "layer": a handful of distinct routed experts.
+            let mut experts: Vec<usize> = (0..6).map(|_| next(64) as usize).collect();
+            experts.sort_unstable();
+            experts.dedup();
+            let group_start = cache.clock;
+            for expert in experts {
+                #[cfg(feature = "recipe-prefill")]
+                let key = if step % 7 == 3 { Key(layer, expert, SlotFormat::Rank((step % 2) as u8)) } else { layer.full(expert) };
+                #[cfg(not(feature = "recipe-prefill"))]
+                let key = layer.full(expert);
+                cache.clock += 1;
+                let stamp = cache.clock;
+                let hit = cache.touch(key, stamp);
+                let model_hit = model.get_mut(&key).map(|e| {
+                    e.1 = stamp;
+                    e.0
+                });
+                assert_eq!(hit, model_hit, "hit/miss and slot of {step}");
+                if hit.is_some() {
+                    counts[frequency_index(key)] += 1;
+                    continue;
+                }
+                let mut reuse = None;
+                while model.len() >= capacity {
+                    let victim = model
+                        .iter()
+                        .filter(|(k, &(_, age))| age <= group_start && !pinned.contains(*k))
+                        .min_by_key(|(k, &(_, age))| (counts[frequency_index(**k)], age, **k))
+                        .map(|(k, _)| *k);
+                    let Some(victim) = victim else { break };
+                    model_victims.push(victim);
+                    let slot = model.remove(&victim).unwrap().0;
+                    reuse.get_or_insert(slot);
+                    let (got, _) = cache.evict_slot(group_start).unwrap();
+                    assert_eq!(got, slot, "victim of {step}");
+                    assert!(!cache.slots.contains_key(&victim), "victim of {step}");
+                    victims.push(got);
+                }
+                // The miss counts once the slot is published.
+                counts[frequency_index(key)] += 1;
+                let slot = reuse.unwrap_or_else(|| {
+                    next_slot += 1;
+                    next_slot
+                });
+                cache
+                    .publish_slot(key, slot, stamp, |_, _, _| Ok(()))
+                    .unwrap();
+                cache.resident_bytes += key.2.bytes();
+                model.insert(key, (slot, stamp));
+            }
+            assert_eq!(cache.slots.len(), model.len());
+        }
+        assert!(model_victims.len() > 500, "the sequence must evict ({})", model_victims.len());
+        // Slots freed by the cache match the model's victims' slots in order.
+        assert_eq!(victims.len(), model_victims.len());
+        for (key, &(slot, age)) in &model {
+            assert_eq!(cache.slots.get(key), Some(&(slot, age)));
+        }
+        for key in &pinned {
+            assert!(!cache.eviction_order.iter().any(|e| e.2 == *key));
+        }
+        // Fake slot addresses: nothing to free on drop.
+        cache.slots.clear();
+    }
+
+    #[test]
+    fn slot_table_batch_launches_queued_updates_in_order() {
+        let mut cache = DeviceCache::new(0).unwrap();
+        // Off by default: begin leaves the immediate path selected.
+        cache.begin_table_batch();
+        assert!(!cache.table_batch);
+        let _fake = fake_table::enable(0);
+        // Nothing queued: ending a batch launches nothing.
+        cache.end_table_batch().unwrap();
+        assert!(fake_table::launches().is_empty());
+        cache.table_batch = true;
+        let updates = [(7, 0x1000u64), (9, 0x2000), (7, 0), (11, 0x1000), (9, 0)];
+        for &(index, value) in &updates {
+            cache.table_update(index, value).unwrap();
+        }
+        assert!(fake_table::launches().is_empty(), "queued, not launched");
+        cache.end_table_batch().unwrap();
+        assert_eq!(fake_table::launches(), vec![updates.to_vec()]);
+        assert!(!cache.table_batch && cache.table_pending.is_empty());
+    }
+
+    #[test]
+    fn slot_table_batch_retries_a_failed_launch_once() {
+        let mut cache = DeviceCache::new(0).unwrap();
+        let _fake = fake_table::enable(1);
+        cache.table_batch = true;
+        let updates = [(3, 0x3000u64), (3, 0), (4, 0x3000)];
+        for &(index, value) in &updates {
+            cache.table_update(index, value).unwrap();
+        }
+        cache.end_table_batch().unwrap();
+        // The failed launch is not logged; the retry carries every update.
+        assert_eq!(fake_table::launches(), vec![updates.to_vec()]);
+        assert!(cache.table_pending.is_empty());
+    }
+
+    #[test]
+    fn slot_table_batch_second_failure_is_fatal() {
+        let mut cache = DeviceCache::new(0).unwrap();
+        let _fake = fake_table::enable(2);
+        cache.table_batch = true;
+        cache.table_update(5, 0x5000).unwrap();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cache.end_table_batch()));
+        let message = outcome.expect_err("two failed launches must not return");
+        let text = message
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .unwrap_or_default();
+        assert!(text.contains("failed twice"), "{text}");
+        assert!(fake_table::launches().is_empty());
+    }
+
+    /// Device check of `DS4_SLOT_TABLE_BATCH`: after a batched layer that
+    /// evicts and uploads, the device table equals the host map (no
+    /// mismatches), and before the flush it did not. Run (GPU agent):
+    /// DS4_GPU_SLOT_TABLE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1 \
+    ///   cargo test --release --locked --features recipe-prefill,flashinfer-prefill \
+    ///   cuda_slot_table_batch_matches_host_map -- --ignored --nocapture
+    #[test]
+    #[ignore = "requires a CUDA device and DS4_GPU_SLOT_TABLE=1"]
+    fn cuda_slot_table_batch_matches_host_map() -> Result<()> {
+        ensure!(gpu_slot_table(), "set DS4_GPU_SLOT_TABLE=1");
+        cuda(unsafe { cudaSetDevice(0) })?;
+        let mut cache = DeviceCache::new(0)?;
+        cache.frequencies = Some(vec![0; EXPERT_KEYS].into_boxed_slice());
+        let result = slot_table_batch_on_device(&mut cache);
+        // Fake slot addresses must never reach `ds_slot_free` on drop.
+        cache.slots.clear();
+        result
+    }
+
+    fn slot_table_batch_on_device(cache: &mut DeviceCache) -> Result<()> {
+        let layer = Backbone(3);
+        // Fake slot addresses: the table only stores pointers.
+        let slot = |i: usize| 0x7000_0000usize + i * 0x1000;
+        for i in 0..8 {
+            cache.clock += 1;
+            let stamp = cache.clock;
+            cache.publish_slot(layer.full(i), slot(i), stamp, DeviceCache::mirror_slot)?;
+            cache.resident_bytes += SLOT_BYTES;
+        }
+        cuda(unsafe { cudaDeviceSynchronize() })?;
+        ensure!(cache.slot_table_mismatches()? == (8, 0), "immediate mirror");
+        // One batched layer: three evictions (LFU order) and three uploads,
+        // one of them into an evicted slot's address.
+        cache.table_batch = true;
+        let group_start = cache.clock;
+        let mut freed = Vec::new();
+        for _ in 0..3 {
+            freed.push(cache.evict_slot(group_start)?.0);
+        }
+        for (n, expert) in [20usize, 21, 22].into_iter().enumerate() {
+            cache.clock += 1;
+            let stamp = cache.clock;
+            let address = if n == 0 { freed[0] } else { slot(expert) };
+            cache.publish_slot(layer.full(expert), address, stamp, DeviceCache::mirror_slot)?;
+            cache.resident_bytes += SLOT_BYTES;
+        }
+        ensure!(cache.table_pending.len() == 6, "six queued updates");
+        cuda(unsafe { cudaDeviceSynchronize() })?;
+        let (_, before) = cache.slot_table_mismatches()?;
+        ensure!(before > 0, "updates were applied before the flush");
+        cache.end_table_batch()?;
+        cuda(unsafe { cudaDeviceSynchronize() })?;
+        let (resident, mismatched) = cache.slot_table_mismatches()?;
+        ensure!((resident, mismatched) == (8, 0), "after flush: {resident} resident, {mismatched} mismatched");
+        Ok(())
+    }
+
+    /// CPU cost of the resident decode hit path (`acquire` on a resident
+    /// key: LFU touch, sibling updates, eviction-order maintenance) and of an
+    /// eviction-candidate search, at production-like cache sizes. Run with
+    /// `cargo test --release ... acquire_host_bench -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn acquire_host_bench() {
+        let pinned_n: usize = std::env::var("BENCH_PINNED").ok().and_then(|v| v.parse().ok()).unwrap_or(4000);
+        let evictable_n: usize = std::env::var("BENCH_EVICTABLE").ok().and_then(|v| v.parse().ok()).unwrap_or(1200);
+        let mut cache = DeviceCache::new(0).unwrap();
+        cache.frequencies = Some(vec![0; EXPERT_KEYS].into_boxed_slice());
+        // Deterministic spread of resident keys over the 40 backbone layers.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut resident = Vec::new();
+        while resident.len() < pinned_n + evictable_n {
+            let key = Backbone((next() % 40) as usize).full((next() % EXPERTS as u64) as usize);
+            if cache.slots.contains_key(&key) {
+                continue;
+            }
+            cache.clock += 1;
+            let stamp = cache.clock;
+            if resident.len() < pinned_n {
+                cache.pinned.insert(key);
+            }
+            cache.publish_slot(key, 0, stamp, |_, _, _| Ok(())).unwrap();
+            resident.push(key);
+        }
+        let steps = 200;
+        let per_layer = 60;
+        let by_layer: Vec<Vec<Key>> = (0..40)
+            .map(|layer| {
+                resident
+                    .iter()
+                    .filter(|k| k.0 == Backbone(layer))
+                    .take(per_layer)
+                    .copied()
+                    .collect()
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let mut touches = 0usize;
+        for _ in 0..steps {
+            for keys in &by_layer {
+                for &key in keys {
+                    cache.clock += 1;
+                    let stamp = cache.clock;
+                    assert!(cache.touch(key, stamp).is_some());
+                    touches += 1;
+                }
+            }
+        }
+        let touch_ns = start.elapsed().as_nanos() as f64 / touches as f64;
+        let start = std::time::Instant::now();
+        let searches = 2000;
+        let mut found = 0;
+        for _ in 0..searches {
+            found += usize::from(cache.eviction_candidate(cache.clock / 2).is_some());
+        }
+        let search_ns = start.elapsed().as_nanos() as f64 / searches as f64;
+        // Route bookkeeping of one decode layer at the 404k coding shape
+        // (~41 verified rows x top-6): decode, order, split by owner, unique.
+        let rows = 41;
+        let packed: Vec<f32> = (0..rows * TOP_K)
+            .flat_map(|i| [f32::from_bits(((i * 131 + i / 6 * 17) % EXPERTS) as u32), 0.1])
+            .collect();
+        let layers = 20_000;
+        let start = std::time::Instant::now();
+        let mut unique_total = 0;
+        for _ in 0..layers {
+            let routes = routes_from_gpu::<EXPERTS, TOP_K>(std::hint::black_box(&packed), rows).unwrap();
+            let (local, remote): (Vec<&Route>, Vec<&Route>) = routes.iter().partition(|r| on_primary(r.expert));
+            for part in [&local, &remote] {
+                let mut e: Vec<usize> = part.iter().map(|r| r.expert).collect();
+                e.sort_unstable();
+                e.dedup();
+                unique_total += e.len();
+            }
+        }
+        let route_ns = start.elapsed().as_nanos() as f64 / layers as f64;
+        eprintln!(
+            "acquire_host_bench: pinned {pinned_n} evictable {evictable_n}: touch {touch_ns:.0} ns/hit ({touches} hits), eviction search {search_ns:.0} ns ({found}/{searches} found), order {}; route bookkeeping {route_ns:.0} ns/layer ({} unique experts/layer)",
+            cache.eviction_order.len(),
+            unique_total / layers
+        );
     }
 }
