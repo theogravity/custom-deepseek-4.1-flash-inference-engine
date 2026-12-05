@@ -610,10 +610,10 @@ extern "C" void ds_moe_free(int device, void *allocation) {
     ds_free(device, allocation);
 }
 
-// Expert slots can use the stream-ordered allocator (DS4_SLOT_ASYNC_ALLOC=1).
-// When stream tracking is active, retirement joins the registered readers
-// across both devices before returning the bytes to the pool. Without tracking,
-// the legacy path orders frees after the owning device's default stream.
+// Expert slots can use the stream-ordered allocator (DS4_SLOT_ASYNC_ALLOC=1):
+// a free is ordered after every queued use on the device's default stream
+// instead of synchronizing the device, and a following allocation reuses the
+// freed bytes from the pool. The pool keeps at most 256 MiB across syncs.
 static bool slot_async() {
     static const bool on = [] {
         const char *v = std::getenv("DS4_SLOT_ASYNC_ALLOC");
@@ -621,9 +621,12 @@ static bool slot_async() {
     }();
     return on;
 }
-// With reader-joined retirement (ds_track_streams), an evicted slot's
-// cudaFreeAsync is queued on a retire stream behind events recorded on every
-// registered stream of both GPUs, including each device's legacy stream. By
+// Diagnostic for reader-joined retirement through ds_pool_free (on this line
+// only with DS4_ASYNC_TRANSIENTS=1; the DS4_FREE_ALL_DEVICES=1 batched slot
+// fence was removed, see benchmarks/reports/slot-pool-internal-deps-20261204.md):
+// an evicted slot's cudaFreeAsync is queued on a retire stream behind events
+// recorded on every registered stream of both GPUs, including each device's
+// legacy stream. By
 // default the pool may hand that block to the next cudaMallocAsync on the
 // compute stream by making the compute stream wait for the free, so every
 // expert slot replacement couples this GPU's decode to the peer's queued work
@@ -750,7 +753,7 @@ static bool slot_free_all() {
 extern "C" void ds_slot_free(int device, void *slot) {
     if (!slot) return;
     if (!slot_async()) return ds_moe_free(device, slot);
-    if (ds_track_streams()) return ds_pool_free(device, slot);
+    if (ds_async_transients()) return ds_pool_free(device, slot);
     int old;
     if (cudaGetDevice(&old) != cudaSuccess) return;
     if (cudaSetDevice(device) != cudaSuccess) { cudaSetDevice(old); return; }
@@ -783,17 +786,6 @@ extern "C" void ds_slot_free(int device, void *slot) {
     cudaFreeAsync(slot, s);
     cudaGetLastError();
     cudaSetDevice(old);
-}
-extern "C" void ds_slot_free_batch(int device, void *const *slots, size_t count) {
-    if (!slots || count == 0) return;
-    if (slot_async() && ds_track_streams()) {
-        // One reader snapshot fences every allocation in this eviction batch.
-        // This is equivalent to ds_slot_free per pointer, but avoids repeating
-        // the cross-device stream/event join for each evicted expert.
-        ds_pool_free_batch(device, slots, count);
-        return;
-    }
-    for (size_t i = 0; i < count; ++i) ds_slot_free(device, slots[i]);
 }
 
 
