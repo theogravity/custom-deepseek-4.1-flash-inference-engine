@@ -9,6 +9,20 @@ static void check_cuda(cudaError_t status, const char *call, int line) {
 #define CUDA_CHECK(call) check_cuda(call, #call, __LINE__)
 #include "flashinfer_launchers.cuh"
 
+// FlashInfer's MG kernels write `out_lse[row * stride_out_lse + head]` for
+// every launched head (prefill_mg_kernel.cuh) and never read it back. The
+// caller's LSE slice holds `rows * heads` floats, so the stride must be the
+// launch's own head count. A fixed stride of 64 made the 32-head
+// (head-parallel) launch write rows past the slice into the window-index
+// slice that follows it, while other blocks of the same launch still read
+// those indices (2026-12-05 Xid 31 core).
+static constexpr size_t lse_stride(int heads) { return size_t(heads); }
+
+// Floats the launch writes to `lse` for `rows` query rows.
+extern "C" size_t ds4_flash_lse_floats(int rows, int heads) {
+    return rows > 0 ? size_t(rows - 1) * lse_stride(heads) + size_t(heads) : 0;
+}
+
 template <int NUM_HEADS>
 static void launch_heads(const __nv_bfloat16 *q, const uint8_t *swa, const int *swa_ids, const int *swa_len,
         const uint8_t *compressed, const int *extra_ids, const int *extra_len, int extra_width, int rows,
@@ -19,10 +33,10 @@ static void launch_heads(const __nv_bfloat16 *q, const uint8_t *swa, const int *
     if (extra_width) {
         launch_prefill_mg_dual<ModelType::DSV4, ComputeMode::BF16, NUM_HEADS, 64, 64>(
             q, swa, swa_ids, compressed, extra_ids, sink, out, lse, scale,
-            rows, 128, extra_width, stride, stride, 64, swa_len, extra_len, nullptr);
+            rows, 128, extra_width, stride, stride, lse_stride(NUM_HEADS), swa_len, extra_len, nullptr);
     } else {
         launch_prefill_mg<ModelType::DSV4, ComputeMode::BF16, NUM_HEADS, 64>(
-            q, swa, swa_ids, sink, out, lse, scale, rows, 128, stride, 64, swa_len, nullptr);
+            q, swa, swa_ids, sink, out, lse, scale, rows, 128, stride, lse_stride(NUM_HEADS), swa_len, nullptr);
     }
 }
 

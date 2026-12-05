@@ -633,6 +633,24 @@ extern "C" int ds4_attn_merge(int dev, const float *m0, const float *l0, const f
 extern "C" cudaError_t ds4_flash_launch(const __nv_bfloat16 *, const uint8_t *,
         const int *, const int *, const uint8_t *, const int *, const int *, int, int,
         const float *, __nv_bfloat16 *, float *, int);
+extern "C" size_t ds4_flash_lse_floats(int rows, int heads);
+
+// The launch's LSE writes for a tile of `rows` must stay inside the LSE
+// slice; the window-index slice follows it and is read by the same launch.
+static bool flash_lse_fits(const FlashWorkspace &w, int rows, int nheads) {
+    return rows <= w.queries && w.lse + ds4_flash_lse_floats(rows, nheads) * sizeof(float) <= w.swa_ids;
+}
+// Host-only layout probe for tests: slice offsets in bytes and the largest
+// LSE write end over every query tile of the call.
+extern "C" void ds4_attn_flash_lse_layout(int pos, int batch, int compressed_rows, int width, int nheads,
+        size_t *lse, size_t *swa_ids, size_t *lse_end) {
+    FlashWorkspace w(pos,batch,compressed_rows,width,nheads);
+    *lse = w.lse;
+    *swa_ids = w.swa_ids;
+    *lse_end = w.lse;
+    for (int t = 0; t < batch; t += flash_tile)
+        *lse_end = std::max(*lse_end, w.lse + ds4_flash_lse_floats(std::min(flash_tile, batch-t), nheads) * sizeof(float));
+}
 
 extern "C" size_t ds4_attn_flash_bytes(int pos, int batch, int compressed_rows, int width) {
     return FlashWorkspace(pos,batch,compressed_rows,width).layout.used;
@@ -695,6 +713,10 @@ extern "C" int ds4_attn_flash_heads_rot(int dev, void *scratch, const float *que
         TRY(cudaGetLastError());
         flash_indices<<<rows, 32, 0, ds_stream()>>>(w.history,t,width,w.extra_width,compressed_rows,picks,si,ei,sl,el);
         TRY(cudaGetLastError());
+        if (!flash_lse_fits(w, rows, nheads)) {
+            std::fprintf(stderr, "FlashInfer LSE writes for %d rows x %d heads overlap the window indices\n", rows, nheads);
+            return (int)cudaErrorInvalidValue;
+        }
         TRY(ds4_flash_launch(q,swa,si,sl,compressed,ei,el,w.extra_width,rows,sink,result,at<float>(buf,w.lse),nheads));
         if (freqs && o_b16)
             cast_rot_out<<<rows * nheads, 128, 0, ds_stream()>>>(result, f2, nheads, reinterpret_cast<__nv_bfloat16 *>(out) + off);
