@@ -22,6 +22,13 @@ pub(super) struct Config {
     extend_repetition: bool,
 }
 
+impl Config {
+    /// Widest proposal this configuration can make (0 = lookup off).
+    pub(super) fn max_width(&self) -> usize {
+        self.max_width
+    }
+}
+
 pub(super) fn configured(tokenizer: &Tokenizer) -> Result<Config> {
     match std::env::var("DS4_PROMPT_LOOKUP").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("0") => return Ok(Config::default()),
