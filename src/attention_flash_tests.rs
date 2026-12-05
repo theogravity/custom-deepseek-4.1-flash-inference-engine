@@ -347,6 +347,137 @@ fn flash_prefill_workspace_bounds_query_tiles_and_repacked_history() {
     assert_eq!(bytes(128, 256, 0, 0), bytes(524288, 256, 524288, 0));
 }
 
+unsafe extern "C" {
+    fn ds4_flash_lse_floats(rows: i32, heads: i32) -> usize;
+    fn ds4_attn_flash_lse_layout(
+        pos: i32,
+        batch: i32,
+        compressed_rows: i32,
+        width: i32,
+        heads: i32,
+        lse: *mut usize,
+        swa_ids: *mut usize,
+        lse_end: *mut usize,
+    );
+}
+
+// 2026-12-05 Xid 31: the 32-head (head-parallel) launch used an LSE row
+// stride of 64 against a `rows * 32` LSE slice, so the upper rows' LSE floats
+// landed in the window-index slice that the same launch reads.
+#[test]
+fn flash_lse_writes_stay_below_window_indices() {
+    assert_eq!(unsafe { ds4_flash_lse_floats(0, 32) }, 0);
+    assert_eq!(unsafe { ds4_flash_lse_floats(256, 32) }, 256 * 32);
+    assert_eq!(unsafe { ds4_flash_lse_floats(256, 64) }, 256 * 64);
+    let mut legacy_overlaps = 0;
+    for heads in [32usize, 64] {
+        for (pos, compressed, width) in [(0, 0, 0), (9000, 2250, 512), (524288, 131072, 512)] {
+            for batch in 1..=12288usize {
+                let (mut lse, mut ids, mut end) = (0, 0, 0);
+                unsafe {
+                    ds4_attn_flash_lse_layout(
+                        pos, batch as i32, compressed, width, heads as i32, &mut lse, &mut ids, &mut end,
+                    )
+                };
+                assert!(
+                    lse < ids && end <= ids,
+                    "heads={heads} pos={pos} batch={batch}: LSE [{lse}, {end}) overlaps indices at {ids}"
+                );
+                // The first query tile is the largest; the old launch wrote
+                // with a stride of 64 floats per row.
+                let rows = batch.min(256);
+                if lse + ((rows - 1) * 64 + heads) * 4 > ids {
+                    assert_eq!(heads, 32, "the 64-head stride always matched its slice");
+                    legacy_overlaps += 1;
+                }
+            }
+        }
+    }
+    // Every 32-head call with at least two rows overlapped before the fix.
+    assert_eq!(legacy_overlaps, 3 * (12288 - 1));
+}
+
+// Model-free: run the 32-head launch on a canary-filled workspace and check
+// that the window indices still hold exactly what `flash_indices` wrote and
+// that every LSE row of the tile landed in the LSE slice.
+#[test]
+#[ignore = "requires DS4_TEST_DEVICE on an RTX PRO 6000"]
+fn cuda_flash_head_parallel_lse_leaves_window_indices_intact() -> Result<()> {
+    let dev: i32 = std::env::var("DS4_TEST_DEVICE")?.parse()?;
+    const LOCAL: usize = HEADS / 2;
+    let sample = |i: usize| {
+        let z = (i as u32).wrapping_mul(0x9e3779b9);
+        let z = (z ^ (z >> 15)).wrapping_mul(0x735a2d97);
+        b16(((z >> 16) as f32 - 32768.) / 24491.)
+    };
+    // (pos, batch): a full 256-row tile, a short call and a 200-row call
+    // whose LSE slice is smaller than one tile.
+    for (pos, batch) in [(300usize, 256usize), (0, 5), (371, 200)] {
+        let bits = |rows: usize, seed| {
+            upload(
+                dev,
+                &(0..rows * DIM)
+                    .map(|j| bf16::from_f32(sample(j + seed)).to_bits())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let prior = bits(2 * WINDOW, 3)?;
+        let current = bits(batch, 11)?;
+        let q = upload(dev, &(0..batch * LOCAL * DIM).map(|j| sample(j + 97)).collect::<Vec<_>>())?;
+        let sink = upload(dev, &(0..LOCAL).map(|h| sample(h + 119) * 4.).collect::<Vec<_>>())?;
+        let out = upload(dev, &vec![f32::NAN; batch * LOCAL * DIM])?;
+        let scratch = GpuBuffer::new(dev)?;
+        let needed = unsafe { ds4_attn_flash_bytes_heads(pos as i32, batch as i32, 0, 0, LOCAL as i32) };
+        scratch.write(&vec![0xffu8; needed])?;
+        cuda_ok(
+            unsafe {
+                ds4_attn_flash_pages(
+                    dev, scratch.ptr.as_ptr(), prior.data(), current.data(), pos as i32, batch as i32,
+                    ptr::null(), 0, 0, LOCAL as i32,
+                )
+            },
+            "head-parallel window pages",
+        )?;
+        cuda_ok(
+            unsafe {
+                ds4_attn_flash_heads(
+                    dev, scratch.ptr.as_ptr(), q.data(), pos as i32, batch as i32, 0, ptr::null(), 0,
+                    sink.data(), out.data(), LOCAL as i32,
+                )
+            },
+            "head-parallel FlashInfer launch",
+        )?;
+        let mut host = vec![0u8; needed];
+        read(&scratch, &mut host)?;
+        let (mut lse, mut ids, mut end) = (0, 0, 0);
+        unsafe {
+            ds4_attn_flash_lse_layout(pos as i32, batch as i32, 0, 0, LOCAL as i32, &mut lse, &mut ids, &mut end)
+        };
+        assert!(end <= ids);
+        let history = pos.min(WINDOW - 1);
+        let tile = (batch - 1) / 256 * 256;
+        for t in 0..batch - tile {
+            let row_end = history + tile + t + 1;
+            let n = row_end.min(WINDOW);
+            for j in 0..WINDOW {
+                let at = ids + (t * WINDOW + j) * 4;
+                let got = i32::from_ne_bytes(host[at..at + 4].try_into()?);
+                let want = if j < n { (1 + row_end - n + j) as i32 } else { 0 };
+                assert_eq!(got, want, "pos={pos} batch={batch} window index row={t} col={j}");
+            }
+            for h in 0..LOCAL {
+                let at = lse + (t * LOCAL + h) * 4;
+                let value = f32::from_ne_bytes(host[at..at + 4].try_into()?);
+                assert!(value.is_finite(), "pos={pos} batch={batch} LSE row={t} head={h} not written");
+            }
+        }
+        let mut result = vec![0f32; batch * LOCAL * DIM];
+        read(&out, &mut result)?;
+        assert!(result.iter().all(|x| x.is_finite()));
+    }
+    Ok(())
+}
+
 // Context-parallel attention prototype: two partial passes over disjoint
 // halves of the selected keys, merged, against the single pass.
 #[test]
