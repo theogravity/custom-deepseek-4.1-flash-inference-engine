@@ -22,6 +22,7 @@ The ring is printed once, to stderr, when a traced call returns error 700 or whe
 | v2 | `release-trace-v2-20261204` | production | 4 | 0 |
 | v2 | `release-trace-v2-20261204` | `DS4_MOE_HEADROOM_MIB=512` | 4 | 0 |
 | v3 | `release-trace-v2-20261204` | production, with a `/proc/<pid>/maps` snapshot 165 s into each prime | 8 | 0 |
+| v4 (2026-12-04/05) | `release-trace-v2-20261204` | production, with map snapshots | 9 | 0 |
 
 Primes that completed took 214.3 to 215.5 s each. Today's two faults on this protocol (20:50:11 on the fence control, 21:15:09 here) both occurred about 170 s into the prime, when each client is roughly 320k tokens into its 400k prompt.
 
@@ -44,6 +45,14 @@ The v2 image completed 16 consecutive cold primes (4 production, 4 at 512 MiB he
 
 A mid-prime `/proc/<pid>/maps` snapshot (`v3-prod-1.maps`, 856 mappings, 869 GiB of address space) shows the layout this engine has in every run: two ~190 GiB `PROT_NONE` device reservations at low addresses (where the traced `0x4_2000_0000` and `0x33_aee0_0000` pointers fall), further device reservations of 1 to 30 GiB in the high `mmap` region, then 62 GiB of pinned host memory (`/dev/zero (deleted)` shared mappings: the 60.8 GiB pinned hot set and the 1.23 GiB embedding table), then the read-only `mmap`s of the 48 checkpoint shards (two of 51.6 GiB, the rest 1 to 5 GiB), then libraries and stacks. In the faulting process the device allocations topped out at `0x7d33_44e0_0000` and the fault address sat 434 GiB above that. Applying the same offset to the snapshot's top device reservation lands above the pinned host region, in or just past the checkpoint `mmap`s. Address-space layout randomisation shifts regions between processes, so this is suggestive only: the GPU 2 kernel most likely read a **host** address that was not GPU-mapped, either a pageable checkpoint page, or pinned memory that had been released. Checkpoint host pointers are only ever passed to `cudaMemcpyAsync` (copy engine) in the native prompt path, never to kernels, which does not fit a GRAPHICS-engine fault; a stale or corrupted pointer reaching a kernel through a descriptor remains possible. The next faulting dump settles this directly because it prints the process map of the faulting process.
 
+### v4 follow-up: 25 fault-free primes on the v2 image (2026-12-04/05)
+
+A further loop (labels `v4-prod-1` to `v4-prod-9`, 23:45 to 00:36 PST) ran the same protocol on the same image (`release-trace-v2-20261204`, `sha256:a6925ed8…`) with production settings and map snapshots. All nine primes completed (214.5 to 215.3 s, client exit 0), no trace dump, no new kernel Xid (the boot's Xid count stayed at 5). The loop was then stopped on request: the runner was killed after the `v4-prod-9` summary line, and the `v4-prod-10` container it had just started was removed during boot, before any request was sent. No fault landed, so there is no matcher output or address classification from this round.
+
+The v2 image has now completed **25 consecutive cold six-client 400k primes without a fault** (8 in the v2 batch, 8 in v3, 9 in v4). The non-v2 runs on the same protocol faulted twice in three primes (the untraced fence control on its first prime, the v1 trace image on its second). If the v2 image faulted at today's pooled protocol rate of about 1 in 9, 25 clean primes would occur by chance with probability (8/9)^25, about 5%. This makes it the leading explanation that the v2 image's additional instrumentation (the Rust-side traced wrappers for kernel scratch, TP2 rank I/O and receive buffers, the TP2 host bounce buffer and the raw frees in `scratch_preflight.rs`, plus pinned-host recording) shifts allocation timing enough to hide the race. This is not proven: the v1 image faulted once in only two attempts, and the non-v2 sample is very small.
+
+**Recommendation.** The next time the GPUs are free, run the loop on the v1-style image (`ds4-flash-rs:release-trace-20261204`, native-only tracing without Rust wrappers), or on a v2 build with only the Rust wrappers removed. If the fault returns there and not on v2, the Rust-side allocation timing is part of the race, and the Rust allocation sites become the place to look. Also keep the process-map dump, which is native-only and does not alter timing, so the next catch can be classified exactly. Until a dump with a process map exists, the attribution stays at "a host-side address, not engine-allocated device memory".
+
 ## Hazards found while reading
 
 - `src/moe/scratch_preflight.rs` (pressure release): evicts an expert slot and frees it with a raw synchronous `cudaFree`, bypassing `ds_slot_free` and every reader fence; the comment assumes all users have finished. It also frees drained plain buffers raw. Both now go through traced wrappers, so a fault on either shows its tag.
@@ -52,8 +61,8 @@ A mid-prime `/proc/<pid>/maps` snapshot (`v3-prod-1.maps`, 856 mappings, 869 GiB
 
 ## Decision
 
-No production change. The trace stays in `main` behind `DS4_RELEASE_TRACE` (default off). Keep running the reproduction loop on the v2 image until a fault lands with host and Rust coverage; then classify the address with the matcher and the dumped process map.
+No production change. The trace stays in `main` behind `DS4_RELEASE_TRACE` (default off). After 25 fault-free primes on the v2 image, the loop was paused on 2026-12-05 because the fault proved too hard to reproduce with that image. The next attempt should use the v1-style native-only trace image (see the v4 follow-up).
 
 ## Receipts
 
-[`results/agents/release-trace-20261204/`](../results/agents/release-trace-20261204/): per-attempt `*.server.log` (the 21:15:09 dump is in `prod-2.server.log`), `*.xid`, `*.vram`, `*-cold400k.jsonl`, v3 `*.maps` snapshots, `summary.log`. Worktree `/tmp/ds4-release-trace-20261204`.
+[`results/agents/release-trace-20261204/`](../results/agents/release-trace-20261204/): per-attempt `*.server.log` (the 21:15:09 dump is in `prod-2.server.log`), `*.xid`, `*.vram`, `*-cold400k.jsonl`, v3/v4 `*.maps` snapshots, `summary.log`. Worktree `/tmp/ds4-release-trace-20261204`.
