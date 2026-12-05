@@ -513,10 +513,10 @@ fn router(state: Arc<ServerState>) -> Router {
 }
 pub fn serve(mut model: Model, tokenizer: Tokenizer, addr: &str, key: String) -> Result<()> {
     ensure!(!key.trim().is_empty(), "a nonempty API key is required");
-    model.warm_up()?;
+    let limits = Limits::configured()?;
+    model.warm_up(limits.resident)?;
     let mut plain = tokenizer.clone();
     plain.with_added_vocabulary(AddedVocabulary::new());
-    let limits = Limits::configured()?;
     let swap = SwapStore::configured()?;
     let (queue, jobs) = mpsc::channel(limits.live.max(QUEUE));
     let metrics = Arc::new(Mutex::new(Metrics {
