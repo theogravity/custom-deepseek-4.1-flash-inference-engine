@@ -157,6 +157,7 @@ extern "C" {
     fn ds_scratch_query(event: *mut c_void, ready: *mut bool) -> c_int;
     fn ds_scratch_destroy(event: *mut c_void);
     fn ds_free(device: c_int, ptr: *mut c_void);
+    fn ds_free_collect(device: c_int, force: c_int);
     fn ds_dense_error() -> *const c_char;
     fn ds_set_device(device: c_int) -> c_int;
     #[cfg(test)]
@@ -180,6 +181,14 @@ fn dev_free(device: c_int, ptr: *mut c_void) {
         return fake_cuda::free(ptr);
     }
     unsafe { ds_free(device, ptr) }
+}
+// Issue the deferred plain frees whose all-stream fences have completed.
+fn dev_free_collect(device: c_int) {
+    #[cfg(test)]
+    if fake_cuda::on() {
+        return;
+    }
+    unsafe { ds_free_collect(device, 0) }
 }
 fn dev_set_device(device: c_int) -> c_int {
     #[cfg(test)]
@@ -1408,9 +1417,12 @@ impl Runtime {
         if self.arena_scope {
             // One step on the arena clock; buffers idle past
             // `DS4_DECODE_ARENA_IDLE_STEPS` are freed (fenced `ds_free`).
-            for pool in self.pools.values() {
+            for (&device, pool) in &self.pools {
                 let aged = pool.lock().unwrap_or_else(|e| e.into_inner()).arena.tick();
-                drop(aged);
+                if !aged.is_empty() {
+                    drop(aged);
+                    dev_free_collect(device);
+                }
             }
         }
     }
@@ -1488,7 +1500,12 @@ impl Runtime {
                 // Evicted idle buffers are freed here, each behind ds_free's
                 // all-stream fence.
                 let (admitted, evicted) = p.arena.admit(len, capacity);
-                drop(evicted);
+                if !evicted.is_empty() {
+                    drop(evicted);
+                    // Return the bytes whose fences already completed before
+                    // the allocation below reserves or measures free VRAM.
+                    dev_free_collect(self.device);
+                }
                 admitted
             };
             if admitted {

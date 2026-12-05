@@ -195,12 +195,14 @@ impl DecodeArena {
     }
 
     /// The smallest idle buffer that serves `len` and whose readers have
-    /// retired (`generation <= completed`); the oldest within its class.
+    /// retired (`generation <= completed`); the newest such entry within its
+    /// class, so after a burst the surplus copies stay idle and age out
+    /// instead of rotating through every step.
     pub(super) fn best_ready(&self, len: usize, completed: u64) -> Option<(usize, usize)> {
         self.idle.range(len..=max_fit(len)).find_map(|(&capacity, bucket)| {
             bucket
                 .iter()
-                .position(|e| e.allocation.generation <= completed)
+                .rposition(|e| e.allocation.generation <= completed)
                 .map(|i| (capacity, i))
         })
     }
@@ -538,12 +540,14 @@ mod tests {
         let next = arena.best_ready(20_000, 3).unwrap();
         assert_eq!(next.0, class(30_000));
         assert!(!fits(class(40_000), 20_000));
-        // Within a class the oldest ready entry goes first.
+        // Within a class the newest ready entry goes first: the surplus of a
+        // burst stays at the front of the queue, untouched, and ages out.
         let mut arena = self::arena(1 << 20, 0);
         for generation in [5, 1, 2] {
             arena.give_back(alloc(0, 512), generation);
         }
-        assert_eq!(arena.best_ready(500, 2), Some((512, 1)));
+        assert_eq!(arena.best_ready(500, 2), Some((512, 2)));
+        assert_eq!(arena.best_ready(500, 1), Some((512, 1)));
     }
 
     #[test]

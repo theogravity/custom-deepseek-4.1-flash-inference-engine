@@ -391,7 +391,8 @@ The concurrent `DS4_ALLOC_TRACE=1` run on the coding fixture reports, per call s
   process-wide counters and `/metrics` stats. Unit tests:
   - configuration validation, and refusal without tracking or with async transients;
   - class alignment, slack (≤ ~1.78 × `len`) and monotonicity;
-  - reuse waits for the reader generation; best fit, oldest first within a class;
+  - reuse waits for the reader generation; best fit, newest ready first within a class
+    (so a burst's surplus idles and ages out);
   - cap: evict the oldest unfitting idle buffers, or refuse without evicting; never evict a
     fitting one; cancel and high water;
   - aging after the configured idle steps, and none when disabled;
