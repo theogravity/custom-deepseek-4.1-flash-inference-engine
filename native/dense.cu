@@ -363,20 +363,42 @@ extern "C" void ds_free(int device, void *ptr) {
 // later work can use them: one snapshot taken now covers every earlier use,
 // exactly as the per-pointer snapshots (taken microseconds apart) did.
 // The cudaFree calls themselves are unchanged (one per buffer, issued once
-// the fence completes). Per pointer, fence i is usually checked when buffer
-// i+1 is retired, so most buffers were freed before the caller re-measured
-// free memory. To keep that, the batch polls its fence for up to
-// DS4_FREE_BATCH_SPIN_US (default 8) microseconds per buffer before leaving
-// it to the deferred collector.
+// the fence completes).
+//
+// `wait`: how many of these buffers the caller re-measures free memory for
+// right after this call (the capacity reclaim; 0 for trims and for pressure
+// passes, which drain the devices themselves). Per pointer, fence i was
+// usually checked while buffer i+1 was retired, so most buffers were freed
+// before the re-measure. To keep that, the batch polls its fence (every
+// ~4 us, so at most ~80 cudaEventQuery calls for a 21-buffer reclaim at the
+// default) for up to DS4_FREE_BATCH_SPIN_US (default 15) us per waited
+// buffer before leaving it to the deferred collector. If the fenced streams
+// stay busy past that window the re-measure sees fewer frees than the
+// per-pointer path would have, and capacity() may evict more: a residency
+// difference, never an output difference.
 static int free_batch_spin_us() {
   static const int us = [] {
     const char *v = std::getenv("DS4_FREE_BATCH_SPIN_US");
-    int n = v ? std::atoi(v) : 8;
+    int n = v ? std::atoi(v) : 15;
     return n < 0 ? 0 : n;
   }();
   return us;
 }
-extern "C" void ds_free_batch(int device, void *const *ptrs, size_t count) {
+// Pointers still waiting in the deferred-free queue of `device` (tests).
+extern "C" size_t ds_free_deferred_pending(int device) {
+  if (device < 0 || device >= 16) return 0;
+  std::lock_guard<std::mutex> lock(deferred_mutex);
+  size_t n = 0;
+  for (auto &entry : deferred[device]) n += 1 + entry.more.size();
+  return n;
+}
+// Fatal host/device divergence detected outside the CUDA allocator (Rust):
+// same exit as a failed retirement, with the release trace dumped.
+extern "C" void ds_fatal_exit(const char *what) {
+  std::fprintf(stderr, "%s; terminating worker\n", what);
+  ds_release_trace_exit(__FILE__, __LINE__);
+}
+extern "C" void ds_free_batch(int device, void *const *ptrs, size_t count, size_t wait) {
   if (!ptrs || count == 0) return;
   const bool batched = count > 1 && !ds_async_transients() && free_all_devices() &&
                        device >= 0 && device < 16 && device_count() <= 2 && device < device_count();
@@ -415,8 +437,9 @@ extern "C" void ds_free_batch(int device, void *const *ptrs, size_t count) {
     if (!entry.ptr) entry.ptr = ptrs[i];
     else entry.more.push_back(ptrs[i]);
   }
-  if (const int spin = free_batch_spin_us(); spin > 0 && entry.ptr) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(spin * int64_t(count));
+  if (const int spin = free_batch_spin_us(); spin > 0 && wait > 0 && entry.ptr) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::microseconds(int64_t(spin) * int64_t(wait < count ? wait : count));
     for (;;) {
       auto status = cudaEventQuery(done);
       if (status != cudaErrorNotReady) {
@@ -425,7 +448,7 @@ extern "C" void ds_free_batch(int device, void *const *ptrs, size_t count) {
       }
       const auto now = std::chrono::steady_clock::now();
       if (now >= deadline) break;
-      const auto pause = std::min(deadline, now + std::chrono::microseconds(2));
+      const auto pause = std::min(deadline, now + std::chrono::microseconds(4));
       while (std::chrono::steady_clock::now() < pause) {}
     }
   }

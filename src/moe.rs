@@ -227,6 +227,9 @@ unsafe extern "C" {
     fn ds_slot_table_free(device: i32, table: *mut c_void);
     fn ds_slot_table_set(table: *mut c_void, index: i32, value: u64) -> i32;
     fn ds_slot_table_set_many(table: *mut c_void, index: *const i32, value: *const u64, n: i32) -> i32;
+    // Tests replace the fatal path with a panic (`table_divergence_fatal`).
+    #[cfg_attr(test, allow(dead_code))]
+    fn ds_fatal_exit(what: *const c_char);
     fn ds_slot_table_read(device: i32, table: *const c_void, entries: i32, host: *mut u64) -> i32;
     fn ds_homes_begin(link: *mut *mut c_void, a: i32, b: i32) -> i32;
     fn ds_homes_pull(
@@ -1434,7 +1437,9 @@ impl DeviceCache {
             let arena_idle = idle_pool.clone();
             if let Pressure::Plain { reclaim } = pressure {
                 if let Some(pool) = idle_pool.take() {
-                    pool.lock().unwrap_or_else(|p| p.into_inner()).reclaim(reclaim);
+                    // The pressure pass drains every device and collects all
+                    // deferred frees before it measures: no poll window.
+                    pool.lock().unwrap_or_else(|p| p.into_inner()).reclaim_no_wait(reclaim);
                 }
             }
             let idle_scratch = idle_pool.clone();
@@ -1929,15 +1934,40 @@ impl DeviceCache {
 
     /// Launch the queued updates in order (one launch per 30) on the current
     /// device's stream, the stream the single updates used; stop queueing.
+    ///
+    /// Unlike the immediate path (which mirrors before touching the host map,
+    /// so a failed launch leaves both unchanged), the queued updates belong to
+    /// host-map changes and slot frees that already happened. A table left
+    /// behind could hand a descriptor builder a freed slot (the Xid 31
+    /// pattern), so a failed launch is retried once and a second failure is
+    /// fatal, like a failed allocator retirement.
     fn end_table_batch(&mut self) -> Result<()> {
         self.table_batch = false;
         if self.table_pending.is_empty() {
             return Ok(());
         }
         let (index, value): (Vec<i32>, Vec<u64>) = self.table_pending.drain(..).unzip();
-        cuda(unsafe {
-            ds_slot_table_set_many(self.slot_table, index.as_ptr(), value.as_ptr(), index.len().try_into()?)
-        })
+        let n: i32 = index.len().try_into()?;
+        let mut status = table_set_many(self.slot_table, &index, &value, n);
+        if status != 0 {
+            // Launch errors are not sticky: clear this one and retry (all
+            // updates again; reapplying the ones that landed is idempotent).
+            if unsafe { cudaPeekAtLastError() } == status {
+                unsafe { cudaGetLastError() };
+            }
+            eprintln!(
+                "slot table batch: launch of {n} updates on device {} failed ({status}), retrying",
+                self.device
+            );
+            status = table_set_many(self.slot_table, &index, &value, n);
+        }
+        if status != 0 {
+            table_divergence_fatal(&format!(
+                "slot table batch: {n} updates on device {} failed twice ({status}); the device table no longer matches the expert cache",
+                self.device
+            ));
+        }
+        Ok(())
     }
 
     /// `DS4_SLOT_TABLE_VERIFY=1`: compare the device table with the host map.
@@ -1945,6 +1975,16 @@ impl DeviceCache {
         if self.slot_table.is_null() {
             return Ok(());
         }
+        let (resident, mismatched) = self.slot_table_mismatches()?;
+        eprintln!(
+            "slot table verify: device {} {resident} full slots, {mismatched} mismatched entries",
+            self.device
+        );
+        Ok(())
+    }
+
+    /// (resident full slots, device table entries that differ from the host map).
+    fn slot_table_mismatches(&self) -> Result<(usize, usize)> {
         let mut host = vec![0u64; EXPERT_KEYS];
         cuda(unsafe {
             ds_slot_table_read(
@@ -1962,11 +2002,7 @@ impl DeviceCache {
         }
         let mismatched = host.iter().zip(&expected).filter(|(a, b)| a != b).count();
         let resident = expected.iter().filter(|v| **v != 0).count();
-        eprintln!(
-            "slot table verify: device {} {resident} full slots, {mismatched} mismatched entries",
-            self.device
-        );
-        Ok(())
+        Ok((resident, mismatched))
     }
 
     fn touch(&mut self, key: Key, stamp: u64) -> Option<usize> {
@@ -2422,6 +2458,67 @@ fn full_tail_rows() -> usize {
 }
 
 /// `DS4_GPU_SLOT_TABLE=1`: keep a device-resident mirror of the full-slot pointers.
+fn table_set_many(table: *mut c_void, index: &[i32], value: &[u64], n: i32) -> i32 {
+    #[cfg(test)]
+    if let Some(status) = fake_table::launch(index, value) {
+        return status;
+    }
+    unsafe { ds_slot_table_set_many(table, index.as_ptr(), value.as_ptr(), n) }
+}
+
+/// Terminate the worker (release trace dumped). Tests panic instead.
+fn table_divergence_fatal(what: &str) -> ! {
+    #[cfg(test)]
+    panic!("{what}");
+    #[cfg(not(test))]
+    {
+        let what = std::ffi::CString::new(what).unwrap_or_default();
+        unsafe { ds_fatal_exit(what.as_ptr()) };
+        std::process::abort()
+    }
+}
+
+/// Test double for `ds_slot_table_set_many`: while enabled, launches are
+/// logged on this thread and the next `fail` launches return an error.
+#[cfg(test)]
+mod fake_table {
+    use std::cell::{Cell, RefCell};
+    thread_local! {
+        static ON: Cell<bool> = const { Cell::new(false) };
+        static FAIL: Cell<usize> = const { Cell::new(0) };
+        static LOG: RefCell<Vec<Vec<(i32, u64)>>> = const { RefCell::new(Vec::new()) };
+    }
+    pub(super) struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ON.with(|c| c.set(false));
+        }
+    }
+    pub(super) fn enable(fail: usize) -> Guard {
+        ON.with(|c| c.set(true));
+        FAIL.with(|c| c.set(fail));
+        LOG.with(|l| l.borrow_mut().clear());
+        Guard
+    }
+    pub(super) fn launch(index: &[i32], value: &[u64]) -> Option<i32> {
+        if !ON.with(Cell::get) {
+            return None;
+        }
+        if FAIL.with(|f| {
+            let n = f.get();
+            f.set(n.saturating_sub(1));
+            n > 0
+        }) {
+            return Some(719);
+        }
+        LOG.with(|l| l.borrow_mut().push(index.iter().copied().zip(value.iter().copied()).collect()));
+        Some(0)
+    }
+    pub(super) fn launches() -> Vec<Vec<(i32, u64)>> {
+        LOG.with(|l| l.borrow().clone())
+    }
+}
+
 /// `DS4_SLOT_TABLE_BATCH=1`: a resident decode layer's slot-table updates
 /// (evictions and uploads during `capacity()` and the acquires) are queued
 /// and launched as one kernel before the descriptor build, instead of one
@@ -7367,29 +7464,112 @@ mod tests {
     }
 
     #[test]
-    fn slot_table_batch_queues_updates_in_order() {
+    fn slot_table_batch_launches_queued_updates_in_order() {
         let mut cache = DeviceCache::new(0).unwrap();
         // Off by default: begin leaves the immediate path selected.
         cache.begin_table_batch();
         assert!(!cache.table_batch);
+        let _fake = fake_table::enable(0);
+        // Nothing queued: ending a batch launches nothing.
         cache.end_table_batch().unwrap();
+        assert!(fake_table::launches().is_empty());
         cache.table_batch = true;
         let updates = [(7, 0x1000u64), (9, 0x2000), (7, 0), (11, 0x1000), (9, 0)];
         for &(index, value) in &updates {
             cache.table_update(index, value).unwrap();
         }
-        assert_eq!(cache.table_pending, updates);
-        // In-order replay (the kernel's single thread) equals the per-update
-        // launches: the last write to an index wins.
-        let mut sequential = [0u64; 16];
-        for &(i, v) in &updates {
-            sequential[i as usize] = v;
-        }
-        assert_eq!((sequential[7], sequential[9], sequential[11]), (0, 0, 0x1000));
-        cache.table_pending.clear();
-        cache.table_batch = false;
-        // Nothing queued: ending a batch launches nothing.
+        assert!(fake_table::launches().is_empty(), "queued, not launched");
         cache.end_table_batch().unwrap();
+        assert_eq!(fake_table::launches(), vec![updates.to_vec()]);
+        assert!(!cache.table_batch && cache.table_pending.is_empty());
+    }
+
+    #[test]
+    fn slot_table_batch_retries_a_failed_launch_once() {
+        let mut cache = DeviceCache::new(0).unwrap();
+        let _fake = fake_table::enable(1);
+        cache.table_batch = true;
+        let updates = [(3, 0x3000u64), (3, 0), (4, 0x3000)];
+        for &(index, value) in &updates {
+            cache.table_update(index, value).unwrap();
+        }
+        cache.end_table_batch().unwrap();
+        // The failed launch is not logged; the retry carries every update.
+        assert_eq!(fake_table::launches(), vec![updates.to_vec()]);
+        assert!(cache.table_pending.is_empty());
+    }
+
+    #[test]
+    fn slot_table_batch_second_failure_is_fatal() {
+        let mut cache = DeviceCache::new(0).unwrap();
+        let _fake = fake_table::enable(2);
+        cache.table_batch = true;
+        cache.table_update(5, 0x5000).unwrap();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cache.end_table_batch()));
+        let message = outcome.expect_err("two failed launches must not return");
+        let text = message
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .unwrap_or_default();
+        assert!(text.contains("failed twice"), "{text}");
+        assert!(fake_table::launches().is_empty());
+    }
+
+    /// Device check of `DS4_SLOT_TABLE_BATCH`: after a batched layer that
+    /// evicts and uploads, the device table equals the host map (no
+    /// mismatches), and before the flush it did not. Run (GPU agent):
+    /// DS4_GPU_SLOT_TABLE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1 \
+    ///   cargo test --release --locked --features recipe-prefill,flashinfer-prefill \
+    ///   cuda_slot_table_batch_matches_host_map -- --ignored --nocapture
+    #[test]
+    #[ignore = "requires a CUDA device and DS4_GPU_SLOT_TABLE=1"]
+    fn cuda_slot_table_batch_matches_host_map() -> Result<()> {
+        ensure!(gpu_slot_table(), "set DS4_GPU_SLOT_TABLE=1");
+        cuda(unsafe { cudaSetDevice(0) })?;
+        let mut cache = DeviceCache::new(0)?;
+        cache.frequencies = Some(vec![0; EXPERT_KEYS].into_boxed_slice());
+        let result = slot_table_batch_on_device(&mut cache);
+        // Fake slot addresses must never reach `ds_slot_free` on drop.
+        cache.slots.clear();
+        result
+    }
+
+    fn slot_table_batch_on_device(cache: &mut DeviceCache) -> Result<()> {
+        let layer = Backbone(3);
+        // Fake slot addresses: the table only stores pointers.
+        let slot = |i: usize| 0x7000_0000usize + i * 0x1000;
+        for i in 0..8 {
+            cache.clock += 1;
+            let stamp = cache.clock;
+            cache.publish_slot(layer.full(i), slot(i), stamp, DeviceCache::mirror_slot)?;
+            cache.resident_bytes += SLOT_BYTES;
+        }
+        cuda(unsafe { cudaDeviceSynchronize() })?;
+        ensure!(cache.slot_table_mismatches()? == (8, 0), "immediate mirror");
+        // One batched layer: three evictions (LFU order) and three uploads,
+        // one of them into an evicted slot's address.
+        cache.table_batch = true;
+        let group_start = cache.clock;
+        let mut freed = Vec::new();
+        for _ in 0..3 {
+            freed.push(cache.evict_slot(group_start)?.0);
+        }
+        for (n, expert) in [20usize, 21, 22].into_iter().enumerate() {
+            cache.clock += 1;
+            let stamp = cache.clock;
+            let address = if n == 0 { freed[0] } else { slot(expert) };
+            cache.publish_slot(layer.full(expert), address, stamp, DeviceCache::mirror_slot)?;
+            cache.resident_bytes += SLOT_BYTES;
+        }
+        ensure!(cache.table_pending.len() == 6, "six queued updates");
+        cuda(unsafe { cudaDeviceSynchronize() })?;
+        let (_, before) = cache.slot_table_mismatches()?;
+        ensure!(before > 0, "updates were applied before the flush");
+        cache.end_table_batch()?;
+        cuda(unsafe { cudaDeviceSynchronize() })?;
+        let (resident, mismatched) = cache.slot_table_mismatches()?;
+        ensure!((resident, mismatched) == (8, 0), "after flush: {resident} resident, {mismatched} mismatched");
+        Ok(())
     }
 
     /// CPU cost of the resident decode hit path (`acquire` on a resident
