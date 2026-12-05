@@ -551,6 +551,131 @@ impl Pressure {
     }
 }
 
+/// The steps of one allocation-pressure pass, in the order `run_pressure`
+/// takes them (a trait so the order is testable without a GPU).
+trait PressureSteps {
+    /// Physical free bytes after draining every execution device.
+    fn measure(&mut self) -> Result<usize>;
+    /// Free the idle pooled scratch (once per pass).
+    fn trim_scratch(&mut self) -> Result<usize>;
+    /// Free the idle peer index (once per pass).
+    fn trim_index(&mut self) -> Result<usize>;
+    /// `DS4_DECODE_ARENA=1`: free the arena's idle buffers (once per pass),
+    /// only after no expert slot is left to evict.
+    fn release_arena(&mut self) -> Result<usize>;
+    /// Evict up to a batch of expert slots toward `needed` bytes, decrementing
+    /// `remaining`; sets it to 0 when no candidate is left.
+    fn evict(&mut self, remaining: &mut usize, needed: usize) -> Result<()>;
+}
+
+fn run_pressure(
+    steps: &mut impl PressureSteps,
+    mut remaining: usize,
+    target: impl Fn(usize) -> usize,
+    first_free: &mut Option<usize>,
+    final_free: &mut usize,
+) -> Result<()> {
+    let (mut scratch_done, mut index_done, mut arena_done) = (false, false, false);
+    loop {
+        let free = steps.measure()?;
+        *final_free = free;
+        let target = target(*first_free.get_or_insert(free));
+        if free >= target {
+            return Ok(());
+        }
+        if !scratch_done {
+            scratch_done = true;
+            if steps.trim_scratch()? != 0 {
+                continue; // Re-measure before relinquishing the idle index.
+            }
+        }
+        if !index_done {
+            index_done = true;
+            if steps.trim_index()? != 0 {
+                continue;
+            }
+        }
+        if remaining == 0 {
+            if !arena_done {
+                arena_done = true;
+                if steps.release_arena()? != 0 {
+                    continue;
+                }
+            }
+            return Ok(());
+        }
+        steps.evict(&mut remaining, target - free)?;
+    }
+}
+
+struct DevicePressure<'a> {
+    cache: &'a mut DeviceCache,
+    idle_scratch: Option<std::sync::Arc<std::sync::Mutex<Pool>>>,
+    idle_pool: Option<std::sync::Arc<std::sync::Mutex<Pool>>>,
+    arena_idle: Option<std::sync::Arc<std::sync::Mutex<Pool>>>,
+    group_start: u64,
+}
+
+impl PressureSteps for DevicePressure<'_> {
+    fn measure(&mut self) -> Result<usize> {
+        drained_physical_free(self.cache.device, &self.cache.execution_devices)
+    }
+    fn trim_scratch(&mut self) -> Result<usize> {
+        reclaim_once(&mut self.idle_scratch, |pool| {
+            pool.lock().unwrap_or_else(|p| p.into_inner()).trim_scratch_checked()
+        })
+    }
+    fn trim_index(&mut self) -> Result<usize> {
+        let released = reclaim_once(&mut self.idle_pool, |pool| {
+            let mut idle = pool.lock().unwrap_or_else(|p| p.into_inner());
+            idle.peer_index.as_mut().map_or(Ok(0), |index| index.trim_idle())
+        })?;
+        if released != 0 {
+            eprintln!("scratch recovery device={} peer_index_released_bytes={released}", self.cache.device);
+        }
+        Ok(released)
+    }
+    fn release_arena(&mut self) -> Result<usize> {
+        let released = reclaim_once(&mut self.arena_idle, |pool| {
+            Ok(pool.lock().unwrap_or_else(|p| p.into_inner()).release_arena_idle())
+        })?;
+        if released != 0 {
+            eprintln!("scratch recovery device={} decode_arena_released_bytes={released}", self.cache.device);
+        }
+        Ok(released)
+    }
+    fn evict(&mut self, remaining: &mut usize, needed: usize) -> Result<()> {
+        let cache = &mut *self.cache;
+        let mut released = 0;
+        let mut retired = Vec::new();
+        let mut eviction_error = None;
+        for _ in 0..8.min(*remaining) {
+            let Some(victim) = cache.eviction_candidate(self.group_start) else {
+                *remaining = 0;
+                break;
+            };
+            let (slot, count) = match cache.remove_victim(victim) {
+                Ok(removed) => removed,
+                Err(error) => {
+                    eviction_error = Some(error);
+                    break;
+                }
+            };
+            retired.push(slot);
+            *remaining -= 1;
+            released += count;
+            if released >= needed {
+                break;
+            }
+        }
+        free_slots(cache.device, &mut retired);
+        match eviction_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
 fn drained_physical_free(device: i32, execution_devices: &[i32]) -> Result<usize> {
     let mut free = 0;
     let rc = unsafe {
@@ -1248,74 +1373,24 @@ impl DeviceCache {
             let mut idle_pool = self.idle_pool.as_ref().and_then(|p| p.upgrade());
             // `DS4_DECODE_ARENA=1`: the arena's idle buffers are released only
             // once no expert slot is left to evict.
-            let mut arena_idle = idle_pool.clone();
+            let arena_idle = idle_pool.clone();
             if let Pressure::Plain { reclaim } = pressure {
                 if let Some(pool) = idle_pool.take() {
                     pool.lock().unwrap_or_else(|p| p.into_inner()).reclaim(reclaim);
                 }
             }
-            let mut idle_scratch = idle_pool.clone();
+            let idle_scratch = idle_pool.clone();
             // The pool may hold fragmented chunks. Re-measure physical bytes
             // after each batch. The initial slot count bounds the whole pass.
-            let mut remaining = self.slots.len();
-            loop {
-                let free = drained_physical_free(self.device, &self.execution_devices)?;
-                final_free = free;
-                let target = pressure.target(bytes, *first_free.get_or_insert(free));
-                if free >= target {
-                    break;
-                }
-                if reclaim_once(&mut idle_scratch, |pool| {
-                    pool.lock().unwrap_or_else(|p| p.into_inner()).trim_scratch_checked()
-                })? != 0 {
-                    continue; // Re-measure before relinquishing the idle index.
-                }
-                let released_index = reclaim_once(&mut idle_pool, |pool| {
-                    let mut idle = pool.lock().unwrap_or_else(|p| p.into_inner());
-                    idle.peer_index.as_mut().map_or(Ok(0), |index| index.trim_idle())
-                })?;
-                if released_index != 0 {
-                    eprintln!("scratch recovery device={} peer_index_released_bytes={released_index}", self.device);
-                    continue;
-                }
-                if remaining == 0 {
-                    let released_arena = reclaim_once(&mut arena_idle, |pool| {
-                        Ok(pool.lock().unwrap_or_else(|p| p.into_inner()).release_arena_idle())
-                    })?;
-                    if released_arena != 0 {
-                        eprintln!("scratch recovery device={} decode_arena_released_bytes={released_arena}", self.device);
-                        continue;
-                    }
-                    break;
-                }
-                let mut released = 0;
-                let mut retired = Vec::new();
-                let mut eviction_error = None;
-                for _ in 0..8.min(remaining) {
-                    let Some(victim) = self.eviction_candidate(group_start) else {
-                        remaining = 0;
-                        break;
-                    };
-                    let (slot, count) = match self.remove_victim(victim) {
-                        Ok(removed) => removed,
-                        Err(error) => {
-                            eviction_error = Some(error);
-                            break;
-                        }
-                    };
-                    retired.push(slot);
-                    remaining -= 1;
-                    released += count;
-                    if released >= target - free {
-                        break;
-                    }
-                }
-                free_slots(self.device, &mut retired);
-                if let Some(error) = eviction_error {
-                    return Err(error);
-                }
-            }
-            Ok(())
+            let remaining = self.slots.len();
+            let mut steps = DevicePressure {
+                cache: self,
+                idle_scratch,
+                idle_pool,
+                arena_idle,
+                group_start,
+            };
+            run_pressure(&mut steps, remaining, |first| pressure.target(bytes, first), &mut first_free, &mut final_free)
         })();
         let restore = cuda(unsafe { cudaSetDevice(original) });
         let result = result.and(restore);
@@ -2710,7 +2785,8 @@ fn forward_prompt_device<const E: usize, const K: usize>(
             )
         })?;
     }
-    let mut compact = rt.buffer(batch * HIDDEN)?;
+    // Peer-collect destination: pooled, never in the decode arena.
+    let mut compact = rt.pooled_buffer(batch * HIDDEN)?;
     cuda(unsafe { ds_moe_peer_mark_compact(link) })?;
     // All potentially evicting allocation work is complete. Take the slot
     // snapshots immediately before the kernels that consume their pointers.
@@ -6547,6 +6623,82 @@ mod tests {
         );
         assert_eq!(result.unwrap_err().to_string(), "deferred cudaFree failed");
         assert_eq!(attempts, 1);
+    }
+
+    #[derive(Default)]
+    struct FakePressure {
+        free: usize,
+        slots: usize,
+        slot_bytes: usize,
+        scratch: usize,
+        arena: usize,
+        log: Vec<&'static str>,
+    }
+    impl PressureSteps for FakePressure {
+        fn measure(&mut self) -> Result<usize> {
+            Ok(self.free)
+        }
+        fn trim_scratch(&mut self) -> Result<usize> {
+            self.log.push("scratch");
+            self.free += self.scratch;
+            Ok(std::mem::take(&mut self.scratch))
+        }
+        fn trim_index(&mut self) -> Result<usize> {
+            self.log.push("index");
+            Ok(0)
+        }
+        fn release_arena(&mut self) -> Result<usize> {
+            self.log.push("arena");
+            self.free += self.arena;
+            Ok(std::mem::take(&mut self.arena))
+        }
+        fn evict(&mut self, remaining: &mut usize, needed: usize) -> Result<()> {
+            self.log.push("evict");
+            let mut released = 0;
+            for _ in 0..8.min(*remaining) {
+                if self.slots == 0 {
+                    *remaining = 0;
+                    break;
+                }
+                self.slots -= 1;
+                *remaining -= 1;
+                self.free += self.slot_bytes;
+                released += self.slot_bytes;
+                if released >= needed {
+                    break;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn pressure(mut steps: FakePressure, target: usize) -> (FakePressure, usize) {
+        let (mut first, mut last) = (None, 0);
+        let remaining = steps.slots;
+        run_pressure(&mut steps, remaining, |_| target, &mut first, &mut last).unwrap();
+        (steps, last)
+    }
+
+    #[test]
+    fn pressure_releases_the_decode_arena_only_after_expert_slots_run_out() {
+        // Slots cannot cover the target: every slot goes first, then the arena.
+        let (s, free) = pressure(FakePressure { slots: 10, slot_bytes: 10, scratch: 5, arena: 1000, ..Default::default() }, 500);
+        assert_eq!(s.slots, 0);
+        let arena_at = s.log.iter().position(|&l| l == "arena").unwrap();
+        assert!(s.log[..arena_at].iter().filter(|&&l| l == "evict").count() >= 2);
+        assert!(!s.log[arena_at..].contains(&"evict"));
+        assert_eq!(s.log.iter().filter(|&&l| l == "arena").count(), 1);
+        assert_eq!(free, 5 + 100 + 1000);
+        // Slots suffice: the arena is never touched.
+        let (s, _) = pressure(FakePressure { slots: 50, slot_bytes: 10, arena: 1000, ..Default::default() }, 200);
+        assert!(!s.log.contains(&"arena") && s.arena == 1000);
+        // No slots at all: idle scratch and index first, then the arena.
+        let (s, free) = pressure(FakePressure { scratch: 5, arena: 7, ..Default::default() }, 100);
+        assert_eq!(s.log, ["scratch", "index", "arena"]);
+        assert_eq!(free, 12, "still short: the pass ends after the single arena release");
+        // Enough after the scratch trim: nothing else runs.
+        let (s, _) = pressure(FakePressure { scratch: 100, arena: 7, slots: 3, slot_bytes: 1, ..Default::default() }, 50);
+        assert_eq!(s.log, ["scratch"]);
     }
 
     #[test]

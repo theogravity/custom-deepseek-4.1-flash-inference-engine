@@ -108,14 +108,26 @@ once pool hits are subtracted.
 - **Size classes.** Up to 16k elements, requests round up to 256-element (1 KiB) multiples. Above
   that they use the pool's 2^(1/4) classes (`class_capacity`, at most 19 % slack, 256-element
   multiples). A free buffer serves a request when `len <= capacity <= 1.5 × class(len)`, best fit
-  first. Decode shapes change every step (verified rows, contexts, compressed pairs), so exact
-  sizes would rarely match.
+  first, so a buffer can be up to about 1.78 × the request (1.5 × a class that is itself up to
+  19 % above `len`). Decode shapes change every step (verified rows, contexts, compressed pairs),
+  so exact sizes would rarely match. The free list is bucketed by capacity (a `BTreeMap` of
+  return-ordered queues), so a lookup scans only the fitting classes, not every idle buffer.
 - **Growth and cap.**
   - Hit: an idle buffer whose readers have retired (`arena_hits`).
   - Miss: if `owned + class <= DS4_DECODE_ARENA_MIB` (default 512 MiB per device), allocate a new
     arena buffer through the ordinary plain-scratch path (`arena_grows`).
-  - Over the cap: the request takes today's pooled path, so it is served and never fails the
-    step (`arena_fallbacks`; `DS4_ALLOC_TRACE` tags it `[arena-fallback]`).
+  - At the cap: the arena frees the oldest idle buffers that *cannot* serve the request (never a
+    fitting one that is only waiting for its fence) if together they cover the shortfall, and
+    admits the new class (`arena_evicted_buffers`). Otherwise the request takes today's pooled
+    path, so it is served and never fails the step (`arena_fallbacks`; `DS4_ALLOC_TRACE` tags it
+    `[arena-fallback]`).
+  - Aging: each decode step advances the arena clock, and every 16 steps idle buffers unused for
+    more than `DS4_DECODE_ARENA_IDLE_STEPS` steps (default 256, 0 = never) are freed
+    (`arena_aged_buffers`). Together with the cap eviction this stops a shape change from pinning
+    the old classes. Example: a 63-row buffer cannot serve requests under ~40 rows, so a 25k C6 run
+    after a 404k run would otherwise keep both families.
+  - Every free (eviction, aging, last-resort release) goes through `ds_free`, which defers the
+    `cudaFree` behind the all-stream fence.
   - The high-water mark is logged in 32 MiB steps (`decode arena: device=… high_water_bytes=…`)
     and exported per device.
 - **Scope.** `Model::step_batch` sets `Runtime::set_decode_arena_scope(true)` before drafting and
@@ -136,8 +148,15 @@ pool's scratch epoch has advanced past it. The epoch advances when a `ScratchFen
 - every registered reader stream on both GPUs: prompt staging, `DS4_STAGE_STREAM`, peer transfer
   (`ds_create_stream`), the upload and promote streams.
 
-The arena applies this fence **regardless of `DS4_FREE_ALL_DEVICES`**: without that flag the pool
-reuses immediately, but the arena does not.
+Side streams are registered with the lifetime tracker only when tracking is on
+(`ds_track_streams()`: `DS4_FREE_ALL_DEVICES=1` or async transients; `native/pool_lifetime.cuh`).
+Without tracking the snapshot would cover only the two legacy streams. The arena therefore
+**refuses to start without `DS4_FREE_ALL_DEVICES=1`**: `Runtime::open` logs
+`decode arena: DS4_DECODE_ARENA=1 refused, running without the arena: requires
+DS4_FREE_ALL_DEVICES=1 …` and runs without the arena. `/metrics` `decode_arena.enabled` is
+published from `Runtime::open`, so it reports `false` in that case and under
+`DS4_ASYNC_TRANSIENTS=1`. With tracking on, the arena's reuse is exactly as strong as the pool's
+in the same mode, which is production.
 
 The safety argument:
 
@@ -203,7 +222,7 @@ use-after-free. The arena is still kept to the strongest existing rule.
 |---|---|
 | `DS4_RESERVE_ON_FAIL=1` (prod) | Arena growth tries the allocation first, as pooled misses do; OOM enters the same recovery |
 | `DS4_SCRATCH_PREFLIGHT=1` (prod) | Arena growth ≥ 256 MiB would be preflighted as plain scratch is; decode buffers are far smaller |
-| `DS4_FREE_ALL_DEVICES=1` (prod) | Pool fencing is on anyway. The arena fences in either setting |
+| `DS4_FREE_ALL_DEVICES=1` (prod) | Required: without it the arena is refused (logged), because side streams are not registered for the reuse fence |
 | `DS4_ASYNC_TRANSIENTS=1` | Arena disabled (logged): stream-ordered transients retire through their own CUDA pool |
 | `DS4_POOL_CLASSES` | Applies to the pooled path only; the arena has its own classes |
 | `DS4_FULL_RECLAIM`, `DS4_RECLAIM_*`, `DS4_LAZY_CAPACITY`, `DS4_POOL_TRIM` | Unchanged; they act on `Pool::idle`, which no longer holds decode transients |
@@ -219,7 +238,9 @@ A few decode allocations live longer than a step:
   (r·512 floats each) per compressed layer per session until the next step replaces them, a few
   MiB in total at six sessions;
 - the drafter's window ring: 128·256 floats ≈ 128 KiB per session, allocated at the first observe
-  in scope.
+  in scope;
+- the drafter's `proposal_freqs` (`draft_attention.rs:124`): a cached rotary-angle upload,
+  replaced when its position range changes.
 
 They stay in the arena until dropped and count against the cap. That is a few MiB at most, but
 the counters expose it if it grows.
@@ -236,12 +257,19 @@ With `DS4_DECODE_ARENA` unset or 0:
   read only by the arena branch.
 - `alloc_trace` keys are unchanged (empty tag).
 - `/metrics` omits `decode_arena` unless the variable is set.
-- `release_pressure` takes one extra pool lock and calls `release_arena_idle` once it has no slot
-  left to evict. That frees nothing (the arena is empty), so the pass then breaks exactly as
-  before.
+- The `release_pressure` loop is now driven by `run_pressure` over a `PressureSteps` trait
+  (`DevicePressure` in production, a fake in the CPU test). It keeps the same order and the same
+  once-per-pass semantics: measure, idle scratch, peer index, slot batches. When it has no slot
+  left to evict, it takes one extra pool lock and calls `release_arena_idle`, which frees nothing
+  when the arena is off, so the pass then ends exactly as before.
+- The allocator's device calls (`ds_alloc_f32`, `ds_free`, `ds_set_device`, the `to_device` upload,
+  the scratch fence) go through thin wrappers. Their test-only fake branch (`fake_cuda`) is compiled
+  out of the server binary.
 
-No kernel, kernel argument or launch order changes. Arena buffers can be larger than requested
-(≤ 1.5 × the class), which the pool's own fit rule (≤ +25 %) already allows. Outputs should
+No kernel, kernel argument or launch order changes. Arena buffers can be larger than requested:
+up to about 1.78 × `len`, against the pool's own fit rule of at most +25 % (or +16k elements),
+and up to one 2^(1/4) class with `DS4_POOL_CLASSES`. Kernels address only `len` elements, as they
+already do on oversized pool hits. Outputs should
 therefore be bit-identical with the flag on as well. That claim is an expectation that the GPU
 validation below must confirm.
 
@@ -250,11 +278,15 @@ validation below must confirm.
 `/metrics` → `decode_arena` (present when `DS4_DECODE_ARENA` is set, so both A/B arms report it):
 
 - `arena_bytes`, `arena_high_water`: sums over devices.
-- `arena_hits`, `arena_grows`, `arena_fallbacks`, `arena_released_buffers`.
+- `enabled`: whether `Runtime::open` turned the arena on (false if refused).
+- `arena_hits`, `arena_grows`, `arena_fallbacks`.
+- Frees: `arena_evicted_buffers` (cap), `arena_aged_buffers` (idle steps),
+  `arena_released_buffers` (OOM last resort).
 - `decode_expert_fills`: full expert slots filled by host upload or peer copy while a decode step
   is in scope. This is the expert-miss counter for the "must not raise misses" check; it is
   counted in the off arm too, as long as the variable is set to 0.
-- `devices[]`: `{device, arena_bytes, arena_high_water, arena_limit}`.
+- `devices[]`: `{device, arena_bytes, arena_high_water, arena_limit}`, published when each device's
+  arena is created.
 
 ## Expected savings
 
@@ -353,29 +385,52 @@ The concurrent `DS4_ALLOC_TRACE=1` run on the coding fixture reports, per call s
 
 ## Implementation
 
-- `src/decode_arena.rs` (new, `runtime::decode_arena`): configuration, size classes, the per-device
-  `DecodeArena` (free list, cap, high water, last-resort release), process-wide counters and
-  `/metrics` stats. Unit tests:
-  - configuration validation;
-  - class alignment, slack and monotonicity;
-  - reuse waits for the reader generation, best fit;
-  - cap admission, cancel and high water;
+- `src/decode_arena.rs` (new, `runtime::decode_arena`): configuration (cap, idle steps, refusal
+  without lifetime tracking), size classes, the per-device `DecodeArena` (class-bucketed free list,
+  cap with eviction of unfitting idle buffers, aging, high water, last-resort release),
+  process-wide counters and `/metrics` stats. Unit tests:
+  - configuration validation, and refusal without tracking or with async transients;
+  - class alignment, slack (≤ ~1.78 × `len`) and monotonicity;
+  - reuse waits for the reader generation; best fit, oldest first within a class;
+  - cap: evict the oldest unfitting idle buffers, or refuse without evicting; never evict a
+    fitting one; cancel and high water;
+  - aging after the configured idle steps, and none when disabled;
   - last-resort release keeps live buffers accounted;
-  - published per-device stats.
+  - per-device stats published at creation.
 - `src/runtime.rs`:
   - `Pool.arena` and `Pool::arena_checkout` / `release_arena_idle`;
-  - `Dev.arena`, with the arena return in `Dev::drop` and the accounting in `Dev::release`;
-  - `Runtime::buffer` arena branch, with the `buffer_new_plain` / `buffer_hand_out` helpers
-    shared with the pooled path;
-  - `set_decode_arena_scope`, `pooled_buffer`, and the bypass in `buffer_on` / `on_device` /
-    `vector_ptr`;
-  - tagged `alloc_trace`.
-  - Test `decode_arena_survives_reclaim_and_trim_and_waits_for_readers`: `reclaim` and `trim` do
-    not touch arena buffers, reuse waits for a completed snapshot, last-resort release, and
-    `Dev::release` accounting.
+  - `Dev.arena`, with the arena return in `Dev::drop` and the accounting in `Dev::release` and on
+    a failed `DS4_BUFFER_FILL` hand-out;
+  - `Runtime::buffer` arena branch (admission with eviction), with the `buffer_new_plain` /
+    `buffer_hand_out` helpers shared with the pooled path;
+  - `set_decode_arena_scope` (also the aging tick), `pooled_buffer`, and the bypass in
+    `buffer_on` / `on_device` / `vector_ptr`;
+  - tagged `alloc_trace`; device-call wrappers and the test-only `fake_cuda`.
+  - Tests:
+    - `decode_arena_survives_reclaim_and_trim_and_waits_for_readers`;
+    - `decode_arena_reuse_needs_a_completed_fence_covering_the_return`: an outstanding, not-ready
+      fence, and a buffer returned after the snapshot needing a second fence;
+    - `decode_arena_scope_and_bypasses_route_buffers`: a CPU `Runtime` over a one-tensor checkpoint
+      and the fake device. It checks the scope, `target_prefill`, `pooled_buffer`, `buffer_on`,
+      `on_device`, `vector_ptr`, flag restoration, reuse through `buffer` only after the fence
+      completes, and that every allocation is freed once;
+    - `decode_arena_cap_falls_back_to_the_pool_or_evicts_unfitting_idle`: the cap inside
+      `Runtime::buffer`.
+  - Two-GPU regression `cuda_decode_arena_does_not_reuse_while_peer_side_stream_reads`
+    (`#[ignore]`): the pooled peer side-stream test with the buffer owned by the arena. Run it on
+    the two idle inference GPUs:
+
+    ```bash
+    DS4_FREE_ALL_DEVICES=1 DS4_TEST_DEVICE=0 DS4_TEST_PEER=1 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1,2 \
+      nice -n 19 env CUDA_HOME=/usr/local/cuda DS4_FLASHINFER_DIR=/home/theo/.cache/flashinfer-946200de-handoff \
+      cargo test --release --locked --features recipe-prefill,flashinfer-prefill \
+      cuda_decode_arena_does_not_reuse_while_peer_side_stream_reads -- --ignored
+    ```
 - `src/moe.rs`:
-  - `pooled_buffer` for the peer-collect `compact` buffers and the two-home exchange buffers;
-  - the last-resort arena release in `release_pressure`;
+  - `pooled_buffer` for the peer-collect `compact` buffers (including `forward_prompt_device`) and
+    the two-home exchange buffers;
+  - `release_pressure`'s loop as `run_pressure` over `PressureSteps`, with the last-resort arena
+    release. Test `pressure_releases_the_decode_arena_only_after_expert_slots_run_out`;
   - the `note_expert_fill` counter at full-slot fills.
 - `src/model.rs`: the decode scope around drafting and the decode groups.
 - `src/api.rs`: `/metrics` `decode_arena`.
