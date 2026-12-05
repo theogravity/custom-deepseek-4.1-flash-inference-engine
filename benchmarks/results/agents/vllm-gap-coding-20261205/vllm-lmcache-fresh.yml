@@ -1,0 +1,5 @@
+# Fresh, isolated LMCache disk tier for this measurement (the default tier persists across runs).
+services:
+  dsv41-flash-exl3:
+    environment:
+      DSV41_LMCACHE_DIR: /root/.cache/lmcache-vllm-gap-20261205

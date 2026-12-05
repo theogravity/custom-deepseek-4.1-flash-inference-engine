@@ -1,0 +1,8 @@
+start 2026-12-05T02:08:46-08:00 vllm boot: docker compose -f ~/llm/models/dsv41-flash-exl3.yml -f vllm-lmcache-fresh.yml up -d
+xid_before=11
+index, power.limit [W]
+0, 360.00 W
+1, 600.00 W
+2, 600.00 W
+stopped 2026-12-05T02:37:10-08:00
+xid_after=11

@@ -1,0 +1,12 @@
+Traceback (most recent call last):
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/long_decode.py", line 431, in <module>
+    main()
+    ~~~~^^
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/long_decode.py", line 314, in main
+    ext_records.append(ext_wave(args, key, prompts, stream_args, gate, wave, identities, rates, wall_rates,
+                       ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                expected_reuse))
+                                ^^^^^^^^^^^^^^^
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/long_decode.py", line 402, in ext_wave
+    raise RuntimeError(f"invalid wave {wave}: " + "; ".join(errors))
+RuntimeError: invalid wave 0: valid=True, overlap=-173.15872064998257, ['length', 'length', 'length', 'length', 'length', 'length']

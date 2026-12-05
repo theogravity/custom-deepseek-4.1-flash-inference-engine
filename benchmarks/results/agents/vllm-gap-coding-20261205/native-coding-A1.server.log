@@ -1,0 +1,9 @@
+cold plan: 4900 experts (60.8 GiB) pinned in 23 s from /plans/cold-local.json
+hot set: 10460 experts loaded and pinned in 43 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+embedding table pinned: 1.23 GiB in 0.2 s
+Opened checkpoint in 68.82s
+prefill tokens=24776 reused=0 seconds=3.159
+warm-up: 24776 tokens in 3.2 s, 18.0 GiB of idle transients released
+serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+TP2 prompt index active on owner 0 and peer 1
+Could not retire plain CUDA memory (drain device after stream-fence failure, error 700); terminating worker

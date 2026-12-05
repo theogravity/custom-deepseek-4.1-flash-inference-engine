@@ -1,0 +1,10 @@
+start 2026-12-05T02:27:06-08:00 kind=vllm-essay label=vllm-B-essay image=ds4-flash-rs:latest args=
+xid_before=11
+index, power.limit [W]
+0, 360.00 W
+1, 600.00 W
+2, 600.00 W
+1, 96204 MiB, 1138 MiB
+2, 96202 MiB, 1140 MiB
+xid_after=11
+rc=0 end 2026-12-05T02:36:19-08:00
