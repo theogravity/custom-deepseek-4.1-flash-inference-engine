@@ -1,0 +1,1 @@
+/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/benchmarks/results/agents/candidate-r68-flags-20261205/P3-c6-25k-c6.jsonl: waves [488, 545, 520, 540, 515, 489] mean 516.0 tok/s; hashes ['52a3e960', '14dd0c90', 'afbabb68', 'e84abfb1']

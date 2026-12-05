@@ -1,0 +1,233 @@
+=== free_batch 2026-12-05T11:11:45-08:00
+warning: variable does not need to be mutable
+   --> src/attention_flash_tests.rs:548:13
+    |
+548 |         let mut partial = |ids_dev: &GpuBuffer, sinks_dev: &GpuBuffer| -> Result<(GpuBuffer, GpuBuffer, GpuBuffer)> {
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> src/moe.rs:5967:13
+     |
+5967 |         let mut packed = match pre_packed.take() {
+     |             ----^^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: function `ds4_attn_flash_peer` is never used
+   --> src/attention.rs:148:8
+    |
+148 |     fn ds4_attn_flash_peer(
+    |        ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `ids_start` is never read
+   --> src/batch.rs:258:13
+    |
+255 |         struct Lane<'i, 'b, 'a> {
+    |                ---- field in this struct
+...
+258 |             ids_start: usize,
+    |             ^^^^^^^^^
+
+warning: `ds4-flash-rs` (bin "ds4-flash-rs" test) generated 4 warnings (run `cargo fix --bin "ds4-flash-rs" -p ds4-flash-rs --tests` to apply 2 suggestions)
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.03s
+     Running unittests src/main.rs (target/release/build/ds4-flash-rs/2f5e59b3a1aaa3db/out/ds4_flash_rs-2f5e59b3a1aaa3db)
+
+running 1 test
+test runtime::tests::cuda_batched_reclaim_waits_for_peer_side_stream ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 214 filtered out; finished in 0.62s
+
+=== free_batch rc=0
+=== slot_table 2026-12-05T11:11:46-08:00
+warning: variable does not need to be mutable
+   --> src/attention_flash_tests.rs:548:13
+    |
+548 |         let mut partial = |ids_dev: &GpuBuffer, sinks_dev: &GpuBuffer| -> Result<(GpuBuffer, GpuBuffer, GpuBuffer)> {
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> src/moe.rs:5967:13
+     |
+5967 |         let mut packed = match pre_packed.take() {
+     |             ----^^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: function `ds4_attn_flash_peer` is never used
+   --> src/attention.rs:148:8
+    |
+148 |     fn ds4_attn_flash_peer(
+    |        ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `ids_start` is never read
+   --> src/batch.rs:258:13
+    |
+255 |         struct Lane<'i, 'b, 'a> {
+    |                ---- field in this struct
+...
+258 |             ids_start: usize,
+    |             ^^^^^^^^^
+
+warning: `ds4-flash-rs` (bin "ds4-flash-rs" test) generated 4 warnings (run `cargo fix --bin "ds4-flash-rs" -p ds4-flash-rs --tests` to apply 2 suggestions)
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.03s
+     Running unittests src/main.rs (target/release/build/ds4-flash-rs/2f5e59b3a1aaa3db/out/ds4_flash_rs-2f5e59b3a1aaa3db)
+
+running 1 test
+test moe::tests::cuda_slot_table_batch_matches_host_map ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 214 filtered out; finished in 0.15s
+
+=== slot_table rc=0
+=== peer_side 2026-12-05T11:11:46-08:00
+warning: variable does not need to be mutable
+   --> src/attention_flash_tests.rs:548:13
+    |
+548 |         let mut partial = |ids_dev: &GpuBuffer, sinks_dev: &GpuBuffer| -> Result<(GpuBuffer, GpuBuffer, GpuBuffer)> {
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> src/moe.rs:5967:13
+     |
+5967 |         let mut packed = match pre_packed.take() {
+     |             ----^^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: function `ds4_attn_flash_peer` is never used
+   --> src/attention.rs:148:8
+    |
+148 |     fn ds4_attn_flash_peer(
+    |        ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `ids_start` is never read
+   --> src/batch.rs:258:13
+    |
+255 |         struct Lane<'i, 'b, 'a> {
+    |                ---- field in this struct
+...
+258 |             ids_start: usize,
+    |             ^^^^^^^^^
+
+warning: `ds4-flash-rs` (bin "ds4-flash-rs" test) generated 4 warnings (run `cargo fix --bin "ds4-flash-rs" -p ds4-flash-rs --tests` to apply 2 suggestions)
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.03s
+     Running unittests src/main.rs (target/release/build/ds4-flash-rs/2f5e59b3a1aaa3db/out/ds4_flash_rs-2f5e59b3a1aaa3db)
+
+running 2 tests
+test runtime::tests::cuda_plain_scratch_pool_does_not_reuse_while_peer_side_stream_reads ... ok
+test runtime::tests::cuda_decode_arena_does_not_reuse_while_peer_side_stream_reads ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 0.27s
+
+=== peer_side rc=0
+=== lse 2026-12-05T11:11:47-08:00
+warning: variable does not need to be mutable
+   --> src/attention_flash_tests.rs:548:13
+    |
+548 |         let mut partial = |ids_dev: &GpuBuffer, sinks_dev: &GpuBuffer| -> Result<(GpuBuffer, GpuBuffer, GpuBuffer)> {
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> src/moe.rs:5967:13
+     |
+5967 |         let mut packed = match pre_packed.take() {
+     |             ----^^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: function `ds4_attn_flash_peer` is never used
+   --> src/attention.rs:148:8
+    |
+148 |     fn ds4_attn_flash_peer(
+    |        ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `ids_start` is never read
+   --> src/batch.rs:258:13
+    |
+255 |         struct Lane<'i, 'b, 'a> {
+    |                ---- field in this struct
+...
+258 |             ids_start: usize,
+    |             ^^^^^^^^^
+
+warning: `ds4-flash-rs` (bin "ds4-flash-rs" test) generated 4 warnings (run `cargo fix --bin "ds4-flash-rs" -p ds4-flash-rs --tests` to apply 2 suggestions)
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.03s
+     Running unittests src/main.rs (target/release/build/ds4-flash-rs/2f5e59b3a1aaa3db/out/ds4_flash_rs-2f5e59b3a1aaa3db)
+
+running 2 tests
+test attention::tests::cuda_flash_head_parallel_lse_leaves_window_indices_intact ... ok
+test attention::tests::cuda_flash_mla_matches_cpu_mean_and_scalar_attention ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 0.25s
+
+=== lse rc=0
+=== arena 2026-12-05T11:11:47-08:00
+warning: variable does not need to be mutable
+   --> src/attention_flash_tests.rs:548:13
+    |
+548 |         let mut partial = |ids_dev: &GpuBuffer, sinks_dev: &GpuBuffer| -> Result<(GpuBuffer, GpuBuffer, GpuBuffer)> {
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> src/moe.rs:5967:13
+     |
+5967 |         let mut packed = match pre_packed.take() {
+     |             ----^^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: function `ds4_attn_flash_peer` is never used
+   --> src/attention.rs:148:8
+    |
+148 |     fn ds4_attn_flash_peer(
+    |        ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `ids_start` is never read
+   --> src/batch.rs:258:13
+    |
+255 |         struct Lane<'i, 'b, 'a> {
+    |                ---- field in this struct
+...
+258 |             ids_start: usize,
+    |             ^^^^^^^^^
+
+warning: `ds4-flash-rs` (bin "ds4-flash-rs" test) generated 4 warnings (run `cargo fix --bin "ds4-flash-rs" -p ds4-flash-rs --tests` to apply 2 suggestions)
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.03s
+     Running unittests src/main.rs (target/release/build/ds4-flash-rs/2f5e59b3a1aaa3db/out/ds4_flash_rs-2f5e59b3a1aaa3db)
+
+running 1 test
+test runtime::tests::cuda_decode_arena_does_not_reuse_while_peer_side_stream_reads ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 214 filtered out; finished in 0.27s
+
+=== arena rc=0
+ALL_DONE

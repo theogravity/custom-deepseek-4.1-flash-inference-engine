@@ -1,0 +1,71 @@
+   Compiling ds4-flash-rs v0.1.0 (/home/theo/llm/custom-deepseek-4.1-flash-inference-engine)
+warning: variable does not need to be mutable
+    --> src/moe.rs:5967:13
+     |
+5967 |         let mut packed = match pre_packed.take() {
+     |             ----^^^^^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `ds4_attn_flash` is never used
+  --> src/attention.rs:44:8
+   |
+44 |     fn ds4_attn_flash(
+   |        ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `ds4_attn_flash_heads` is never used
+   --> src/attention.rs:134:8
+    |
+134 |     fn ds4_attn_flash_heads(
+    |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `ds4_attn_flash_peer` is never used
+   --> src/attention.rs:148:8
+    |
+148 |     fn ds4_attn_flash_peer(
+    |        ^^^^^^^^^^^^^^^^^^^
+
+warning: function `ds4_attn_sparse_fast_tree` is never used
+   --> src/attention.rs:317:8
+    |
+317 |     fn ds4_attn_sparse_fast_tree(
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `ds4_attn_sparse_fast_partial` is never used
+   --> src/attention.rs:335:8
+    |
+335 |     fn ds4_attn_sparse_fast_partial(
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `ds4_attn_merge` is never used
+   --> src/attention.rs:354:8
+    |
+354 |     fn ds4_attn_merge(
+    |        ^^^^^^^^^^^^^^
+
+warning: field `ids_start` is never read
+   --> src/batch.rs:258:13
+    |
+255 |         struct Lane<'i, 'b, 'a> {
+    |                ---- field in this struct
+...
+258 |             ids_start: usize,
+    |             ^^^^^^^^^
+
+warning: method `restore` is never used
+   --> src/prefix.rs:455:12
+    |
+135 | impl PrefixCache {
+    | ---------------- method in this implementation
+...
+455 |     pub fn restore(
+    |            ^^^^^^^
+
+warning: `ds4-flash-rs` (bin "ds4-flash-rs") generated 9 warnings (run `cargo fix --bin "ds4-flash-rs" -p ds4-flash-rs` to apply 1 suggestion)
+    Finished `release` profile [optimized + debuginfo] target(s) in 44.63s
+0905bf026e5f594ddca2735357f99ebdbe07df7cc274b787724a464f2001aa6a  target/release/ds4-flash-rs
+BUILD_OK

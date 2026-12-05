@@ -1,6 +1,6 @@
 services:
   dsv41-flash-exl3:
-    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-r68-lse-fix-20261205}
+    image: ${DS4_TP2_IMAGE:-ds4-flash-rs:tp2-r68b-20261205}
     environment:
       DS4_MIXED_PREFILL_TURNS: "${DS4_MIXED_PREFILL_TURNS:-1}"
       # Budget expert slots up to 80 GiB per GPU with 1 GiB headroom.
@@ -108,6 +108,8 @@ services:
       # wo_b halves exchange + GEMMs pipelined in 4 token slices.
       DS4_STAGE_STREAM: "${DS4_STAGE_STREAM:-1}"
       DS4_WARMUP: "${DS4_WARMUP:-1}"
+      # Candidate r68 (2026-12-05): the boot warm-up also decodes (1 and 6 sessions, drafter on); boot +4.9 s, outputs identical.
+      DS4_WARMUP_DECODE: "${DS4_WARMUP_DECODE:-1}"
       DS4_PEER_PAGES: "${DS4_PEER_PAGES:-1}"
       DS4_COLLECT_SLICES: "${DS4_COLLECT_SLICES:-4}"
       DS4_WOB_SLICES: "${DS4_WOB_SLICES:-4}"
@@ -120,6 +122,9 @@ services:
       DS4_DECODE_INDEX_MMA: "${DS4_DECODE_INDEX_MMA:-1}"
       # Round 34: deferred frees wait for both GPUs (hardening after the 2026-12-01 Xid 31).
       DS4_FREE_ALL_DEVICES: "${DS4_FREE_ALL_DEVICES:-1}"
+      # Candidate r68 (2026-12-05): an idle-pool reclaim retires its buffers behind one all-stream fence (needs DS4_FREE_ALL_DEVICES=1);
+      # +4 to +5% six-stream 404k coding in 3/3 brackets, +1 to +2% 25k C6, +6% 400k essays, outputs identical.
+      DS4_FREE_BATCH: "${DS4_FREE_BATCH:-1}"
       DS4_COLD_PLAN: "${DS4_COLD_PLAN:-/plans/cold-local.json}"
       DS4_COLD_PROMPT: "${DS4_COLD_PROMPT:-1}"
       DS4_HOT_PIN: "${DS4_HOT_PIN:-1}"

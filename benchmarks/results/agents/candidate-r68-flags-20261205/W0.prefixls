@@ -1,0 +1,11 @@
+total 125644
+drwxrwxr-x 3 theo theo    20480 Dec  5 14:07 .
+drwxrwxr-x 3 theo theo    12288 Dec  5 14:09 ..
+-rw------- 1 theo theo        0 Dec  5 11:12 .cache.lock
+-rw------- 1 theo theo 51026008 Dec  5 14:07 114a04520d9dcb9ed5920983920a664bd29ea91fe657a00592ab43fc9febc66c.kv
+-rw------- 1 theo theo   393304 Dec  5 14:06 59f15f70d57cc27639ea937935ebdc63c56097f075586a9aaeb245edd725483f.kv
+-rw------- 1 theo theo   393304 Dec  5 14:07 69cc20fdaaad4403ddfb1c9b2c504586b462a7f93e71e960d422bc1af3f84a76.kv
+-rw------- 1 theo theo 27197528 Dec  5 14:06 9f558c3df950ed2f370aed49ea42c70a163c2eb265fee77ee91dd956e8df9211.kv
+-rw------- 1 theo theo 49193048 Dec  5 14:07 a4b11c8a7b4220d6faa5bb0456282d141fcb765bbfd5ee986bc8e1dc0ffe3a9c.kv
+-rw------- 1 theo theo   393304 Dec  5 14:07 bed5ea4b559dbb68e936f69474f0db0e1c76672f46d726be47807e6888d8a6e9.kv
+drwx------ 2 theo theo     4096 Dec  5 14:06 live
