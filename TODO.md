@@ -4,7 +4,7 @@ These investigations are ordered by priority. The [experiment ledger](benchmarks
 
 ## 1. Close the remaining vLLM gap: six-client ~400k decode
 
-**Promoted 2026-12-05 (round 68a):** `DS4_LAZY_CAPACITY=1` is now the production default on the unchanged image (+7 % six-stream 404k coding, +5 % 25k C6, outputs identical, all memory gates passed; see [gates](benchmarks/reports/lazy-capacity-gates-20261205.md)). The decode arena was rejected ([A/B](benchmarks/reports/arena-ab-20261205.md)). **Qualified 2026-12-05 (14:45 PST), steps 2–6:** `candidate/r68` is merged into `main`, and production runs `ds4-flash-rs:tp2-r68b-20261205`. The image is now a default with `DS4_FREE_BATCH=1` (batched reclaim fence) and `DS4_WARMUP_DECODE=1` (decode warm-up).
+**Promoted 2026-12-05 (round 68a):** `DS4_LAZY_CAPACITY=1` is now the production default on the unchanged image (+7 % six-stream 404k coding, +5 % 25k C6, outputs identical, all memory gates passed; see [gates](benchmarks/reports/lazy-capacity-gates-20261205.md)). The decode arena was rejected ([A/B](benchmarks/reports/arena-ab-20261205.md)). **Qualified 2026-12-05 (14:33 PST), steps 2–6:** `candidate/r68` is merged into `main`, and production runs `ds4-flash-rs:tp2-r68b-20261205`. The image is now a default with `DS4_FREE_BATCH=1` (batched reclaim fence) and `DS4_WARMUP_DECODE=1` (decode warm-up).
 - **`DS4_FREE_BATCH=1`:** six-stream 404k coding +4.1 to +5.0 % in 3/3 brackets (~313 against 300–302 tok/s), host forward −3 ms per step, 25k C6 +1 to +2 %, 400k essays +6 %, 400k needles 5/5.
 - **`DS4_WARMUP_DECODE=1`:** boot +4.9 s, gain within noise.
 - **Rejected or flat:**
@@ -59,7 +59,7 @@ The fix (`191959e`, branch `fix/flash-mla-lse-stride`) passes the head count as 
 - 25k C6, cold 196k and coding decode are bit-identical to `latest` at equal speed;
 - needles: 400k 5/5, 100k 5/5 with 2,000 tokens.
 
-Production ran `ds4-flash-rs:tp2-r68-lse-fix-20261205` from 11:04 PST; since 14:45 PST it runs `ds4-flash-rs:tp2-r68b-20261205` (= `latest`, the same fix plus the qualified candidate r68 flags, item 1). `main` merged `prod/drop-slot-fence` and the fix, so the stream-wide slot fence is gone from `main`.
+Production ran `ds4-flash-rs:tp2-r68-lse-fix-20261205` from 11:04 PST; since 14:33 PST it runs `ds4-flash-rs:tp2-r68b-20261205` (= `latest`, the same fix plus the qualified candidate r68 flags, item 1). `main` merged `prod/drop-slot-fence` and the fix, so the stream-wide slot fence is gone from `main`.
 
 Fault-rate note: all 42 cold coding primes recorded on 2026-12-05 on images with the bug had 3 faults (about 1 in 14), not "3 in 15". The prime loop alone is therefore weak evidence; the core, the source arithmetic and the canary are the proof.
 
