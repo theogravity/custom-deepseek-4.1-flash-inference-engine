@@ -122,6 +122,7 @@ extern "C" void ds_dense_destroy(Context *c) {
 // of the driver (cudaMalloc then runs out of memory). So: record an event on
 // the null stream at drop time and cudaFree the buffer once that event has
 // completed, which is checked on every later free and allocation.
+#include <chrono>
 #include <mutex>
 #include <vector>
 namespace {
@@ -129,7 +130,9 @@ namespace {
 // so a buffer the peer still reads over P2P (peer kernels, peer-side pulls)
 // is not freed under it. Without it a freed pool buffer could still be read by
 // the other GPU (Xid 31 GPC FAULT_PDE when transient pools were trimmed).
-struct DeferredFree { void *ptr; cudaEvent_t done; cudaEvent_t peer = nullptr; };
+// `more` (DS4_FREE_BATCH=1, `ds_free_batch`): further buffers retired behind
+// the same all-stream fence; freed together with `ptr`.
+struct DeferredFree { void *ptr; cudaEvent_t done; cudaEvent_t peer = nullptr; std::vector<void *> more{}; };
 bool free_all_devices() {
   static const bool on = [] { const char *v = std::getenv("DS4_FREE_ALL_DEVICES"); return v && v[0] == '1'; }();
   return on;
@@ -178,11 +181,13 @@ void collect_deferred(int device, bool force) {
       // Once a free was issued, ownership is ambiguous on error. Never issue
       // it twice, even if a later allocation on this worker is retried.
       remember_deferred(device, cudaFree(q[i].ptr));
+      for (void *p : q[i].more) remember_deferred(device, cudaFree(p));
       remember_deferred(device, cudaEventDestroy(q[i].done));
       if (q[i].peer) remember_deferred(device, cudaEventDestroy(q[i].peer));
     } else {
       if (status != cudaErrorNotReady) remember_deferred(device, status);
-      q[kept++] = q[i];
+      if (kept != i) q[kept] = std::move(q[i]);
+      ++kept;
     }
   }
   q.resize(kept);
@@ -348,6 +353,89 @@ extern "C" void ds_free(int device, void *ptr) {
   }
   if (current != device)
     require_retirement(cudaSetDevice(current), "restore caller");
+}
+// `DS4_FREE_BATCH=1`: retire several plain allocations of one device (an
+// idle transient pool's reclaim) behind ONE all-stream fence instead of one
+// per pointer. Per pointer, ds_free joins every registered stream of both
+// GPUs (14 event records + 14 stream waits + an event create/record/destroy
+// and ~30 cudaSetDevice), ~15 API calls per freed buffer before the cudaFree.
+// The buffers left the Rust pool under its mutex before this call, so no
+// later work can use them: one snapshot taken now covers every earlier use,
+// exactly as the per-pointer snapshots (taken microseconds apart) did.
+// The cudaFree calls themselves are unchanged (one per buffer, issued once
+// the fence completes). Per pointer, fence i is usually checked when buffer
+// i+1 is retired, so most buffers were freed before the caller re-measured
+// free memory. To keep that, the batch polls its fence for up to
+// DS4_FREE_BATCH_SPIN_US (default 8) microseconds per buffer before leaving
+// it to the deferred collector.
+static int free_batch_spin_us() {
+  static const int us = [] {
+    const char *v = std::getenv("DS4_FREE_BATCH_SPIN_US");
+    int n = v ? std::atoi(v) : 8;
+    return n < 0 ? 0 : n;
+  }();
+  return us;
+}
+extern "C" void ds_free_batch(int device, void *const *ptrs, size_t count) {
+  if (!ptrs || count == 0) return;
+  const bool batched = count > 1 && !ds_async_transients() && free_all_devices() &&
+                       device >= 0 && device < 16 && device_count() <= 2 && device < device_count();
+  if (!batched) {
+    for (size_t i = 0; i < count; ++i) ds_free(device, ptrs[i]);
+    return;
+  }
+  int current;
+  require_retirement(cudaGetDevice(&current), "batch caller device");
+  if (current != device) require_retirement(cudaSetDevice(device), "batch owner device");
+  cudaEvent_t done = nullptr;
+  {
+    std::lock_guard<std::mutex> lifetime_guard(ds_lifetime_mutex());
+    cudaStream_t retire = nullptr;
+    auto status = join_readers(device, &retire);
+    if (status == cudaSuccess) status = cudaEventCreateWithFlags(&done, cudaEventDisableTiming);
+    if (status == cudaSuccess) status = cudaEventRecord(done, retire);
+    if (status != cudaSuccess) {
+      // Same recovery as ds_free: drain every device, then free directly.
+      if (cudaPeekAtLastError() == status) cudaGetLastError();
+      if (done) cudaEventDestroy(done);
+      for (int d = 0; d < device_count(); ++d) {
+        require_retirement(cudaSetDevice(d), "select device after batch fence failure");
+        require_retirement(cudaDeviceSynchronize(), "drain device after batch fence failure");
+      }
+      require_retirement(cudaSetDevice(device), "restore owner after batch fence failure");
+      for (size_t i = 0; i < count; ++i)
+        if (ptrs[i]) require_retirement(cudaFree(ptrs[i]), "free after batch fence failure");
+      if (current != device) require_retirement(cudaSetDevice(current), "restore caller after batch fence failure");
+      return;
+    }
+  }
+  DeferredFree entry{nullptr, done};
+  for (size_t i = 0; i < count; ++i) {
+    if (!ptrs[i]) continue;
+    if (!entry.ptr) entry.ptr = ptrs[i];
+    else entry.more.push_back(ptrs[i]);
+  }
+  if (const int spin = free_batch_spin_us(); spin > 0 && entry.ptr) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(spin * int64_t(count));
+    for (;;) {
+      auto status = cudaEventQuery(done);
+      if (status != cudaErrorNotReady) {
+        // Errors are left for the collector, which records them.
+        break;
+      }
+      const auto now = std::chrono::steady_clock::now();
+      if (now >= deadline) break;
+      const auto pause = std::min(deadline, now + std::chrono::microseconds(2));
+      while (std::chrono::steady_clock::now() < pause) {}
+    }
+  }
+  {
+    std::lock_guard<std::mutex> deferred_guard(deferred_mutex);
+    if (entry.ptr) deferred[device].push_back(std::move(entry));
+    else remember_deferred(device, cudaEventDestroy(done));
+    collect_deferred(device, false);
+  }
+  if (current != device) require_retirement(cudaSetDevice(current), "restore caller after batch free");
 }
 extern "C" int ds_set_device(int device) {
   CUDA(cudaSetDevice(device));

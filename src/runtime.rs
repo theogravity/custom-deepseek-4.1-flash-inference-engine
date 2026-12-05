@@ -157,6 +157,7 @@ extern "C" {
     fn ds_scratch_query(event: *mut c_void, ready: *mut bool) -> c_int;
     fn ds_scratch_destroy(event: *mut c_void);
     fn ds_free(device: c_int, ptr: *mut c_void);
+    fn ds_free_batch(device: c_int, ptrs: *const *mut c_void, count: usize);
     fn ds_free_collect(device: c_int, force: c_int);
     fn ds_dense_error() -> *const c_char;
     fn ds_set_device(device: c_int) -> c_int;
@@ -181,6 +182,15 @@ fn dev_free(device: c_int, ptr: *mut c_void) {
         return fake_cuda::free(ptr);
     }
     unsafe { ds_free(device, ptr) }
+}
+// `DS4_FREE_BATCH=1`: retire several plain buffers of one device behind one
+// all-stream fence (`ds_free_batch`); otherwise one `ds_free` each.
+fn dev_free_batch(device: c_int, ptrs: &[*mut c_void]) {
+    #[cfg(test)]
+    if fake_cuda::on() {
+        return fake_cuda::free_batch(ptrs);
+    }
+    unsafe { ds_free_batch(device, ptrs.as_ptr(), ptrs.len()) }
 }
 // Issue the deferred plain frees whose all-stream fences have completed.
 fn dev_free_collect(device: c_int) {
@@ -217,6 +227,8 @@ pub(crate) mod fake_cuda {
         static FREES: Cell<usize> = const { Cell::new(0) };
         static SNAPSHOTS: Cell<usize> = const { Cell::new(0) };
         static FENCE_READY: Cell<bool> = const { Cell::new(true) };
+        static BATCHES: Cell<usize> = const { Cell::new(0) };
+        static FREED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     }
     /// Route this thread's allocator calls to the fake until dropped.
     pub(crate) struct Guard;
@@ -249,6 +261,21 @@ pub(crate) mod fake_cuda {
         }
         assert!(LIVE.with(|l| l.borrow_mut().remove(&(ptr as usize))), "fake free of an unknown pointer");
         FREES.with(|f| f.set(f.get() + 1));
+        FREED.with(|f| f.borrow_mut().push(ptr as usize));
+    }
+    /// One retirement fence for the whole batch (`ds_free_batch`).
+    pub(super) fn free_batch(ptrs: &[*mut c_void]) {
+        BATCHES.with(|b| b.set(b.get() + 1));
+        for &ptr in ptrs {
+            free(ptr);
+        }
+    }
+    pub(crate) fn batches() -> usize {
+        BATCHES.with(Cell::get)
+    }
+    /// Pointers freed so far on this thread, in order (drains the log).
+    pub(crate) fn take_freed() -> Vec<usize> {
+        FREED.with(|f| std::mem::take(&mut *f.borrow_mut()))
     }
     pub(crate) fn mallocs() -> usize {
         MALLOCS.with(Cell::get)
@@ -528,13 +555,23 @@ impl Drop for Allocation {
 // All entries in a Rust scratch pool belong to the same device. Transfer
 // ownership to the batched native retirement before their destructors run.
 fn release_cached(allocations: &mut Vec<Allocation>) {
-    if async_transients() && allocations.len() > 1 {
+    release_cached_mode(allocations, async_transients(), free_batch())
+}
+// `batch` (`DS4_FREE_BATCH=1`): plain buffers retire behind one shared
+// all-stream fence instead of one `ds_free` (and one fence) each. The same
+// buffers are freed either way; only the fence count changes.
+fn release_cached_mode(allocations: &mut Vec<Allocation>, async_mode: bool, batch: bool) {
+    if (async_mode || batch) && allocations.len() > 1 {
         let device = allocations[0].device;
         let mut pointers: Vec<_> = allocations.iter_mut().map(|a| {
             debug_assert_eq!(a.device, device);
             std::mem::replace(&mut a.ptr, ptr::null_mut()).cast()
         }).collect();
-        unsafe { ds_free_scratch_batch(device, pointers.as_mut_ptr(), pointers.len()) };
+        if async_mode {
+            unsafe { ds_free_scratch_batch(device, pointers.as_mut_ptr(), pointers.len()) };
+        } else {
+            dev_free_batch(device, &pointers);
+        }
     }
     allocations.clear();
 }
@@ -629,6 +666,12 @@ impl Pool {
         freed
     }
     pub(crate) fn reclaim(&mut self, bytes: usize) -> usize {
+        self.reclaim_mode(bytes, async_transients(), free_batch())
+    }
+    /// `reclaim` with the retirement mode explicit (tests). The victims and
+    /// their order are the same in every mode; `batch` only retires them
+    /// behind one fence after the loop instead of one `ds_free` per pop.
+    fn reclaim_mode(&mut self, bytes: usize, async_mode: bool, batch: bool) -> usize {
         let mut reclaimed = 0;
         // `DS4_RECLAIM_LARGE_FIRST=1`: free the largest idle buffers first
         // (prompt leftovers). The small per-layer decode transients stay
@@ -649,11 +692,11 @@ impl Pool {
             let Some(a) = self.idle.pop() else { break };
             self.elements -= a.capacity;
             reclaimed += a.capacity * 4;
-            if async_transients() {
+            if async_mode || batch {
                 victims.push(a);
             }
         }
-        release_cached(&mut victims);
+        release_cached_mode(&mut victims, async_mode, batch);
         if reclaimed < bytes {
             if let Some(cache) = self.peer_index.take() {
                 reclaimed += cache.bytes();
@@ -801,6 +844,14 @@ pub(crate) fn decode_full_dense() -> bool {
 pub(crate) fn decode_peer_move() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_DECODE_PEER_MOVE").as_deref() == Ok("1"))
+}
+/// `DS4_FREE_BATCH=1`: the idle-pool reclaim and trim retire their plain
+/// buffers behind one all-stream fence per batch (`ds_free_batch`) instead of
+/// one per buffer. Same buffers, same cudaFree count; ~15 fewer CUDA API
+/// calls (event records/waits, event create/destroy) per freed buffer.
+pub(crate) fn free_batch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_FREE_BATCH").as_deref() == Ok("1"))
 }
 pub(crate) fn async_transients() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2631,6 +2682,52 @@ mod tests {
         assert_eq!((pool.elements, pool.idle.len(), pool.idle[0].capacity), (10, 1, 10));
         assert_eq!(pool.reclaim_drained_plain(200, |_| Ok(())).unwrap(), Some(40));
         assert_eq!(pool.reclaim_drained_plain(200, |_| panic!("no pointer to free")).unwrap(), None);
+    }
+
+    #[test]
+    fn batched_reclaim_frees_the_same_buffers_behind_one_fence() {
+        let _fake = fake_cuda::enable();
+        // Same idle pool contents, reclaimed per buffer and as one batch.
+        let fill = || {
+            let mut pool = Pool { limit: usize::MAX, ..Pool::default() };
+            let mut pointers = Vec::new();
+            for capacity in [4096usize, 1 << 18, 640, 1 << 20, 77, 1 << 16] {
+                let mut raw = ptr::null_mut();
+                assert_eq!(dev_alloc_f32(0, &mut raw, capacity), 0);
+                pool.idle.push(Allocation { device: 0, generation: 0, ptr: raw, capacity });
+                pool.elements += capacity;
+                pointers.push(raw as usize);
+            }
+            (pool, pointers)
+        };
+        let want = ((1 << 20) + (1 << 16) + 77) * 4;
+        let (mut plain, plain_ptrs) = fill();
+        let (mut batched, batched_ptrs) = fill();
+        let batches = fake_cuda::batches();
+        fake_cuda::take_freed();
+        let got_plain = plain.reclaim_mode(want, false, false);
+        let freed_plain = fake_cuda::take_freed();
+        assert_eq!(fake_cuda::batches(), batches, "per-buffer mode never batches");
+        let got_batched = batched.reclaim_mode(want, false, true);
+        let freed_batched = fake_cuda::take_freed();
+        assert_eq!(fake_cuda::batches(), batches + 1, "one fence for the whole reclaim");
+        assert_eq!(got_plain, got_batched);
+        assert_eq!((plain.elements, plain.idle.len()), (batched.elements, batched.idle.len()));
+        // Same victims (by pool position) in the same order.
+        let index = |ptrs: &[usize], freed: &[usize]| -> Vec<usize> {
+            freed.iter().map(|p| ptrs.iter().position(|q| q == p).unwrap()).collect()
+        };
+        assert_eq!(index(&plain_ptrs, &freed_plain), vec![5, 4, 3]);
+        assert_eq!(index(&plain_ptrs, &freed_plain), index(&batched_ptrs, &freed_batched));
+        // A single victim takes the per-buffer path.
+        assert_eq!(batched.reclaim_mode(1, false, true), 640 * 4);
+        assert_eq!(fake_cuda::batches(), batches + 1);
+        assert_eq!(index(&batched_ptrs, &fake_cuda::take_freed()), vec![2]);
+        let trimmed = batched.elements * 4;
+        assert_eq!(batched.trim(), trimmed);
+        assert_eq!(fake_cuda::take_freed().len(), 2);
+        plain.trim();
+        fake_cuda::take_freed();
     }
 
     #[test]
