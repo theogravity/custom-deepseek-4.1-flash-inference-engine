@@ -1,8 +1,15 @@
 // Run on two peer-accessible GPUs after a recipe build. From the engine root:
 // nvcc -std=c++17 -O2 -arch=sm_120 -I native tests/pooled_lifetime.cu <path-to-libds4.a> -lcublas -lcublasLt -o /tmp/ds4-pooled-lifetime
 // CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1,2 DS4_ASYNC_TRANSIENTS=0 DS4_FREE_ALL_DEVICES=1 DS4_SLOT_ASYNC_ALLOC=1 /tmp/ds4-pooled-lifetime
-// The slot cases also set DS4_SLOT_ASYNC_ALLOC=1 and verify that freeing an
+// The slot cases also set DS4_SLOT_ASYNC_ALLOC=1 and check whether freeing an
 // expert slot waits for a blocked peer-side reader before pool address reuse.
+// The batched slot fence (DS4_FREE_ALL_DEVICES=1 routing slots through
+// ds_pool_free) was removed from this line. With DS4_ASYNC_TRANSIENTS=0 a slot
+// free takes the legacy path (owner default stream, or with
+// DS4_SLOT_FREE_ALL=1 a side stream after both devices' default streams),
+// which does not join registered reader streams, so the slot cases are
+// expected to FAIL there. Run with DS4_ASYNC_TRANSIENTS=1 to exercise the
+// reader-joined ds_pool_free slot retirement.
 #include "stream.cuh"
 
 #include <algorithm>
@@ -15,7 +22,6 @@ extern "C" int ds_alloc_f32(int device, float **out, size_t n);
 extern "C" void ds_free(int device, void *ptr);
 extern "C" int ds_slot_alloc(int device, void **slot, size_t bytes);
 extern "C" void ds_slot_free(int device, void *slot);
-extern "C" void ds_slot_free_batch(int device, void *const *slots, size_t count);
 
 namespace {
 constexpr size_t Bytes = 8 * 1024 * 1024;
@@ -238,8 +244,8 @@ Result slot_trial(const Stream &writer, const Stream &reader, unsigned char orig
     CUDA(cudaEventRecord(read_done, reader.value));
 
     const bool pending_before_free = pending(read_done);
-    void *slots[] = {source, source2};
-    ds_slot_free_batch(owner, slots, 2);
+    ds_slot_free(owner, source);
+    ds_slot_free(owner, source2);
     int current = -1;
     CUDA(cudaGetDevice(&current));
     require(current == consumer, "ds_slot_free changed the caller's device");

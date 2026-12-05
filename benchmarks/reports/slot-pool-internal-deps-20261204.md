@@ -44,6 +44,10 @@ Every completed round on both arms passed the harness quality and concurrency ch
 2. The equal-size direct slot reuse (`reuse = Some(old)`) overwrites a slot with a new upload without any reader fence. It cannot produce an unmapped-page fault but is a write-after-read hazard for peer shard builders; check it separately.
 3. If slot fencing is still wanted, fence per slot (events recorded by the readers that actually touch a slot) rather than per stream.
 
+## Decision 2026-12-05
+
+The batched slot fence was removed from the production line (branch `prod/drop-slot-fence`) because it is slow (−27 to −57 % on post-400k decode) and does not fix the fault (the fenced build reproduced Xid 31 here, and the [coding-prime release trace](release-trace-coding-20261205.md) showed the faulting address was never mapped by the process). On that branch `ds_slot_free` again routes through `ds_pool_free` only with `DS4_ASYNC_TRANSIENTS=1`, exactly as `dc75087` (production `latest`) does; `ds_slot_free_batch`, `ds_pool_free_batch` and the Rust `free_slots` batching are gone, and the eviction loops in `reserve`, the capacity cap-evict, `promote` and `upload` free each slot inline as before. The pool-deps flag (`DS4_SLOT_POOL_INTERNAL_DEPS`) and the release trace (`DS4_RELEASE_TRACE`, `ds_release_trace_exit` on fail-stop paths) remain. `ds_pool_free` keeps the fail-stop exit on CUDA errors that `main` added; its success path is the `dc75087` one.
+
 ## Receipts
 
 Raw runs, compose files, the runner script, the candidate patch and image IDs: [`results/agents/slot-pool-internal-deps-20261204/`](../results/agents/slot-pool-internal-deps-20261204/). Worktree used for the build: `/tmp/ds4-pool-deps-20261204` (`0615863` plus the patch).
