@@ -4,6 +4,8 @@ Desk research from the repository's own measurements and profiles; no new GPU ru
 busy with the fault reproduction loop). Numbers are the latest matched or near-matched comparisons
 on this host at 600 W per GPU.
 
+> **Update 2026-12-05 (later the same day).** The matched measurement on the production workload overturned §1's conclusion: on the six-stream **404k coding** fixture vLLM is ~55 % faster (430 vs 276–279 tok/s, same tokens per step, 66 vs ~100 ms per step), see `benchmarks/reports/vllm-gap-coding-20261205.md`. The profile (`profile-coding-404k-20261205.md`) showed the native step is host-bound (both GPUs idle 48 %: per-layer `capacity()` free/reallocate churn, 852 `cudaFree` per step), not kernel-bound. Promoted since: `DS4_LAZY_CAPACITY=1` (+7 % coding, +5 % 25k; round 68a) and the LSE-stride fault fix (round 68, `lse-stride-fix-validation-20261205.md`). Rejected: the decode arena (`arena-ab-20261205.md`). Items 2–5 below are superseded by the ranked levers in the profile report and TODO item 1; the "native leads everywhere but prose" framing in §1 is wrong.
+
 ## 1. Where the gaps actually are
 
 | Workload | Native (`latest`, `dc75087`) | vLLM recipe | Status |
