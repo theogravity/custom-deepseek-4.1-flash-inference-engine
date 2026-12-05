@@ -476,12 +476,16 @@ struct Metrics {
     six_target_passes: u64,
     multi_target_passes: u64,
     peak_target_batch: usize,
+    /// Present only when `DS4_DECODE_ARENA` is set (either A/B arm).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decode_arena: Option<crate::runtime::decode_arena::Stats>,
 }
 async fn metrics(State(s): State<Arc<ServerState>>) -> Json<Metrics> {
     let mut sample = s.metrics.lock().unwrap().clone();
     (sample.multi_target_passes, sample.peak_target_batch) =
         crate::model::batch::target_batch_stats();
     sample.six_target_passes = crate::model::batch::six_target_passes();
+    sample.decode_arena = crate::runtime::decode_arena::reported().then(crate::runtime::decode_arena::stats);
     sample.swap = s.swap.stats();
     Json(sample)
 }
@@ -509,10 +513,10 @@ fn router(state: Arc<ServerState>) -> Router {
 }
 pub fn serve(mut model: Model, tokenizer: Tokenizer, addr: &str, key: String) -> Result<()> {
     ensure!(!key.trim().is_empty(), "a nonempty API key is required");
-    model.warm_up()?;
+    let limits = Limits::configured()?;
+    model.warm_up(limits.resident)?;
     let mut plain = tokenizer.clone();
     plain.with_added_vocabulary(AddedVocabulary::new());
-    let limits = Limits::configured()?;
     let swap = SwapStore::configured()?;
     let (queue, jobs) = mpsc::channel(limits.live.max(QUEUE));
     let metrics = Arc::new(Mutex::new(Metrics {

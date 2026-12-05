@@ -934,6 +934,33 @@ extern "C" int ds_slot_table_set(void *table, int index, unsigned long long valu
     return int(cudaGetLastError());
 }
 
+// `DS4_SLOT_TABLE_BATCH=1`: a decode layer's slot-table updates (evictions
+// to 0, uploads to the new slot) in one launch instead of one each. Applied
+// in order by one thread, so the final table equals the per-update launches.
+struct SlotTableUpdates {
+    int n;
+    int index[30];
+    unsigned long long value[30];
+};
+__global__ void slot_table_set_many(unsigned long long *table, SlotTableUpdates u) {
+    for (int i = 0; i < u.n; ++i) table[u.index[i]] = u.value[i];
+}
+// Current device must own `table` (as for ds_slot_table_set).
+extern "C" int ds_slot_table_set_many(void *table, const int *index, const unsigned long long *value, int n) {
+    for (int at = 0; at < n; at += 30) {
+        SlotTableUpdates u{};
+        u.n = n - at < 30 ? n - at : 30;
+        for (int i = 0; i < u.n; ++i) {
+            u.index[i] = index[at + i];
+            u.value[i] = value[at + i];
+        }
+        slot_table_set_many<<<1, 1, 0, ds_stream()>>>(static_cast<unsigned long long *>(table), u);
+        auto rc = cudaGetLastError();
+        if (rc != cudaSuccess) return int(rc);
+    }
+    return 0;
+}
+
 extern "C" int ds_slot_table_read(int device, const void *table, int entries, unsigned long long *host) {
     int old;
     CHECK(cudaGetDevice(&old));

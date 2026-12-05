@@ -25,6 +25,13 @@ pub(crate) fn target_batch_stats() -> (u64, usize) {
     )
 }
 
+/// Forget the boot warm-up's passes so the metrics describe served traffic.
+pub(crate) fn reset_target_batch_stats() {
+    MULTI_PASSES.store(0, Ordering::Relaxed);
+    SIX_PASSES.store(0, Ordering::Relaxed);
+    PEAK_BATCH.store(0, Ordering::Relaxed);
+}
+
 /// `DS4_DECODE_PIPELINE=1`: decode batches of two or more sessions run as two
 /// interleaved micro-batches so one lane's router read-back overlaps the
 /// other lane's kernels.

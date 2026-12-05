@@ -1,0 +1,148 @@
+#### b2-coding404k
+drafter windows 51
+per window (ms): window 9.455, forward 7.266, select 2.189, busy d0 1.701, busy d0 forward 0.644, busy d0 select 1.057, busy d1 5.736, busy d1 forward 4.107, busy d1 select 1.629
+drafter-window kernels (GPU ms, launches per window):
+   mx_project                   d1   1.680    99.7
+   mx_project                   d0   1.253    36.9
+   project                      d1   0.977     6.0
+   attend                       d1   0.850    17.9
+   markov_parts                 d1   0.563    41.9
+   prepare                      d1   0.151   106.7
+   stable_dot                   d1   0.146     9.0
+   mx_sum                       d1   0.137   108.7
+   normalize_rows               d1   0.136    35.9
+   transform_heads              d1   0.122    53.8
+   gather_embed                 d1   0.097     1.0
+   finish_parts                 d1   0.094    41.9
+   mx_sum                       d0   0.042    36.9
+   interleave                   d1   0.038    36.9
+   confidence                   d1   0.030     6.0
+   prepare                      d0   0.024    36.9
+CUDA API in forward (ms, calls per window):
+   cudaLaunchKernel             1.357   612.8
+   cudaMalloc                   1.035    53.7
+   cudaMemcpy                   0.762    39.4
+   cudaEventSynchronize         0.690    10.0
+   cudaFree                     0.558    37.9
+   cudaStreamWaitEvent          0.457   777.0
+   cudaEventRecord              0.335   831.9
+   cudaMemcpyPeerAsync          0.330    73.8
+   cudaEventQuery               0.097    80.9
+   cudaMemGetInfo               0.078     1.8
+CUDA API in select (ms, calls per window):
+   cudaMemcpy                   1.716    28.9
+   cudaLaunchKernel             0.196    89.7
+   cudaMalloc                   0.139     5.4
+   cudaStreamWaitEvent          0.013    25.5
+   cudaEventRecord              0.012    27.4
+   cuKernelGetName              0.008    88.7
+   cudaEventQuery               0.004     3.0
+   cudaEventDestroy             0.001     2.0
+   cudaEventCreateWithFlags     0.001     1.8
+NVTX ranges inside the window (ms): ep_groups 0.811, router_wait 0.682, routes 0.173, ep_hot 0.063, ep_cold 0.001
+device 1 idle (ms): ('forward', '-') 2.711, ('forward', 'ep_cold') 0.000, ('forward', 'ep_groups') 0.127, ('forward', 'ep_hot') 0.006, ('forward', 'router_wait') 0.229, ('forward', 'routes') 0.085, ('select', '-') 0.560, forward 3.159, select 0.560
+   forward  -            (host code)                1.448
+   select   -            cudaMemcpy                 0.331
+   forward  -            cudaFree                   0.290
+   forward  -            cudaMalloc                 0.261
+   forward  -            cudaLaunchKernel           0.242
+   forward  router_wait  cudaEventSynchronize       0.217
+   select   -            (host code)                0.197
+   forward  -            cudaStreamWaitEvent        0.155
+   forward  -            cudaEventRecord            0.118
+   forward  ep_groups    cudaMemcpy                 0.069
+   forward  -            cudaMemGetInfo             0.061
+   forward  routes       (host code)                0.058
+   forward  ep_groups    (host code)                0.055
+   forward  -            cudaMemcpyPeerAsync        0.043
+   forward  -            cudaEventQuery             0.037
+   forward  -            cudaMemcpy                 0.026
+forward: host time (gaps + non-launch API) before each kernel/copy (ms, count per window):
+   K:slot_table_set@1                     1.209    2.5
+   K:write_descriptors@1                  0.672    3.0
+   M:1:13271040B                          0.658    1.3
+   M:10:35840B                            0.485   17.9
+   K:attend@1                             0.344   17.9
+   K:prepare@1                            0.337  106.7
+   M:8:143360B                            0.196   35.9
+   M:10:229376B                           0.106   17.9
+   M:10:860160B                           0.104    1.0
+   K:prepare@0                            0.085   36.9
+   K:mx_sum@1                             0.070  108.7
+   K:mx_project@1                         0.066   99.7
+   K:interleave@1                         0.056   36.9
+   M:10:458752B                           0.052   17.9
+#### b2-c6-25k
+drafter windows 68
+per window (ms): window 6.665, forward 4.691, select 1.974, busy d0 1.576, busy d0 forward 0.621, busy d0 select 0.955, busy d1 4.742, busy d1 forward 3.290, busy d1 select 1.452
+drafter-window kernels (GPU ms, launches per window):
+   mx_project                   d1   1.563    92.9
+   mx_project                   d0   1.160    34.2
+   attend                       d1   0.790    16.6
+   project                      d1   0.766     6.0
+   markov_parts                 d1   0.523    38.7
+   prepare                      d1   0.146    99.9
+   stable_dot                   d1   0.137     9.0
+   mx_sum                       d1   0.128   101.9
+   normalize_rows               d1   0.127    33.2
+   transform_heads              d1   0.113    49.8
+   gather_embed                 d1   0.087     1.0
+   finish_parts                 d1   0.087    38.7
+   mx_sum                       d0   0.039    34.2
+   interleave                   d1   0.034    34.2
+   confidence                   d1   0.028     5.5
+   prepare                      d0   0.022    34.2
+CUDA API in forward (ms, calls per window):
+   cudaEventSynchronize         1.278     9.5
+   cudaLaunchKernel             1.168   571.2
+   cudaMalloc                   0.429    44.1
+   cudaMemcpyPeerAsync          0.277    68.4
+   cudaStreamWaitEvent          0.194   260.2
+   cudaMemcpy                   0.166    34.4
+   cudaEventRecord              0.108   278.6
+   cudaFree                     0.047     4.1
+   cuKernelGetName              0.046   571.2
+   cudaEventQuery               0.031    47.0
+CUDA API in select (ms, calls per window):
+   cudaMemcpy                   1.564    26.6
+   cudaLaunchKernel             0.172    82.9
+   cudaMalloc                   0.116     2.0
+   cudaStreamWaitEvent          0.011    22.4
+   cudaEventRecord              0.010    24.0
+   cuKernelGetName              0.006    81.9
+   cudaEventQuery               0.003     1.8
+   cudaEventCreateWithFlags     0.001     1.6
+   cudaEventDestroy             0.001     1.6
+NVTX ranges inside the window (ms): router_wait 1.270, ep_groups 0.190, routes 0.146, ep_hot 0.065, ep_cold 0.001
+device 1 idle (ms): ('forward', '-') 0.893, ('forward', 'ep_cold') 0.000, ('forward', 'ep_groups') 0.038, ('forward', 'ep_hot') 0.008, ('forward', 'router_wait') 0.452, ('forward', 'routes') 0.009, ('select', '-') 0.522, forward 1.400, select 0.522
+   forward  -            (host code)                0.485
+   forward  router_wait  cudaEventSynchronize       0.448
+   select   -            cudaMemcpy                 0.303
+   select   -            (host code)                0.191
+   forward  -            cudaLaunchKernel           0.171
+   forward  -            cudaMalloc                 0.077
+   forward  -            cudaStreamWaitEvent        0.039
+   forward  ep_groups    (host code)                0.032
+   forward  -            cudaMemcpyPeerAsync        0.031
+   forward  -            cudaFree                   0.026
+   forward  -            cudaEventRecord            0.022
+   select   -            cudaLaunchKernel           0.016
+   forward  -            cudaMemcpy                 0.015
+   select   -            cudaStreamWaitEvent        0.010
+   forward  routes       (host code)                0.009
+   forward  -            cudaEventQuery             0.007
+forward: host time (gaps + non-launch API) before each kernel/copy (ms, count per window):
+   K:write_descriptors@1                  1.418    3.0
+   K:prepare@1                            0.288   99.9
+   M:10:35840B                            0.155   16.6
+   K:slot_table_set@1                     0.127    0.2
+   K:attend@1                             0.114   16.6
+   M:8:143360B                            0.093   33.2
+   M:10:229376B                           0.091   16.6
+   M:1:13271040B                          0.087    0.1
+   M:10:860160B                           0.075    0.7
+   K:prepare@0                            0.069   34.2
+   K:mx_sum@1                             0.058  101.9
+   K:mx_project@1                         0.055   92.9
+   K:interleave@1                         0.047   34.2
+   M:10:458752B                           0.043   16.6

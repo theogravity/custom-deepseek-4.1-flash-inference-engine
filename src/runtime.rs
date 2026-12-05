@@ -2,6 +2,8 @@
 mod parallel_dense;
 #[path = "scratch_epoch.rs"]
 mod scratch_epoch;
+#[path = "decode_arena.rs"]
+pub(crate) mod decode_arena;
 use crate::{moe::{MoeCache, TRANSIENT_MARGIN}, weights::Weights};
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -155,12 +157,155 @@ extern "C" {
     fn ds_scratch_query(event: *mut c_void, ready: *mut bool) -> c_int;
     fn ds_scratch_destroy(event: *mut c_void);
     fn ds_free(device: c_int, ptr: *mut c_void);
+    fn ds_free_batch(device: c_int, ptrs: *const *mut c_void, count: usize, wait: usize);
+    fn ds_free_collect(device: c_int, force: c_int);
     fn ds_dense_error() -> *const c_char;
     fn ds_set_device(device: c_int) -> c_int;
     #[cfg(test)]
     fn ds_tracked_stream_create(stream: *mut *mut c_void, flags: u32) -> c_int;
     #[cfg(test)]
     fn ds_tracked_stream_destroy(stream: *mut c_void) -> c_int;
+}
+// Device entry points used by the scratch allocator. In test builds a thread
+// may switch them to an in-memory fake (`fake_cuda`) so allocator paths run
+// without a GPU; in the server binary they are the plain native calls.
+fn dev_alloc_f32(device: c_int, out: &mut *mut f32, len: usize) -> c_int {
+    #[cfg(test)]
+    if fake_cuda::on() {
+        return fake_cuda::alloc(out, len);
+    }
+    unsafe { ds_alloc_f32(device, out, len) }
+}
+fn dev_free(device: c_int, ptr: *mut c_void) {
+    #[cfg(test)]
+    if fake_cuda::on() {
+        return fake_cuda::free(ptr);
+    }
+    unsafe { ds_free(device, ptr) }
+}
+// `DS4_FREE_BATCH=1`: retire several plain buffers of one device behind one
+// all-stream fence (`ds_free_batch`); otherwise one `ds_free` each. `wait`:
+// the caller re-measures free memory next, so give the fence a short poll
+// window (`DS4_FREE_BATCH_SPIN_US` per buffer) before deferring the frees.
+fn dev_free_batch(device: c_int, ptrs: &[*mut c_void], wait: bool) {
+    #[cfg(test)]
+    if fake_cuda::on() {
+        return fake_cuda::free_batch(ptrs, wait);
+    }
+    let waited = if wait { ptrs.len() } else { 0 };
+    unsafe { ds_free_batch(device, ptrs.as_ptr(), ptrs.len(), waited) }
+}
+// Issue the deferred plain frees whose all-stream fences have completed.
+fn dev_free_collect(device: c_int) {
+    #[cfg(test)]
+    if fake_cuda::on() {
+        return;
+    }
+    unsafe { ds_free_collect(device, 0) }
+}
+fn dev_set_device(device: c_int) -> c_int {
+    #[cfg(test)]
+    if fake_cuda::on() {
+        return 0;
+    }
+    unsafe { ds_set_device(device) }
+}
+fn dev_upload_f32(device: c_int, dst: *mut f32, src: *const f32, len: usize) -> c_int {
+    #[cfg(test)]
+    if fake_cuda::on() {
+        return 0;
+    }
+    unsafe { ds_copy_f32(device, dst, src, len, 0) }
+}
+#[cfg(test)]
+pub(crate) mod fake_cuda {
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashSet;
+    use std::ffi::{c_int, c_void};
+    thread_local! {
+        static ON: Cell<bool> = const { Cell::new(false) };
+        static NEXT: Cell<usize> = const { Cell::new(0x1000) };
+        static LIVE: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+        static MALLOCS: Cell<usize> = const { Cell::new(0) };
+        static FREES: Cell<usize> = const { Cell::new(0) };
+        static SNAPSHOTS: Cell<usize> = const { Cell::new(0) };
+        static FENCE_READY: Cell<bool> = const { Cell::new(true) };
+        static BATCHES: Cell<usize> = const { Cell::new(0) };
+        static WAITED_BATCHES: Cell<usize> = const { Cell::new(0) };
+        static FREED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+    /// Route this thread's allocator calls to the fake until dropped.
+    pub(crate) struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ON.with(|c| c.set(false));
+        }
+    }
+    pub(crate) fn enable() -> Guard {
+        ON.with(|c| c.set(true));
+        Guard
+    }
+    pub(crate) fn on() -> bool {
+        ON.with(Cell::get)
+    }
+    pub(super) fn alloc(out: &mut *mut f32, len: usize) -> c_int {
+        let at = NEXT.with(|n| {
+            let at = n.get();
+            n.set(at + (len * 4).next_multiple_of(256));
+            at
+        });
+        LIVE.with(|l| l.borrow_mut().insert(at));
+        MALLOCS.with(|m| m.set(m.get() + 1));
+        *out = at as *mut f32;
+        0
+    }
+    pub(super) fn free(ptr: *mut c_void) {
+        if ptr.is_null() {
+            return;
+        }
+        assert!(LIVE.with(|l| l.borrow_mut().remove(&(ptr as usize))), "fake free of an unknown pointer");
+        FREES.with(|f| f.set(f.get() + 1));
+        FREED.with(|f| f.borrow_mut().push(ptr as usize));
+    }
+    /// One retirement fence for the whole batch (`ds_free_batch`).
+    pub(super) fn free_batch(ptrs: &[*mut c_void], wait: bool) {
+        BATCHES.with(|b| b.set(b.get() + 1));
+        if wait {
+            WAITED_BATCHES.with(|b| b.set(b.get() + 1));
+        }
+        for &ptr in ptrs {
+            free(ptr);
+        }
+    }
+    pub(crate) fn batches() -> usize {
+        BATCHES.with(Cell::get)
+    }
+    /// Batches whose caller asked for the fence poll window.
+    pub(crate) fn waited_batches() -> usize {
+        WAITED_BATCHES.with(Cell::get)
+    }
+    /// Pointers freed so far on this thread, in order (drains the log).
+    pub(crate) fn take_freed() -> Vec<usize> {
+        FREED.with(|f| std::mem::take(&mut *f.borrow_mut()))
+    }
+    pub(crate) fn mallocs() -> usize {
+        MALLOCS.with(Cell::get)
+    }
+    pub(crate) fn frees() -> usize {
+        FREES.with(Cell::get)
+    }
+    pub(crate) fn snapshots() -> usize {
+        SNAPSHOTS.with(Cell::get)
+    }
+    pub(crate) fn set_fence_ready(ready: bool) {
+        FENCE_READY.with(|c| c.set(ready));
+    }
+    pub(super) fn snapshot() {
+        SNAPSHOTS.with(|s| s.set(s.get() + 1));
+    }
+    pub(super) fn fence_ready() -> bool {
+        FENCE_READY.with(Cell::get)
+    }
 }
 fn checked(code: c_int) -> Result<()> {
     ensure!(
@@ -382,6 +527,11 @@ impl Drop for ScratchFence {
 impl ScratchFence {
     fn record(device: i32) -> Result<Self> {
         let mut fence = Self::default();
+        #[cfg(test)]
+        if fake_cuda::on() {
+            fake_cuda::snapshot();
+            return Ok(fence);
+        }
         checked(unsafe { ds_scratch_snapshot(device, &mut fence.0) })?;
         Ok(fence)
     }
@@ -391,6 +541,10 @@ impl ScratchFence {
     }
     fn ready(&self) -> Result<bool> {
         let mut ready = false;
+        #[cfg(test)]
+        if fake_cuda::on() {
+            return Ok(fake_cuda::fence_ready());
+        }
         checked(unsafe { ds_scratch_query(self.0, &mut ready) })?;
         Ok(ready)
     }
@@ -406,19 +560,29 @@ struct Allocation {
 unsafe impl Send for Allocation {}
 impl Drop for Allocation {
     fn drop(&mut self) {
-        unsafe { ds_free(self.device, self.ptr.cast()) }
+        dev_free(self.device, self.ptr.cast())
     }
 }
 // All entries in a Rust scratch pool belong to the same device. Transfer
 // ownership to the batched native retirement before their destructors run.
 fn release_cached(allocations: &mut Vec<Allocation>) {
-    if async_transients() && allocations.len() > 1 {
+    release_cached_mode(allocations, async_transients(), free_batch(), false)
+}
+// `batch` (`DS4_FREE_BATCH=1`): plain buffers retire behind one shared
+// all-stream fence instead of one `ds_free` (and one fence) each. The same
+// buffers are freed either way; only the fence count changes.
+fn release_cached_mode(allocations: &mut Vec<Allocation>, async_mode: bool, batch: bool, wait: bool) {
+    if (async_mode || batch) && allocations.len() > 1 {
         let device = allocations[0].device;
         let mut pointers: Vec<_> = allocations.iter_mut().map(|a| {
             debug_assert_eq!(a.device, device);
             std::mem::replace(&mut a.ptr, ptr::null_mut()).cast()
         }).collect();
-        unsafe { ds_free_scratch_batch(device, pointers.as_mut_ptr(), pointers.len()) };
+        if async_mode {
+            unsafe { ds_free_scratch_batch(device, pointers.as_mut_ptr(), pointers.len()) };
+        } else {
+            dev_free_batch(device, &pointers, wait);
+        }
     }
     allocations.clear();
 }
@@ -429,6 +593,10 @@ pub(crate) struct Pool {
     idle: Vec<Allocation>,
     epoch: scratch_epoch::Epoch<ScratchFence>,
     elements: usize,
+    /// `DS4_DECODE_ARENA=1`: decode buffers owned outside `idle`, so neither
+    /// `reclaim` nor `trim` (the expert cache's and the post-prompt release)
+    /// can free them. Shares this pool's mutex and reader epoch.
+    arena: decode_arena::DecodeArena,
 }
 fn transient_pool_limit(value: Result<String, std::env::VarError>) -> Result<usize> {
     let mib = match value {
@@ -508,7 +676,21 @@ impl Pool {
         self.elements = 0;
         freed
     }
+    /// Free idle buffers until `bytes` are reclaimed. The caller measures free
+    /// memory next (`capacity()`, `reserve_storage`): with `DS4_FREE_BATCH=1`
+    /// the batch polls its fence briefly so those frees are visible.
     pub(crate) fn reclaim(&mut self, bytes: usize) -> usize {
+        self.reclaim_mode(bytes, async_transients(), free_batch(), true)
+    }
+    /// `reclaim` for callers that drain the devices and collect every
+    /// deferred free themselves (allocation pressure): no poll window.
+    pub(crate) fn reclaim_no_wait(&mut self, bytes: usize) -> usize {
+        self.reclaim_mode(bytes, async_transients(), free_batch(), false)
+    }
+    /// `reclaim` with the retirement mode explicit (tests). The victims and
+    /// their order are the same in every mode; `batch` only retires them
+    /// behind one fence after the loop instead of one `ds_free` per pop.
+    fn reclaim_mode(&mut self, bytes: usize, async_mode: bool, batch: bool, wait: bool) -> usize {
         let mut reclaimed = 0;
         // `DS4_RECLAIM_LARGE_FIRST=1`: free the largest idle buffers first
         // (prompt leftovers). The small per-layer decode transients stay
@@ -529,11 +711,11 @@ impl Pool {
             let Some(a) = self.idle.pop() else { break };
             self.elements -= a.capacity;
             reclaimed += a.capacity * 4;
-            if async_transients() {
+            if async_mode || batch {
                 victims.push(a);
             }
         }
-        release_cached(&mut victims);
+        release_cached_mode(&mut victims, async_mode, batch, wait);
         if reclaimed < bytes {
             if let Some(cache) = self.peer_index.take() {
                 reclaimed += cache.bytes();
@@ -592,6 +774,32 @@ impl Pool {
         self.idle.clear();
         retire(device, &mut pointers)?;
         Ok(bytes)
+    }
+
+    /// Reissue an idle arena buffer whose readers have retired. As in
+    /// `checkout`, a miss with a quarantined fit may advance the epoch.
+    fn arena_checkout(
+        &mut self,
+        len: usize,
+        advance: impl FnOnce(&mut scratch_epoch::Epoch<ScratchFence>) -> Result<()>,
+    ) -> Result<Option<Allocation>> {
+        let mut index = self.arena.best_ready(len, self.epoch.completed());
+        if index.is_none() && self.arena.quarantined_fit(len, self.epoch.completed()) {
+            let completed = self.epoch.completed();
+            advance(&mut self.epoch)?;
+            if completed != self.epoch.completed() {
+                index = self.arena.best_ready(len, self.epoch.completed());
+            }
+        }
+        Ok(index.map(|i| self.arena.take(i)))
+    }
+
+    /// Last resort of the allocation recovery (no evictable expert slot is
+    /// left): free the arena's idle buffers. Plain frees are deferred behind
+    /// the same all-stream fence as any scratch free.
+    pub(crate) fn release_arena_idle(&mut self) -> usize {
+        let released = self.arena.release_idle();
+        released.iter().map(|a| a.capacity * size_of::<f32>()).sum()
     }
 
     pub(crate) fn trim_scratch_checked(&mut self) -> Result<usize> {
@@ -656,6 +864,14 @@ pub(crate) fn decode_peer_move() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_DECODE_PEER_MOVE").as_deref() == Ok("1"))
 }
+/// `DS4_FREE_BATCH=1`: the idle-pool reclaim and trim retire their plain
+/// buffers behind one all-stream fence per batch (`ds_free_batch`) instead of
+/// one per buffer. Same buffers, same cudaFree count; ~15 fewer CUDA API
+/// calls (event records/waits, event create/destroy) per freed buffer.
+pub(crate) fn free_batch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_FREE_BATCH").as_deref() == Ok("1"))
+}
 pub(crate) fn async_transients() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("DS4_ASYNC_TRANSIENTS").as_deref() == Ok("1"))
@@ -707,7 +923,7 @@ pub(crate) fn pool_evict() -> bool {
 }
 /// `DS4_ALLOC_TRACE=1` (diagnostic, slow): histogram of the call sites that
 /// miss the transient pool and allocate, logged every 20 s.
-fn alloc_trace(elements: usize) {
+fn alloc_trace(elements: usize, tag: &str) {
     use std::collections::HashMap;
     use std::sync::Mutex;
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -737,7 +953,7 @@ fn alloc_trace(elements: usize) {
             }
         }
     }
-    let key = frames.join(" < ");
+    let key = if tag.is_empty() { frames.join(" < ") } else { format!("[{tag}] {}", frames.join(" < ")) };
     let mut guard = SITES.lock().unwrap_or_else(|e| e.into_inner());
     let (start, map) = guard.get_or_insert_with(|| (std::time::Instant::now(), HashMap::new()));
     let e = map.entry(key).or_insert((0, 0));
@@ -766,10 +982,20 @@ pub(crate) fn class_capacity(len: usize) -> usize {
     }
     cap
 }
+fn buffer_fill() -> Option<c_int> {
+    static FILL: std::sync::OnceLock<Option<c_int>> = std::sync::OnceLock::new();
+    *FILL.get_or_init(|| match std::env::var("DS4_BUFFER_FILL").as_deref() {
+        Ok("zero") => Some(0),
+        Ok("nan") => Some(0xff),
+        _ => None,
+    })
+}
 pub struct Dev {
     allocation: Option<Allocation>,
     pool: Arc<Mutex<Pool>>,
     len: usize,
+    /// Owned by the pool's decode arena: returns there when dropped.
+    arena: bool,
 }
 /// Synchronous read of a device range without a `Runtime` (snapshots of state
 /// kept on the device); restores the caller's current device.
@@ -806,6 +1032,11 @@ impl Dev {
     }
     /// Release session storage at eviction, bypassing the transient buffer pool.
     pub(crate) fn release(mut self) {
+        if self.arena {
+            if let Some(a) = &self.allocation {
+                self.pool.lock().unwrap_or_else(|e| e.into_inner()).arena.forget(a.capacity);
+            }
+        }
         drop(self.allocation.take());
     }
 }
@@ -815,6 +1046,13 @@ impl Drop for Dev {
             return;
         };
         let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        if self.arena {
+            // Always quarantined behind the reader epoch, whatever
+            // `DS4_FREE_ALL_DEVICES` says (see `decode_arena`).
+            let generation = pool.epoch.retire();
+            pool.arena.give_back(a, generation);
+            return;
+        }
         if (pool_classes() || pool_evict()) && a.capacity <= pool.limit {
             // A full pool keeps the most recent working set: drop the largest
             // idle allocations (prompt-sized leftovers) until this one fits,
@@ -846,6 +1084,22 @@ impl Drop for Dev {
             pool.idle.push(a);
         }
     }
+}
+fn scratch_pools(devices: [i32; 2], limit: usize, arena: Option<decode_arena::Config>) -> HashMap<i32, Arc<Mutex<Pool>>> {
+    let arena = arena.unwrap_or(decode_arena::Config { limit: 0, idle_steps: 0 });
+    devices
+        .into_iter()
+        .map(|d| {
+            (
+                d,
+                Arc::new(Mutex::new(Pool {
+                    limit,
+                    arena: decode_arena::DecodeArena::new(d, arena),
+                    ..Pool::default()
+                })),
+            )
+        })
+        .collect()
 }
 struct Matrix {
     peer: Option<parallel_dense::PeerWeight>,
@@ -901,6 +1155,13 @@ pub struct Runtime {
     scratch_margin: usize,
     scratch_trace: bool,
     scratch_preflight: bool,
+    /// `DS4_DECODE_ARENA=1` (and not disabled by async transients).
+    arena_enabled: bool,
+    /// Set by the model while the decode part of a scheduler step runs.
+    arena_scope: bool,
+    /// Set around allocations that must stay pooled (peer-written
+    /// destinations, other-device buffers, cached vectors).
+    arena_bypass: bool,
     vectors: HashMap<String, Dev>,
     matrices: HashMap<String, Matrix>,
     // Head-parallel prefill: upper output rows of grouped matrices on the peer.
@@ -949,18 +1210,20 @@ impl Runtime {
             _ => anyhow::bail!("DS4_TP2_INDEX must be 0 or 1"),
         };
         let limit = transient_pool_limit(std::env::var("DS4_TRANSIENT_POOL_MIB"))?;
-        let pools: HashMap<_, _> = devices
-            .into_iter()
-            .map(|d| {
-                (
-                    d,
-                    Arc::new(Mutex::new(Pool {
-                        limit,
-                        ..Pool::default()
-                    })),
-                )
-            })
-            .collect();
+        let requested = decode_arena::config(
+            std::env::var("DS4_DECODE_ARENA"),
+            std::env::var("DS4_DECODE_ARENA_MIB"),
+            std::env::var("DS4_DECODE_ARENA_IDLE_STEPS"),
+        )?;
+        let (arena, refused) = decode_arena::effective(requested, async_transients(), scratch_lifetime_fencing());
+        if let Some(reason) = refused {
+            eprintln!("decode arena: DS4_DECODE_ARENA=1 refused, running without the arena: {reason}");
+        }
+        if let Some(c) = arena {
+            eprintln!("decode arena: on, limit_bytes={} per device, idle_steps={}", c.limit * size_of::<f32>(), c.idle_steps);
+        }
+        decode_arena::publish_enabled(arena.is_some());
+        let pools = scratch_pools(devices, limit, arena);
         let mut moe_cache = MoeCache::default();
         moe_cache.execution_devices = devices.to_vec();
         if limit > (64 << 20) || tp_index {
@@ -1005,6 +1268,9 @@ impl Runtime {
             scratch_margin,
             scratch_trace,
             scratch_preflight,
+            arena_enabled: arena.is_some(),
+            arena_scope: false,
+            arena_bypass: false,
             vectors: HashMap::new(),
             matrices: HashMap::new(),
             upper_rows: HashMap::new(),
@@ -1203,7 +1469,7 @@ impl Runtime {
             } else if trace {
                 self.trace_plain_scratch(len, bytes, attempt, "before-allocation", "pending");
             }
-            let status = unsafe { ds_alloc_f32(self.device, raw, capacity) };
+            let status = dev_alloc_f32(self.device, raw, capacity);
             if trace || (self.scratch_trace && status == 2) {
                 self.trace_plain_scratch(len, bytes, attempt, "after-allocation", &status.to_string());
             }
@@ -1211,20 +1477,125 @@ impl Runtime {
         })
     }
 
-    pub fn buffer(&mut self, len: usize) -> Result<Dev> {
-        fn buffer_fill() -> Option<c_int> {
-            static FILL: std::sync::OnceLock<Option<c_int>> = std::sync::OnceLock::new();
-            *FILL.get_or_init(|| match std::env::var("DS4_BUFFER_FILL").as_deref() {
-                Ok("zero") => Some(0),
-                Ok("nan") => Some(0xff),
-                _ => None,
-            })
+    /// Enter or leave the decode part of a scheduler step (drafting and the
+    /// target verification pass). With `DS4_DECODE_ARENA=1` the transients
+    /// allocated meanwhile come from the device's decode arena.
+    pub(crate) fn set_decode_arena_scope(&mut self, on: bool) {
+        self.arena_scope = on && self.arena_enabled;
+        // The decode expert-fill counter runs in both A/B arms.
+        decode_arena::set_scope(on);
+        if self.arena_scope {
+            // One step on the arena clock; buffers idle past
+            // `DS4_DECODE_ARENA_IDLE_STEPS` are freed (fenced `ds_free`).
+            for (&device, pool) in &self.pools {
+                let aged = pool.lock().unwrap_or_else(|e| e.into_inner()).arena.tick();
+                if !aged.is_empty() {
+                    drop(aged);
+                    dev_free_collect(device);
+                }
+            }
         }
+    }
+
+    /// A transient that must stay in the pooled path even inside the decode
+    /// scope: its memory is written or read by the peer GPU's copy engine or a
+    /// side stream outside this device's main-stream order (MoE peer-collect
+    /// destinations).
+    pub(crate) fn pooled_buffer(&mut self, len: usize) -> Result<Dev> {
+        let saved = std::mem::replace(&mut self.arena_bypass, true);
+        let result = self.buffer(len);
+        self.arena_bypass = saved;
+        result
+    }
+
+    // Allocate a new plain scratch buffer of `capacity` elements: reserve first
+    // unless `DS4_RESERVE_ON_FAIL` tries the allocation first, with the large
+    // scratch preflight and OOM recovery of `new_plain_scratch`.
+    fn buffer_new_plain(&mut self, len: usize, capacity: usize) -> Result<*mut f32> {
+        let mut raw = ptr::null_mut();
+        let bytes = capacity.checked_mul(size_of::<f32>()).context("scratch buffer size overflow")?;
+        let optimistic = reserve_on_fail();
+        let preflight = needs_scratch_preflight(self.scratch_preflight, bytes, false);
+        if !optimistic && !preflight {
+            self.moe_cache.reserve_transient(self.device, bytes)?;
+        }
+        self.new_plain_scratch(len, capacity, bytes, &mut raw, optimistic, preflight)?;
+        Ok(raw)
+    }
+
+    fn buffer_hand_out(&self, allocation: Allocation, len: usize, pool: Arc<Mutex<Pool>>, arena: bool) -> Result<Dev> {
+        // `DS4_BUFFER_FILL=zero|nan` (diagnostic): overwrite every handed-out
+        // transient so results cannot depend on stale pool contents.
+        if let Some(value) = buffer_fill() {
+            let filled = checked(unsafe {
+                ds_fill_bytes(self.device, allocation.ptr as *mut c_void, len * 4, value)
+            });
+            if let Err(error) = filled {
+                if arena {
+                    // The allocation is freed on return: it leaves the arena.
+                    pool.lock().unwrap_or_else(|e| e.into_inner()).arena.forget(allocation.capacity);
+                }
+                return Err(error);
+            }
+        }
+        Ok(Dev {
+            allocation: Some(allocation),
+            len,
+            pool,
+            arena,
+        })
+    }
+
+    pub fn buffer(&mut self, len: usize) -> Result<Dev> {
         ensure!(
             len > 0 && len <= isize::MAX as usize / 4,
             "invalid device buffer size"
         );
         let pool = self.pools[&self.device].clone();
+        let mut arena_miss = false;
+        if self.arena_scope && !self.arena_bypass && !self.target_prefill {
+            let cached = {
+                let mut p = pool.lock().unwrap_or_else(|e| e.into_inner());
+                p.arena_checkout(len, |epoch| {
+                    epoch.advance(|| ScratchFence::record(self.device), ScratchFence::ready)
+                })?
+            };
+            if let Some(a) = cached {
+                decode_arena::hit();
+                return self.buffer_hand_out(a, len, pool, true);
+            }
+            let capacity = decode_arena::class(len);
+            let admitted = {
+                let mut p = pool.lock().unwrap_or_else(|e| e.into_inner());
+                // Evicted idle buffers are freed here, each behind ds_free's
+                // all-stream fence.
+                let (admitted, evicted) = p.arena.admit(len, capacity);
+                if !evicted.is_empty() {
+                    drop(evicted);
+                    // Return the bytes whose fences already completed before
+                    // the allocation below reserves or measures free VRAM.
+                    dev_free_collect(self.device);
+                }
+                admitted
+            };
+            if admitted {
+                alloc_trace(capacity, "arena-grow");
+                match self.buffer_new_plain(len, capacity) {
+                    Ok(raw) => {
+                        decode_arena::grow();
+                        let a = Allocation { generation: 0, device: self.device, ptr: raw, capacity };
+                        return self.buffer_hand_out(a, len, pool, true);
+                    }
+                    Err(error) => {
+                        pool.lock().unwrap_or_else(|e| e.into_inner()).arena.cancel(capacity);
+                        return Err(error);
+                    }
+                }
+            }
+            // Over the cap: today's pooled path serves it (counted).
+            decode_arena::fallback();
+            arena_miss = true;
+        }
         let cached = {
             let mut p = pool.lock().unwrap_or_else(|e| e.into_inner());
             p.checkout(len, |epoch| {
@@ -1239,7 +1610,7 @@ impl Runtime {
             } else {
                 len
             };
-            alloc_trace(capacity);
+            alloc_trace(capacity, if arena_miss { "arena-fallback" } else { "" });
             let mut raw = ptr::null_mut();
             let bytes = capacity.checked_mul(size_of::<f32>()).context("scratch buffer size overflow")?;
             let optimistic = reserve_on_fail();
@@ -1277,31 +1648,12 @@ impl Runtime {
             }
             recovered.unwrap_or_else(|| Allocation { generation: 0, device: self.device, ptr: raw, capacity })
         };
-        // `DS4_BUFFER_FILL=zero|nan` (diagnostic): overwrite every handed-out
-        // transient so results cannot depend on stale pool contents.
-        if let Some(value) = buffer_fill() {
-            checked(unsafe {
-                ds_fill_bytes(self.device, allocation.ptr as *mut c_void, len * 4, value)
-            })?;
-        }
-        Ok(Dev {
-            allocation: Some(allocation),
-            len,
-            pool,
-        })
+        self.buffer_hand_out(allocation, len, pool, false)
     }
     #[allow(clippy::wrong_self_convention)]
     pub fn to_device(&mut self, input: &[f32]) -> Result<Dev> {
         let mut out = self.buffer(input.len())?;
-        checked(unsafe {
-            ds_copy_f32(
-                self.device,
-                out.as_mut_ptr(),
-                input.as_ptr(),
-                input.len(),
-                0,
-            )
-        })?;
+        checked(dev_upload_f32(self.device, out.as_mut_ptr(), input.as_ptr(), input.len()))?;
         Ok(out)
     }
     /// `move_activation` for BF16-exact data (the residual streams): crosses
@@ -1477,16 +1829,7 @@ impl Runtime {
         Ok(m.ptr.cast_const())
     }
     pub(crate) fn token_ids(&self, ids: &Dev) -> Result<Vec<u32>> {
-        self.to_host(ids)?
-            .into_iter()
-            .map(|x| {
-                ensure!(
-                    (0.0..129280.0).contains(&x),
-                    "invalid or nonfinite logits during token selection"
-                );
-                Ok(x as u32)
-            })
-            .collect()
+        crate::draft::confidence::ids_from_host(&self.to_host(ids)?)
     }
     pub fn sample(
         &mut self,
@@ -1540,25 +1883,51 @@ impl Runtime {
                 && logits.device() == self.device,
             "invalid Markov input"
         );
+        let mut tmp = self.buffer(Self::MARKOV_SCRATCH)?;
+        let mut ids = self.buffer(rows)?;
+        unsafe { self.markov_into(logits.as_ptr(), tmp.as_mut_ptr(), ids.as_mut_ptr(), seed, rows)? };
+        Ok(ids)
+    }
+    /// Floats of Markov scratch one chain needs (rewritten at every position).
+    pub(crate) const MARKOV_SCRATCH: usize = 129280usize.div_ceil(64) * 2;
+    /// Enqueue the greedy Markov chain of `rows` positions from `logits`
+    /// (`rows` x vocabulary floats) into `ids` (`rows` floats), using
+    /// `scratch` (`MARKOV_SCRATCH` floats). Nothing is read back.
+    ///
+    /// # Safety
+    /// All three pointers must address live device memory of at least those
+    /// sizes on the current device, valid until the launches complete
+    /// (stream-ordered frees of pooled buffers satisfy this).
+    pub(crate) unsafe fn markov_into(
+        &mut self,
+        logits: *const f32,
+        scratch: *mut f32,
+        ids: *mut f32,
+        seed: u32,
+        rows: usize,
+    ) -> Result<()> {
+        const VOCAB: usize = 129280;
+        ensure!(
+            seed < VOCAB as u32 && (1..=16).contains(&rows),
+            "invalid Markov input"
+        );
         let emb = self.raw_bf16("mtp.2.markov_head.embed.weight", VOCAB, 256)?;
         let head = self.raw_bf16("mtp.2.markov_head.head.weight", VOCAB, 256)?;
-        let mut tmp = self.buffer(VOCAB.div_ceil(64) * 2)?;
-        let mut ids = self.buffer(rows)?;
         let e = unsafe {
             ds4_markov(
                 self.device,
                 emb,
                 head,
-                logits.as_ptr(),
-                tmp.as_mut_ptr(),
-                ids.as_mut_ptr(),
+                logits,
+                scratch,
+                ids,
                 seed as i32,
                 rows as i32,
                 VOCAB as i32,
             )
         };
         ensure!(e == 0, "CUDA Markov selection failed ({e})");
-        Ok(ids)
+        Ok(())
     }
     /// `markov` plus the runner-up token at the first step (`DS4_TREE_PROBE`);
     /// the chain is identical to `markov`'s.
@@ -1598,7 +1967,11 @@ impl Runtime {
         if !self.vectors.contains_key(&key) {
             let host = self.weights.vector(name)?;
             ensure!(host.len() == len, "invalid vector shape at {name}");
-            let data = self.to_device(&host)?;
+            // Cached for the process: never part of the decode arena.
+            let bypass = std::mem::replace(&mut self.arena_bypass, true);
+            let data = self.to_device(&host);
+            self.arena_bypass = bypass;
+            let data = data?;
             self.vectors.insert(key.clone(), data);
         }
         let v = &self.vectors[&key];
@@ -1881,10 +2254,15 @@ pub(crate) fn head_parallel_prefill() -> bool {
 impl Runtime {
     pub(crate) fn buffer_on(&mut self, device: i32, len: usize) -> Result<Dev> {
         let saved = self.device;
+        // A buffer on the other device is written or read across the link;
+        // it keeps the pooled path (see `decode_arena`).
+        let bypass = self.arena_bypass;
+        self.arena_bypass = bypass || device != saved;
         self.device = device;
         let result = self.buffer(len);
         self.device = saved;
-        checked(unsafe { ds_set_device(saved) })?;
+        self.arena_bypass = bypass;
+        checked(dev_set_device(saved))?;
         result
     }
 
@@ -1895,11 +2273,18 @@ impl Runtime {
         f: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
         let saved = self.device;
+        // Work on the other device keeps the pooled path, as in `buffer_on`.
+        let bypass = self.arena_bypass;
+        self.arena_bypass = bypass || device != saved;
         self.device = device;
-        checked(unsafe { ds_set_device(device) })?;
+        if let Err(error) = checked(dev_set_device(device)) {
+            self.arena_bypass = bypass;
+            return Err(error);
+        }
         let result = f(self);
         self.device = saved;
-        checked(unsafe { ds_set_device(saved) })?;
+        self.arena_bypass = bypass;
+        checked(dev_set_device(saved))?;
         result
     }
 
@@ -2245,6 +2630,47 @@ impl Runtime {
     }
 }
 
+#[cfg(test)]
+impl Runtime {
+    /// A runtime over `weights` with two fake devices (0 and 1) and no dense
+    /// contexts, for allocator tests under `fake_cuda`.
+    fn for_cpu_test(weights: Weights, arena: Option<decode_arena::Config>) -> Self {
+        let devices = [0, 1];
+        Self {
+            weights: Arc::new(weights),
+            device: devices[0],
+            moe_cache: MoeCache::default(),
+            attention_scratch: Default::default(),
+            verification: false,
+            target_prefill: false,
+            moe_y_b16: false,
+            tp_index: false,
+            peer_prefill_boundary: false,
+            home: None,
+            session_home: None,
+            gpu_pair_pool: false,
+            decode_tp_active: false,
+            prefill_tiles: 1,
+            verification_tiles: 1,
+            head_row_tiles: false,
+            packed: false,
+            parallel: None,
+            devices,
+            pools: scratch_pools(devices, 1 << 30, arena),
+            scratch_margin: 0,
+            scratch_trace: false,
+            scratch_preflight: false,
+            arena_enabled: arena.is_some(),
+            arena_scope: false,
+            arena_bypass: false,
+            vectors: HashMap::new(),
+            matrices: HashMap::new(),
+            upper_rows: HashMap::new(),
+            lower_rows: HashMap::new(),
+            contexts: HashMap::new(),
+        }
+    }
+}
 impl Drop for Runtime {
     fn drop(&mut self) {
         for ctx in self.contexts.values() {
@@ -2292,6 +2718,114 @@ mod tests {
         assert_eq!((pool.elements, pool.idle.len(), pool.idle[0].capacity), (10, 1, 10));
         assert_eq!(pool.reclaim_drained_plain(200, |_| Ok(())).unwrap(), Some(40));
         assert_eq!(pool.reclaim_drained_plain(200, |_| panic!("no pointer to free")).unwrap(), None);
+    }
+
+    #[test]
+    fn batched_reclaim_frees_the_same_buffers_behind_one_fence() {
+        let _fake = fake_cuda::enable();
+        // Same idle pool contents, reclaimed per buffer and as one batch.
+        let fill = || {
+            let mut pool = Pool { limit: usize::MAX, ..Pool::default() };
+            let mut pointers = Vec::new();
+            for capacity in [4096usize, 1 << 18, 640, 1 << 20, 77, 1 << 16] {
+                let mut raw = ptr::null_mut();
+                assert_eq!(dev_alloc_f32(0, &mut raw, capacity), 0);
+                pool.idle.push(Allocation { device: 0, generation: 0, ptr: raw, capacity });
+                pool.elements += capacity;
+                pointers.push(raw as usize);
+            }
+            (pool, pointers)
+        };
+        let want = ((1 << 20) + (1 << 16) + 77) * 4;
+        let (mut plain, plain_ptrs) = fill();
+        let (mut batched, batched_ptrs) = fill();
+        let batches = fake_cuda::batches();
+        fake_cuda::take_freed();
+        let got_plain = plain.reclaim_mode(want, false, false, true);
+        let freed_plain = fake_cuda::take_freed();
+        assert_eq!(fake_cuda::batches(), batches, "per-buffer mode never batches");
+        let waited = fake_cuda::waited_batches();
+        let got_batched = batched.reclaim_mode(want, false, true, true);
+        let freed_batched = fake_cuda::take_freed();
+        assert_eq!(fake_cuda::batches(), batches + 1, "one fence for the whole reclaim");
+        assert_eq!(fake_cuda::waited_batches(), waited + 1, "a measured reclaim polls its fence");
+        assert_eq!(got_plain, got_batched);
+        assert_eq!((plain.elements, plain.idle.len()), (batched.elements, batched.idle.len()));
+        // Same victims (by pool position) in the same order.
+        let index = |ptrs: &[usize], freed: &[usize]| -> Vec<usize> {
+            freed.iter().map(|p| ptrs.iter().position(|q| q == p).unwrap()).collect()
+        };
+        assert_eq!(index(&plain_ptrs, &freed_plain), vec![5, 4, 3]);
+        assert_eq!(index(&plain_ptrs, &freed_plain), index(&batched_ptrs, &freed_batched));
+        // Pressure passes (no re-measure) batch without the poll window.
+        let (mut pressure, _) = fill();
+        let waited = fake_cuda::waited_batches();
+        assert_eq!(pressure.reclaim_mode(want, false, true, false), got_batched);
+        assert_eq!(fake_cuda::waited_batches(), waited);
+        assert_eq!(fake_cuda::batches(), batches + 2);
+        fake_cuda::take_freed();
+        pressure.trim();
+        fake_cuda::take_freed();
+        // A single victim takes the per-buffer path.
+        assert_eq!(batched.reclaim_mode(1, false, true, true), 640 * 4);
+        assert_eq!(fake_cuda::batches(), batches + 2);
+        assert_eq!(index(&batched_ptrs, &fake_cuda::take_freed()), vec![2]);
+        let trimmed = batched.elements * 4;
+        assert_eq!(batched.trim(), trimmed);
+        assert_eq!(fake_cuda::take_freed().len(), 2);
+        plain.trim();
+        fake_cuda::take_freed();
+    }
+
+    #[test]
+    fn decode_arena_survives_reclaim_and_trim_and_waits_for_readers() -> Result<()> {
+        use decode_arena::class;
+        let null = ptr::null_mut();
+        let arena_limit = 1 << 24;
+        let pool = Arc::new(Mutex::new(Pool {
+            limit: usize::MAX,
+            arena: decode_arena::DecodeArena::new(0, decode_arena::Config { limit: arena_limit, idle_steps: 0 }),
+            ..Pool::default()
+        }));
+        // Two decode buffers admitted as `buffer` grows the arena, then
+        // dropped; one ordinary pooled transient for contrast.
+        for capacity in [class(5_000), class(70_000)] {
+            assert!(pool.lock().unwrap().arena.admit(capacity, capacity).0);
+            drop(Dev { allocation: Some(Allocation { generation: 0, device: 0, ptr: null, capacity }),
+                pool: pool.clone(), len: capacity, arena: true });
+        }
+        drop(Dev { allocation: Some(Allocation { generation: 0, device: 0, ptr: null, capacity: 1000 }),
+            pool: pool.clone(), len: 1000, arena: false });
+        let mut p = pool.lock().unwrap();
+        assert_eq!((p.arena.idle_len(), p.idle.len()), (2, 1));
+        // The expert cache's reclaim and the post-prompt trim see only the pool.
+        assert_eq!(p.reclaim(usize::MAX), 4000);
+        assert_eq!(p.trim(), 0);
+        assert_eq!(p.arena.idle_len(), 2);
+        // Returned arena buffers are quarantined until a reader snapshot of
+        // every stream completes: no hit without one.
+        assert!(p.arena_checkout(5_000, |_| Ok(()))?.is_none());
+        let mut hit = None;
+        for _ in 0..16 {
+            hit = p.arena_checkout(5_000, |epoch| {
+                epoch.advance(|| Ok(ScratchFence::default()), |_| Ok(true))
+            })?;
+            if hit.is_some() {
+                break;
+            }
+        }
+        let hit = hit.context("arena buffer never left quarantine")?;
+        assert_eq!(hit.capacity, class(5_000), "best fit, not the 70k buffer");
+        // Last-resort release frees idle arena buffers only.
+        assert_eq!(p.release_arena_idle(), class(70_000) * size_of::<f32>());
+        assert_eq!(p.arena.idle_len(), 0);
+        drop(p);
+        // A live arena buffer released as session storage leaves the arena.
+        let live = Dev { allocation: Some(hit), pool: pool.clone(), len: 5_000, arena: true };
+        live.release();
+        assert_eq!(pool.lock().unwrap().arena.idle_len(), 0);
+        assert!(pool.lock().unwrap().arena.admit(arena_limit, arena_limit).0, "all arena bytes were returned");
+        Ok(())
     }
 
     #[test]
@@ -2589,6 +3123,7 @@ mod tests {
             allocation: Some(source_allocation),
             pool: pool.clone(),
             len: capacity,
+            arena: false,
         };
 
         // Declared after the acquired resources so an error first opens this
@@ -2662,7 +3197,7 @@ mod tests {
         let mut observed = 0f32;
         checked(unsafe { ds_copy_f32(peer, &mut observed, peer_copy.raw.cast(), 1, 1) })?;
         if let Some(allocation) = reused {
-            drop(Dev { allocation: Some(allocation), pool: pool.clone(), len: capacity });
+            drop(Dev { allocation: Some(allocation), pool: pool.clone(), len: capacity, arena: false });
         }
         pool.lock().unwrap_or_else(|e| e.into_inner()).trim();
         ensure!(!premature_reuse, "pool reissued scratch while peer side-stream read was pending");
@@ -2672,6 +3207,527 @@ mod tests {
             "peer read changed the scratch contents: {:02x?}",
             observed.to_ne_bytes()
         );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires DS4_FREE_ALL_DEVICES=1 and two CUDA devices"]
+    // `DS4_FREE_BATCH`: a batched reclaim must not free any buffer while a
+    // registered side stream of the peer GPU still reads one of them (the one
+    // shared fence covers every buffer of the batch). Run (GPU agent, both
+    // inference GPUs idle):
+    // DS4_FREE_ALL_DEVICES=1 DS4_TEST_DEVICE=0 DS4_TEST_PEER=1 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1,2 \
+    //   cargo test --release --locked --features recipe-prefill,flashinfer-prefill \
+    //   cuda_batched_reclaim_waits_for_peer_side_stream -- --ignored
+    fn cuda_batched_reclaim_waits_for_peer_side_stream() -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        unsafe extern "C" {
+            fn cudaLaunchHostFunc(
+                stream: *mut c_void,
+                callback: extern "C" fn(*mut c_void),
+                data: *mut c_void,
+            ) -> i32;
+            fn cudaDeviceCanAccessPeer(can_access: *mut i32, device: i32, peer: i32) -> i32;
+            fn cudaDeviceEnablePeerAccess(peer: i32, flags: u32) -> i32;
+            fn cudaDeviceSynchronize() -> i32;
+            fn cudaGetLastError() -> i32;
+            fn cudaMemcpyPeerAsync(
+                dst: *mut c_void,
+                dst_device: i32,
+                src: *const c_void,
+                src_device: i32,
+                bytes: usize,
+                stream: *mut c_void,
+            ) -> i32;
+            fn cudaStreamSynchronize(stream: *mut c_void) -> i32;
+            fn ds_free_deferred_pending(device: i32) -> usize;
+        }
+        type Gate = (AtomicBool, AtomicBool, AtomicBool);
+        extern "C" fn hold_reader(data: *mut c_void) {
+            let gate = unsafe { Arc::from_raw(data.cast::<Gate>()) };
+            gate.0.store(true, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !gate.1.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            if !gate.1.load(Ordering::SeqCst) {
+                gate.2.store(true, Ordering::SeqCst);
+            }
+        }
+        struct ReleaseReader(Arc<Gate>);
+        impl Drop for ReleaseReader {
+            fn drop(&mut self) {
+                self.0.1.store(true, Ordering::SeqCst);
+            }
+        }
+        struct TrackedStream {
+            device: i32,
+            raw: *mut c_void,
+        }
+        impl Drop for TrackedStream {
+            fn drop(&mut self) {
+                unsafe {
+                    ds_set_device(self.device);
+                    ds_tracked_stream_destroy(self.raw);
+                }
+            }
+        }
+        struct TestBuffer {
+            device: i32,
+            raw: *mut c_void,
+        }
+        impl Drop for TestBuffer {
+            fn drop(&mut self) {
+                unsafe { ds_free(self.device, self.raw) };
+            }
+        }
+
+        ensure!(!async_transients(), "test requires plain scratch allocations");
+        ensure!(
+            std::env::var("DS4_FREE_ALL_DEVICES").is_ok_and(|v| free_all_devices_tracking(&v)),
+            "test requires cross-device lifetime tracking"
+        );
+        let owner: i32 = std::env::var("DS4_TEST_DEVICE")?.parse()?;
+        let peer: i32 = std::env::var("DS4_TEST_PEER")?.parse()?;
+        ensure!(owner != peer, "test requires different devices");
+
+        let mut stream = ptr::null_mut();
+        checked(unsafe { ds_set_device(peer) })?;
+        let mut peer_capable = 0;
+        checked(unsafe { cudaDeviceCanAccessPeer(&mut peer_capable, peer, owner) })?;
+        ensure!(peer_capable != 0, "test GPUs do not support peer access");
+        let peer_access = unsafe { cudaDeviceEnablePeerAccess(owner, 0) };
+        const PEER_ACCESS_ALREADY_ENABLED: i32 = 704;
+        if peer_access != 0 && peer_access != PEER_ACCESS_ALREADY_ENABLED {
+            anyhow::bail!("could not enable peer access ({peer_access})");
+        }
+        if peer_access == PEER_ACCESS_ALREADY_ENABLED {
+            unsafe { cudaGetLastError() };
+        }
+        checked(unsafe { ds_tracked_stream_create(&mut stream, 1) })?;
+        let stream = TrackedStream { device: peer, raw: stream };
+
+        // Four idle buffers on the owner; the peer side stream reads the first.
+        let capacity = 1 << 18;
+        let mut pool = Pool { limit: usize::MAX, ..Pool::default() };
+        let mut first = ptr::null_mut();
+        for i in 0..4 {
+            let mut raw = ptr::null_mut();
+            checked(unsafe { ds_alloc_f32(owner, &mut raw, capacity) })?;
+            if i == 0 {
+                first = raw;
+                checked(unsafe { ds_fill_bytes(owner, raw.cast(), size_of::<f32>(), 0x2a) })?;
+            }
+            pool.idle.push(Allocation { generation: 0, device: owner, ptr: raw, capacity });
+            pool.elements += capacity;
+        }
+        // The read buffer is the oldest idle entry (popped last): the other
+        // three ride on the same fence and must wait for it too.
+        checked(unsafe { ds_set_device(owner) })?;
+        let init_sync = unsafe { cudaDeviceSynchronize() };
+        ensure!(init_sync == 0, "could not initialize scratch contents ({init_sync})");
+        let mut peer_copy = ptr::null_mut();
+        checked(unsafe { ds_alloc_f32(peer, &mut peer_copy, 1) })?;
+        let peer_copy = TestBuffer { device: peer, raw: peer_copy.cast() };
+
+        let gate = Arc::new((AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)));
+        let _release = ReleaseReader(gate.clone());
+        let ticket = Arc::into_raw(gate.clone());
+        let rc = unsafe { cudaLaunchHostFunc(stream.raw, hold_reader, ticket.cast_mut().cast()) };
+        if rc != 0 {
+            drop(unsafe { Arc::from_raw(ticket) });
+            anyhow::bail!("could not enqueue held peer side-stream read ({rc})");
+        }
+        for _ in 0..5000 {
+            if gate.0.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        ensure!(gate.0.load(Ordering::SeqCst), "peer stream callback did not start");
+        let copy_status = unsafe {
+            cudaMemcpyPeerAsync(peer_copy.raw, peer, first.cast(), owner, size_of::<f32>(), stream.raw)
+        };
+        ensure!(copy_status == 0, "could not enqueue delayed peer read ({copy_status})");
+
+        let baseline = unsafe { ds_free_deferred_pending(owner) };
+        let held = (|| -> Result<Vec<usize>> {
+            let reclaimed = pool.reclaim_mode(usize::MAX, false, true, true);
+            ensure!(reclaimed == 4 * capacity * size_of::<f32>(), "reclaimed {reclaimed} bytes");
+            let mut pending = Vec::new();
+            for _ in 0..50 {
+                unsafe { ds_free_collect(owner, 0) };
+                pending.push(unsafe { ds_free_deferred_pending(owner) });
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Ok(pending)
+        })();
+        gate.1.store(true, Ordering::SeqCst);
+        let held = held?;
+        let stream_status = unsafe { cudaStreamSynchronize(stream.raw) };
+        ensure!(stream_status == 0, "peer copy stream failed ({stream_status})");
+        ensure!(!gate.2.load(Ordering::SeqCst), "held peer callback exceeded its timeout");
+        let mut drained = false;
+        for _ in 0..5000 {
+            unsafe { ds_free_collect(owner, 0) };
+            if unsafe { ds_free_deferred_pending(owner) } <= baseline {
+                drained = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mut observed = 0f32;
+        checked(unsafe { ds_copy_f32(peer, &mut observed, peer_copy.raw.cast(), 1, 1) })?;
+        ensure!(
+            held.iter().all(|&n| n == baseline + 4),
+            "a batched buffer was freed while the peer side stream still read it: pending {held:?}, baseline {baseline}"
+        );
+        ensure!(drained, "the batch was not freed after the reader finished");
+        ensure!(
+            observed.to_ne_bytes() == [0x2a; 4],
+            "peer read changed: {:02x?}",
+            observed.to_ne_bytes()
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires DS4_FREE_ALL_DEVICES=1 and two CUDA devices"]
+    // The pooled-scratch regression above with the buffer owned by the decode
+    // arena: a returned arena buffer must not be reissued while a peer side
+    // stream still reads it. Run (GPU agent, both inference GPUs idle):
+    // DS4_FREE_ALL_DEVICES=1 DS4_TEST_DEVICE=0 DS4_TEST_PEER=1 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1,2 \
+    //   cargo test --release --locked --features recipe-prefill,flashinfer-prefill \
+    //   cuda_decode_arena_does_not_reuse_while_peer_side_stream_reads -- --ignored
+    fn cuda_decode_arena_does_not_reuse_while_peer_side_stream_reads() -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        unsafe extern "C" {
+            fn cudaLaunchHostFunc(
+                stream: *mut c_void,
+                callback: extern "C" fn(*mut c_void),
+                data: *mut c_void,
+            ) -> i32;
+            fn cudaDeviceCanAccessPeer(can_access: *mut i32, device: i32, peer: i32) -> i32;
+            fn cudaDeviceEnablePeerAccess(peer: i32, flags: u32) -> i32;
+            fn cudaDeviceSynchronize() -> i32;
+            fn cudaGetLastError() -> i32;
+            fn cudaMemcpyPeerAsync(
+                dst: *mut c_void,
+                dst_device: i32,
+                src: *const c_void,
+                src_device: i32,
+                bytes: usize,
+                stream: *mut c_void,
+            ) -> i32;
+            fn cudaStreamSynchronize(stream: *mut c_void) -> i32;
+        }
+        type Gate = (AtomicBool, AtomicBool, AtomicBool);
+        extern "C" fn hold_reader(data: *mut c_void) {
+            let gate = unsafe { Arc::from_raw(data.cast::<Gate>()) };
+            gate.0.store(true, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !gate.1.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            if !gate.1.load(Ordering::SeqCst) {
+                gate.2.store(true, Ordering::SeqCst);
+            }
+        }
+        struct ReleaseReader(Arc<Gate>);
+        impl Drop for ReleaseReader {
+            fn drop(&mut self) {
+                self.0.1.store(true, Ordering::SeqCst);
+            }
+        }
+        struct TrackedStream {
+            device: i32,
+            raw: *mut c_void,
+        }
+        impl Drop for TrackedStream {
+            fn drop(&mut self) {
+                unsafe {
+                    ds_set_device(self.device);
+                    ds_tracked_stream_destroy(self.raw);
+                }
+            }
+        }
+        struct TestBuffer {
+            device: i32,
+            raw: *mut c_void,
+        }
+        impl Drop for TestBuffer {
+            fn drop(&mut self) {
+                unsafe { ds_free(self.device, self.raw) };
+            }
+        }
+
+        ensure!(!async_transients(), "test requires plain scratch allocations");
+        ensure!(
+            std::env::var("DS4_FREE_ALL_DEVICES").is_ok_and(|v| free_all_devices_tracking(&v)),
+            "test requires cross-device lifetime tracking"
+        );
+        let owner: i32 = std::env::var("DS4_TEST_DEVICE")?.parse()?;
+        let peer: i32 = std::env::var("DS4_TEST_PEER")?.parse()?;
+        ensure!(owner != peer, "test requires different devices");
+
+        let mut stream = ptr::null_mut();
+        checked(unsafe { ds_set_device(peer) })?;
+        let mut peer_capable = 0;
+        checked(unsafe { cudaDeviceCanAccessPeer(&mut peer_capable, peer, owner) })?;
+        ensure!(peer_capable != 0, "test GPUs do not support peer access");
+        let peer_access = unsafe { cudaDeviceEnablePeerAccess(owner, 0) };
+        const PEER_ACCESS_ALREADY_ENABLED: i32 = 704;
+        if peer_access != 0 && peer_access != PEER_ACCESS_ALREADY_ENABLED {
+            anyhow::bail!("could not enable peer access ({peer_access})");
+        }
+        if peer_access == PEER_ACCESS_ALREADY_ENABLED {
+            unsafe { cudaGetLastError() };
+        }
+        checked(unsafe { ds_tracked_stream_create(&mut stream, 1) })?;
+        let stream = TrackedStream { device: peer, raw: stream };
+
+        let capacity = decode_arena::class(1 << 20);
+        let mut raw = ptr::null_mut();
+        checked(unsafe { ds_alloc_f32(owner, &mut raw, capacity) })?;
+        let source_allocation = Allocation { generation: 0, device: owner, ptr: raw, capacity };
+        checked(unsafe { ds_fill_bytes(owner, source_allocation.ptr.cast(), size_of::<f32>(), 0x2a) })?;
+        checked(unsafe { ds_set_device(owner) })?;
+        let init_sync = unsafe { cudaDeviceSynchronize() };
+        ensure!(init_sync == 0, "could not initialize scratch contents ({init_sync})");
+        let mut peer_copy = ptr::null_mut();
+        checked(unsafe { ds_alloc_f32(peer, &mut peer_copy, 1) })?;
+        let peer_copy = TestBuffer { device: peer, raw: peer_copy.cast() };
+        let pool = Arc::new(Mutex::new(Pool {
+            limit: capacity,
+            arena: decode_arena::DecodeArena::new(owner, decode_arena::Config { limit: capacity, idle_steps: 0 }),
+            ..Pool::default()
+        }));
+        ensure!(pool.lock().unwrap_or_else(|e| e.into_inner()).arena.admit(capacity, capacity).0, "arena admission");
+        let source = Dev {
+            allocation: Some(source_allocation),
+            pool: pool.clone(),
+            len: capacity,
+            arena: true,
+        };
+
+        // Declared after the acquired resources so an error first opens this
+        // gate, then lets the stream, peer destination and cached source drain.
+        let gate = Arc::new((AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)));
+        let _release = ReleaseReader(gate.clone());
+        let ticket = Arc::into_raw(gate.clone());
+        let rc = unsafe { cudaLaunchHostFunc(stream.raw, hold_reader, ticket.cast_mut().cast()) };
+        if rc != 0 {
+            drop(unsafe { Arc::from_raw(ticket) });
+            anyhow::bail!("could not enqueue held peer side-stream read ({rc})");
+        }
+        for _ in 0..5000 {
+            if gate.0.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        ensure!(gate.0.load(Ordering::SeqCst), "peer stream callback did not start");
+
+        let copy_status = unsafe {
+            cudaMemcpyPeerAsync(
+                peer_copy.raw,
+                peer,
+                source.allocation.as_ref().expect("source is live").ptr.cast(),
+                owner,
+                size_of::<f32>(),
+                stream.raw,
+            )
+        };
+        ensure!(copy_status == 0, "could not enqueue delayed peer read ({copy_status})");
+        // The callback blocks this stream, so the already queued DMA read is
+        // pending when dropping the source records its retirement snapshot.
+        drop(source);
+
+        let attempt = (|| -> Result<Option<Allocation>> {
+            let mut early = None;
+            for _ in 0..32 {
+                let checkout = pool.lock().unwrap_or_else(|e| e.into_inner()).arena_checkout(capacity, |epoch| {
+                    epoch.advance(|| ScratchFence::record(owner), ScratchFence::ready)
+                })?;
+                if checkout.is_some() {
+                    early = checkout;
+                    break;
+                }
+            }
+            Ok(early)
+        })();
+        // Always release the callback before propagating a checkout/copy error;
+        // an owner-side retirement stream may be waiting for this peer stream.
+        gate.1.store(true, Ordering::SeqCst);
+        let early = attempt?;
+
+        let premature_reuse = early.is_some();
+        let mut reused = early;
+        for _ in 0..5000 {
+            if reused.is_some() {
+                break;
+            }
+            reused = pool.lock().unwrap_or_else(|e| e.into_inner()).arena_checkout(capacity, |epoch| {
+                epoch.advance(|| ScratchFence::record(owner), ScratchFence::ready)
+            })?;
+            if reused.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        let same_address = reused.as_ref().is_some_and(|a| a.ptr == raw);
+        let stream_status = unsafe { cudaStreamSynchronize(stream.raw) };
+        ensure!(stream_status == 0, "peer copy stream failed ({stream_status})");
+        ensure!(!gate.2.load(Ordering::SeqCst), "held peer callback exceeded its timeout");
+        let mut observed = 0f32;
+        checked(unsafe { ds_copy_f32(peer, &mut observed, peer_copy.raw.cast(), 1, 1) })?;
+        if let Some(allocation) = reused {
+            drop(Dev { allocation: Some(allocation), pool: pool.clone(), len: capacity, arena: true });
+        }
+        pool.lock().unwrap_or_else(|e| e.into_inner()).release_arena_idle();
+        ensure!(!premature_reuse, "arena reissued scratch while peer side-stream read was pending");
+        ensure!(same_address, "arena did not reuse the retired allocation after the side-stream fence");
+        ensure!(
+            observed.to_ne_bytes() == [0x2a; 4],
+            "peer read changed the scratch contents: {:02x?}",
+            observed.to_ne_bytes()
+        );
+        Ok(())
+    }
+
+    fn tiny_weights() -> Result<(tempfile::TempDir, Weights)> {
+        let dir = tempfile::tempdir()?;
+        let header = br#"{"v.weight":{"dtype":"F32","shape":[4],"data_offsets":[0,16]}}"#;
+        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(header);
+        bytes.extend_from_slice(&[0; 16]);
+        std::fs::write(dir.path().join("m.safetensors"), bytes)?;
+        std::fs::write(
+            dir.path().join("model.safetensors.index.json"),
+            br#"{"weight_map":{"v.weight":"m.safetensors"}}"#,
+        )?;
+        let weights = Weights::open(dir.path())?;
+        Ok((dir, weights))
+    }
+
+    #[test]
+    fn decode_arena_scope_and_bypasses_route_buffers() -> Result<()> {
+        // Declared first: every runtime and buffer below is dropped while the
+        // fake device is still active.
+        let _fake = fake_cuda::enable();
+        let (_dir, weights) = tiny_weights()?;
+        let config = decode_arena::Config { limit: 1 << 20, idle_steps: 0 };
+        let mut rt = Runtime::for_cpu_test(weights, Some(config));
+        assert!(!rt.buffer(1000)?.arena, "outside the decode scope");
+        rt.set_decode_arena_scope(true);
+        assert!(rt.buffer(1000)?.arena);
+        assert!(!rt.pooled_buffer(1000)?.arena, "peer-collect destinations stay pooled");
+        let other = rt.buffer_on(1, 1000)?;
+        assert!(!other.arena && other.device() == 1, "other-device buffers stay pooled");
+        assert!(rt.buffer_on(0, 1000)?.arena, "buffer_on the current device is a decode buffer");
+        assert!(!rt.on_device(1, |rt| rt.buffer(1000))?.arena);
+        assert!(rt.on_device(0, |rt| rt.buffer(1000))?.arena);
+        rt.vector_ptr("v.weight", 4)?;
+        assert!(!rt.vectors["v.weight@0"].arena, "cached vectors stay pooled");
+        assert!(rt.buffer(1000)?.arena, "every bypass is restored");
+        // Reuse through `buffer` waits for the (fake) all-stream fence.
+        fake_cuda::set_fence_ready(false);
+        for _ in 0..20 {
+            drop(rt.buffer(1000)?);
+        }
+        assert!(fake_cuda::snapshots() > 0, "returns are fenced");
+        fake_cuda::set_fence_ready(true);
+        let mallocs = fake_cuda::mallocs();
+        let hit = rt.buffer(1000)?;
+        assert!(hit.arena);
+        assert_eq!(fake_cuda::mallocs(), mallocs, "reissued once the fence completed, no new allocation");
+        drop(hit);
+        rt.target_prefill = true;
+        assert!(!rt.buffer(1000)?.arena, "prompt chunks keep the pooled path");
+        rt.target_prefill = false;
+        rt.set_decode_arena_scope(false);
+        assert!(!rt.buffer(1000)?.arena);
+        let (_dir2, weights) = tiny_weights()?;
+        let mut off = Runtime::for_cpu_test(weights, None);
+        off.set_decode_arena_scope(true);
+        assert!(!off.buffer(1000)?.arena, "a runtime without the arena never uses it");
+        drop((rt, off, other));
+        assert_eq!(fake_cuda::mallocs(), fake_cuda::frees(), "every buffer was freed exactly once");
+        Ok(())
+    }
+
+    #[test]
+    fn decode_arena_cap_falls_back_to_the_pool_or_evicts_unfitting_idle() -> Result<()> {
+        let _fake = fake_cuda::enable();
+        let (_dir, weights) = tiny_weights()?;
+        let mut rt = Runtime::for_cpu_test(weights, Some(decode_arena::Config { limit: 8192, idle_steps: 0 }));
+        rt.set_decode_arena_scope(true);
+        let first = rt.buffer(5000)?; // class 5120
+        assert!(first.arena);
+        let over = rt.buffer(5000)?;
+        assert!(!over.arena, "over the cap with nothing idle: the pooled path serves it");
+        drop(first); // idle in the arena, quarantined
+        let small = rt.buffer(2000)?; // class 2048: 5120 + 2048 fits under 8192
+        assert!(small.arena);
+        let frees = fake_cuda::frees();
+        // class 3072 needs room: the idle 5120 cannot serve 3000 (> 1.5x its
+        // class), so it is freed and the new class admitted.
+        let mid = rt.buffer(3000)?;
+        assert!(mid.arena);
+        assert_eq!(fake_cuda::frees(), frees + 1);
+        {
+            let p = rt.pools[&0].lock().unwrap();
+            assert_eq!((p.arena.owned(), p.arena.idle_len()), (2048 + 3072, 0));
+        }
+        drop((over, small, mid, rt));
+        assert_eq!(fake_cuda::mallocs(), fake_cuda::frees());
+        Ok(())
+    }
+
+    #[test]
+    fn decode_arena_reuse_needs_a_completed_fence_covering_the_return() -> Result<()> {
+        use decode_arena::class;
+        use std::cell::Cell;
+        let pool = Arc::new(Mutex::new(Pool {
+            limit: usize::MAX,
+            arena: decode_arena::DecodeArena::new(0, decode_arena::Config { limit: 1 << 24, idle_steps: 0 }),
+            ..Pool::default()
+        }));
+        let give = |capacity: usize| {
+            assert!(pool.lock().unwrap().arena.admit(capacity, capacity).0);
+            drop(Dev { allocation: Some(Allocation { generation: 0, device: 0, ptr: ptr::null_mut(), capacity }),
+                pool: pool.clone(), len: capacity, arena: true });
+        };
+        // Sixteen returns of class A trigger a snapshot at the next miss.
+        for _ in 0..16 {
+            give(class(4096));
+        }
+        let (ready, snapshots) = (Cell::new(false), Cell::new(0));
+        let checkout = |len: usize| {
+            pool.lock().unwrap().arena_checkout(len, |epoch| {
+                epoch.advance(|| {
+                    snapshots.set(snapshots.get() + 1);
+                    Ok(ScratchFence::default())
+                }, |_| Ok(ready.get()))
+            })
+        };
+        assert!(checkout(4096)?.is_none(), "snapshot outstanding but not ready");
+        assert_eq!(snapshots.get(), 1);
+        // Returned after that snapshot was recorded: needs a second fence.
+        give(class(100_000));
+        assert!(checkout(4096)?.is_none());
+        assert_eq!(snapshots.get(), 1, "one outstanding snapshot at a time");
+        ready.set(true);
+        assert_eq!(checkout(4096)?.map(|a| a.capacity), Some(class(4096)), "first fence completed");
+        assert_eq!(snapshots.get(), 1);
+        let mut late = None;
+        let mut misses = 0;
+        while late.is_none() && misses < 16 {
+            late = checkout(100_000)?;
+            misses += usize::from(late.is_none());
+        }
+        assert!(misses > 0, "the later return was not covered by the first fence");
+        assert_eq!(late.map(|a| a.capacity), Some(class(100_000)));
+        assert_eq!(snapshots.get(), 2, "it needed a second fence");
         Ok(())
     }
 
@@ -2721,6 +3777,7 @@ mod tests {
                 }),
                 pool: pool.clone(),
                 len: n,
+                arena: false,
             });
         }
         assert_eq!(pool.lock().unwrap().elements, 4 << 20);

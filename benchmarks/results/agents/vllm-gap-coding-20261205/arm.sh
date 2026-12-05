@@ -28,7 +28,7 @@ metrics_poll() { # native JSON /metrics every 30 s once serving
 }
 vllm_prom() { curl -s -m 20 -H "Authorization: Bearer $API_KEY" http://127.0.0.1:8001/metrics \
     | grep -E '^vllm:(spec_decode|prefix_cache|external_prefix|prompt_tokens|num_preemptions|generation_tokens|request_success)' | grep -v _created > "$1"; }
-native_env_check() { docker exec dsv41-flash-exl3 env | grep -E '^CUDA_|^DS4_DRAFTER|^DS4_SPEC_K' | sort >> "$O/$label.meta"; }
+native_env_check() { docker exec dsv41-flash-exl3 env | grep -E '^CUDA_|^DS4_DRAFTER|^DS4_SPEC_K|^DS4_DRAFT_BATCH_SELECT|^DS4_PIN_DRAFTS|^DS4_MOE_STATS' | sort >> "$O/$label.meta"; }
 copy_cores() {
     ls -la "$O/prefix-scratch" > "$O/$label.prefixls" 2>&1
     local f n=0; for f in "$O"/prefix-scratch/core.*; do [ -e "$f" ] || continue; mkdir -p "$CORES"; cp -a "$f" "$CORES/"; n=$((n+1)); done
