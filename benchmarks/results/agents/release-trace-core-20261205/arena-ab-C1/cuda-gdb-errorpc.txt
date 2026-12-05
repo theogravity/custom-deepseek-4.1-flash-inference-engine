@@ -1,0 +1,87 @@
+warning: Missing auto-load script at offset 0 in section .debug_gdb_scripts
+of file /tmp/arena-core-bin/ds4-flash-rs.
+Use `info auto-load python-scripts [REGEXP]' to list them.
+Opening GPU coredump: /home/theo/llm/custom-deepseek-4.1-flash-inference-engine/benchmarks/results/agents/release-trace-core-20261205/arena-ab-C1/core.theo-linux-ai.62
+[Current focus set to CUDA kernel 0, grid 1778455, block (16,0,0), thread (64,0,0), device 0, sm 26, warp 2, lane 0]
+
+CUDA Exception: Warp MMU Fault
+The exception was triggered at PC 0x754313a5f9a0  void sparse_mla_prefill_mg_kernel<(ModelType)1, (ComputeMode)1, 32, 64, 2>(__nv_bfloat16 const*, unsigned char const*, int const*, __nv_bfloat16*, float*, float const*, PrefillColdParams)
+#0  0x0000754313a5ffc0 in void sparse_mla_prefill_mg_kernel<(ModelType)1, (ComputeMode)1, 32, 64, 2>(__nv_bfloat16 const*, unsigned char const*, int const*, __nv_bfloat16*, float*, float const*, PrefillColdParams)<<<(256,1,1),(384,1,1)>>> ()
+   0x754313a5f900 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+16896>:	FMUL.FTZ R76,R96,R95
+   0x754313a5f910 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+16912>:	IADD.64 R110,R78,UR18
+   0x754313a5f920 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+16928>:	LDSM.16.M88.4 R84,[R27+0x240]
+   0x754313a5f930 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+16944>:	FMUL.FTZ R77,R96,R77
+   0x754313a5f940 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+16960>:	F2FP.BF16.F32.PACK_AB R93,R76,R93
+   0x754313a5f950 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+16976>:	IMAD.WIDE.U32 R110,R132,0x2,R110
+   0x754313a5f960 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+16992>:	F2FP.BF16.F32.PACK_AB R92,R92,R77
+   0x754313a5f970 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17008>:	LDSM.16.M88.4 R76,[R27+0x3b40]
+   0x754313a5f980 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17024>:	HMMA.16816.F32.BF16 R80,R72,R92,R80
+   0x754313a5f990 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17040>:	LDS.U16 R74,[R108+0x130]
+*> 0x754313a5f9a0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17056>:	LDG.E R72,desc[UR12][R110.64+0x1c0]
+   0x754313a5f9b0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17072>:	LDG.E R73,desc[UR12][R110.64+0x1d0]
+   0x754313a5f9c0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17088>:	F2FP.F16.E4M3.UNPACK_B R97,R97
+   0x754313a5f9d0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17104>:	F2FP.F16.E4M3.UNPACK_B R99,R99
+   0x754313a5f9e0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17120>:	HADD2.F32 R75,-RZ,R97.H0_H0
+   0x754313a5f9f0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17136>:	HMMA.16816.F32.BF16 R88,R36,R92,R88
+   0x754313a5fa00 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17152>:	HADD2.F32 R95,-RZ,R99.H0_H0
+   0x754313a5fa10 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17168>:	LDG.E R37,desc[UR12][R110.64+0x1f0]
+   0x754313a5fa20 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17184>:	HADD2.F32 R97,-RZ,R97.H1_H1
+   0x754313a5fa30 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17200>:	HADD2.F32 R99,-RZ,R99.H1_H1
+   0x754313a5fa40 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17216>:	FMUL.FTZ R38,R96.reuse,R75
+   0x754313a5fa50 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17232>:	FMUL.FTZ R97,R96.reuse,R97
+   0x754313a5fa60 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17248>:	FMUL.FTZ R39,R96.reuse,R95
+   0x754313a5fa70 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17264>:	FMUL.FTZ R36,R96,R99
+   0x754313a5fa80 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17280>:	LDSM.16.M88.4 R92,[R27+0x260]
+   0x754313a5fa90 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17296>:	F2FP.BF16.F32.PACK_AB R38,R97,R38
+   0x754313a5faa0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17312>:	F2FP.BF16.F32.PACK_AB R39,R36,R39
+   0x754313a5fab0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17328>:	LDS.U8 R99,[R98+UR9+0x15a05]
+   0x754313a5fac0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17344>:	LDG.E R36,desc[UR12][R110.64+0x1e0]
+   0x754313a5fad0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17360>:	HMMA.16816.F32.BF16 R84,R84,R38,R80
+   0x754313a5fae0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17376>:	LDSM.16.M88.4 R80,[R27+0x3b60]
+   0x754313a5faf0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17392>:	F2FP.F16.E4M3.UNPACK_B R74,R74
+   0x754313a5fb00 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17408>:	F2FP.F16.E4M3.UNPACK_B R109,R109
+   0x754313a5fb10 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17424>:	LDS.U8 R98,[R98+UR9+0x15a06]
+   0x754313a5fb20 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17440>:	HADD2.F32 R75,-RZ,R74.reuse.H0_H0
+   0x754313a5fb30 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17456>:	HADD2.F32 R97,-RZ,R74.H1_H1
+   0x754313a5fb40 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17472>:	HMMA.16816.F32.BF16 R76,R76,R38,R88
+   0x754313a5fb50 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17488>:	FMUL.FTZ R74,R96.reuse,R75
+   0x754313a5fb60 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17504>:	FMUL.FTZ R97,R96.reuse,R97
+   0x754313a5fb70 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+17520>:	LDG.E R38,desc[UR12][R110.64+0x200]
+  BlockIdx To BlockIdx Count   State
+Kernel 0
+  (16,0,0)    (17,0,0)     2 running
+  Ln  State         PC         ThreadIdx    Exception
+Device 0 SM 26 Warp 2
+*  0 active 0x0000754313a5ffc0  (64,0,0) Warp MMU Fault
+   1 active 0x0000754313a5ffc0  (65,0,0) Warp MMU Fault
+   2 active 0x0000754313a5ffc0  (66,0,0) Warp MMU Fault
+   3 active 0x0000754313a5ffc0  (67,0,0) Warp MMU Fault
+   4 active 0x0000754313a5ffc0  (68,0,0) Warp MMU Fault
+   5 active 0x0000754313a5ffc0  (69,0,0) Warp MMU Fault
+   6 active 0x0000754313a5ffc0  (70,0,0) Warp MMU Fault
+   7 active 0x0000754313a5ffc0  (71,0,0) Warp MMU Fault
+   8 active 0x0000754313a5ffc0  (72,0,0) Warp MMU Fault
+   9 active 0x0000754313a5ffc0  (73,0,0) Warp MMU Fault
+  10 active 0x0000754313a5ffc0  (74,0,0) Warp MMU Fault
+  11 active 0x0000754313a5ffc0  (75,0,0) Warp MMU Fault
+  12 active 0x0000754313a5ffc0  (76,0,0) Warp MMU Fault
+  13 active 0x0000754313a5ffc0  (77,0,0) Warp MMU Fault
+  14 active 0x0000754313a5ffc0  (78,0,0) Warp MMU Fault
+  15 active 0x0000754313a5ffc0  (79,0,0) Warp MMU Fault
+  16 active 0x0000754313a5ffc0  (80,0,0) Warp MMU Fault
+  17 active 0x0000754313a5ffc0  (81,0,0) Warp MMU Fault
+  18 active 0x0000754313a5ffc0  (82,0,0) Warp MMU Fault
+  19 active 0x0000754313a5ffc0  (83,0,0) Warp MMU Fault
+  20 active 0x0000754313a5ffc0  (84,0,0) Warp MMU Fault
+  21 active 0x0000754313a5ffc0  (85,0,0) Warp MMU Fault
+  22 active 0x0000754313a5ffc0  (86,0,0) Warp MMU Fault
+  23 active 0x0000754313a5ffc0  (87,0,0) Warp MMU Fault
+  24 active 0x0000754313a5ffc0  (88,0,0) Warp MMU Fault
+  25 active 0x0000754313a5ffc0  (89,0,0) Warp MMU Fault
+  26 active 0x0000754313a5ffc0  (90,0,0) Warp MMU Fault
+  27 active 0x0000754313a5ffc0  (91,0,0) Warp MMU Fault
+  28 active 0x0000754313a5ffc0  (92,0,0) Warp MMU Fault
+  29 active 0x0000754313a5ffc0  (93,0,0) Warp MMU Fault
+  30 active 0x0000754313a5ffc0  (94,0,0) Warp MMU Fault
+  31 active 0x0000754313a5ffc0  (95,0,0) Warp MMU Fault
+$1 = (*mut fn ()) 0x754313a5f9a0 <void sparse_mla_prefill_mg_kernel<(ModelType)1, (ComputeMode)1, 32, 64, 2>(__nv_bfloat16 const*, unsigned char const*, int const*, __nv_bfloat16*, float*, float const*, PrefillColdParams)+17056>

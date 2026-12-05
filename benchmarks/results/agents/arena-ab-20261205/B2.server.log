@@ -1,0 +1,433 @@
+2026-12-05T15:23:31.443840557Z decode arena: on, limit_bytes=1073741824 per device, idle_steps=256
+2026-12-05T15:23:55.025687382Z cold plan: 4900 experts (60.8 GiB) pinned in 24 s from /plans/cold-local.json
+2026-12-05T15:24:34.448698253Z hot set: 10460 experts loaded and pinned in 39 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+2026-12-05T15:24:35.004264996Z embedding table pinned: 1.23 GiB in 0.3 s
+2026-12-05T15:24:35.004297136Z Opened checkpoint in 65.81s
+2026-12-05T15:24:38.185627120Z prefill tokens=24776 reused=0 seconds=3.181
+2026-12-05T15:24:38.270637292Z warm-up: 24776 tokens in 3.3 s, 18.0 GiB of idle transients released
+2026-12-05T15:24:38.288820094Z serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+2026-12-05T15:24:55.038556136Z TP2 prompt index active on owner 0 and peer 1
+2026-12-05T15:28:11.661005288Z prefill tokens=404000 reused=0 seconds=203.310
+2026-12-05T15:28:18.243035420Z prefill tokens=404000 reused=0 seconds=208.951
+2026-12-05T15:28:18.497893305Z prefill tokens=404000 reused=0 seconds=209.190
+2026-12-05T15:28:18.717460620Z prefill tokens=404000 reused=0 seconds=209.394
+2026-12-05T15:28:18.940835615Z prefill tokens=404000 reused=0 seconds=209.603
+2026-12-05T15:28:19.157159794Z prefill tokens=404000 reused=0 seconds=209.802
+2026-12-05T15:28:19.252489679Z decode arena: device=1 high_water_bytes=34027520 limit_bytes=1073741824
+2026-12-05T15:28:19.278626512Z decode arena: device=1 high_water_bytes=81900544 limit_bytes=1073741824
+2026-12-05T15:28:19.284648622Z decode arena: device=0 high_water_bytes=54342656 limit_bytes=1073741824
+2026-12-05T15:28:19.285125904Z decode arena: device=0 high_water_bytes=69316608 limit_bytes=1073741824
+2026-12-05T15:28:19.287650127Z decode arena: device=0 high_water_bytes=101501952 limit_bytes=1073741824
+2026-12-05T15:28:19.305082336Z decode arena: device=1 high_water_bytes=154885120 limit_bytes=1073741824
+2026-12-05T15:28:19.305671239Z decode arena: device=1 high_water_bytes=184826880 limit_bytes=1073741824
+2026-12-05T15:28:19.305788400Z decode arena: device=1 high_water_bytes=218383360 limit_bytes=1073741824
+2026-12-05T15:28:19.313340698Z decode arena: device=1 high_water_bytes=235449344 limit_bytes=1073741824
+2026-12-05T15:28:19.358722278Z decode arena: device=0 high_water_bytes=136222720 limit_bytes=1073741824
+2026-12-05T15:28:19.359121411Z decode arena: device=0 high_water_bytes=184439808 limit_bytes=1073741824
+2026-12-05T15:28:19.359357792Z decode arena: device=0 high_water_bytes=204428288 limit_bytes=1073741824
+2026-12-05T15:28:19.369718684Z decode arena: device=0 high_water_bytes=237432832 limit_bytes=1073741824
+2026-12-05T15:28:19.383699305Z decode arena: device=1 high_water_bytes=311297024 limit_bytes=1073741824
+2026-12-05T15:28:19.384070967Z decode arena: device=1 high_water_bytes=367728640 limit_bytes=1073741824
+2026-12-05T15:28:19.384222128Z decode arena: device=1 high_water_bytes=407631872 limit_bytes=1073741824
+2026-12-05T15:28:19.399624906Z decode arena: device=1 high_water_bytes=437515264 limit_bytes=1073741824
+2026-12-05T15:28:19.432325442Z decode arena: device=0 high_water_bytes=287172608 limit_bytes=1073741824
+2026-12-05T15:28:19.455268409Z decode arena: device=1 high_water_bytes=484548608 limit_bytes=1073741824
+2026-12-05T15:28:19.455529130Z decode arena: device=1 high_water_bytes=518158336 limit_bytes=1073741824
+2026-12-05T15:28:19.494045806Z decode arena: device=0 high_water_bytes=303783936 limit_bytes=1073741824
+2026-12-05T15:28:19.497138962Z decode arena: device=0 high_water_bytes=354354176 limit_bytes=1073741824
+2026-12-05T15:28:19.497322963Z decode arena: device=0 high_water_bytes=394257408 limit_bytes=1073741824
+2026-12-05T15:28:19.497621554Z decode arena: device=0 high_water_bytes=434160640 limit_bytes=1073741824
+2026-12-05T15:28:19.497786135Z decode arena: device=0 high_water_bytes=474063872 limit_bytes=1073741824
+2026-12-05T15:28:19.518635371Z decode arena: device=0 high_water_bytes=504557568 limit_bytes=1073741824
+2026-12-05T15:28:19.529389826Z decode arena: device=1 high_water_bytes=539455488 limit_bytes=1073741824
+2026-12-05T15:28:19.530591822Z decode arena: device=1 high_water_bytes=600875008 limit_bytes=1073741824
+2026-12-05T15:28:19.533158375Z decode arena: device=1 high_water_bytes=605862912 limit_bytes=1073741824
+2026-12-05T15:28:19.546808844Z decode arena: device=1 high_water_bytes=642025472 limit_bytes=1073741824
+2026-12-05T15:28:19.578775637Z decode arena: device=0 high_water_bytes=539711488 limit_bytes=1073741824
+2026-12-05T15:28:19.579870362Z decode arena: device=0 high_water_bytes=580728832 limit_bytes=1073741824
+2026-12-05T15:28:19.595257340Z decode arena: device=0 high_water_bytes=608815104 limit_bytes=1073741824
+2026-12-05T15:28:19.612346257Z decode arena: device=0 high_water_bytes=637949952 limit_bytes=1073741824
+2026-12-05T15:28:19.617861805Z decode arena: device=1 high_water_bytes=721537024 limit_bytes=1073741824
+2026-12-05T15:28:19.618138047Z decode arena: device=1 high_water_bytes=777968640 limit_bytes=1073741824
+2026-12-05T15:28:19.624074747Z decode arena: device=1 high_water_bytes=807628800 limit_bytes=1073741824
+2026-12-05T15:28:19.642925973Z decode arena: device=1 high_water_bytes=843418624 limit_bytes=1073741824
+2026-12-05T15:28:19.669052815Z decode arena: device=0 high_water_bytes=703834112 limit_bytes=1073741824
+2026-12-05T15:28:19.669571878Z decode arena: device=0 high_water_bytes=705081344 limit_bytes=1073741824
+2026-12-05T15:28:19.681835620Z decode arena: device=0 high_water_bytes=746119168 limit_bytes=1073741824
+2026-12-05T15:28:19.695600400Z decode arena: device=0 high_water_bytes=775042048 limit_bytes=1073741824
+2026-12-05T15:28:19.712944658Z decode arena: device=1 high_water_bytes=874979328 limit_bytes=1073741824
+2026-12-05T15:28:19.722203595Z decode arena: device=1 high_water_bytes=912275456 limit_bytes=1073741824
+2026-12-05T15:28:19.726588718Z decode arena: device=1 high_water_bytes=941182976 limit_bytes=1073741824
+2026-12-05T15:28:19.739205202Z decode arena: device=1 high_water_bytes=973844480 limit_bytes=1073741824
+2026-12-05T15:28:19.767288124Z decode arena: device=0 high_water_bytes=809816064 limit_bytes=1073741824
+2026-12-05T15:28:19.770810852Z decode arena: device=0 high_water_bytes=889975808 limit_bytes=1073741824
+2026-12-05T15:28:19.777697307Z decode arena: device=0 high_water_bytes=913703936 limit_bytes=1073741824
+2026-12-05T15:28:19.784704163Z decode arena: device=0 high_water_bytes=940960768 limit_bytes=1073741824
+2026-12-05T15:28:19.785437757Z decode arena: device=0 high_water_bytes=980081664 limit_bytes=1073741824
+2026-12-05T15:28:19.814282603Z decode arena: device=0 high_water_bytes=1009479680 limit_bytes=1073741824
+2026-12-05T15:28:19.822431305Z decode arena: device=1 high_water_bytes=1018454016 limit_bytes=1073741824
+2026-12-05T15:28:19.832573466Z decode arena: device=1 high_water_bytes=1042182144 limit_bytes=1073741824
+2026-12-05T15:28:19.882560520Z decode arena: device=0 high_water_bytes=1041649664 limit_bytes=1073741824
+2026-12-05T15:28:20.257100963Z speculative source=learned rounds=6 proposed=27 accepted=26
+2026-12-05T15:28:20.257128353Z speculative source=lookup rounds=4 proposed=91 accepted=91
+2026-12-05T15:28:20.423348678Z speculative source=learned rounds=6 proposed=29 accepted=27
+2026-12-05T15:28:20.423368098Z speculative source=lookup rounds=4 proposed=90 accepted=90
+2026-12-05T15:28:20.426529824Z speculative source=learned rounds=7 proposed=34 accepted=32
+2026-12-05T15:28:20.426540354Z speculative source=lookup rounds=3 proposed=85 accepted=85
+2026-12-05T15:28:20.428999767Z speculative source=learned rounds=7 proposed=34 accepted=33
+2026-12-05T15:28:20.429004447Z speculative source=lookup rounds=3 proposed=84 accepted=84
+2026-12-05T15:28:20.475703424Z speculative source=learned rounds=7 proposed=26 accepted=24
+2026-12-05T15:28:20.475713344Z speculative source=lookup rounds=4 proposed=92 accepted=92
+2026-12-05T15:28:20.478153036Z speculative source=learned rounds=7 proposed=24 accepted=24
+2026-12-05T15:28:20.478157336Z speculative source=lookup rounds=4 proposed=92 accepted=92
+2026-12-05T15:28:30.310447702Z prefix tier=ram tokens=393216
+2026-12-05T15:28:30.311358907Z prefix DSpark tokens=393216
+2026-12-05T15:28:32.006873662Z prefix tier=disk tokens=393216
+2026-12-05T15:28:32.008132968Z prefix DSpark tokens=393216
+2026-12-05T15:28:32.025434896Z prefix tier=ram tokens=393216
+2026-12-05T15:28:32.026453341Z prefix DSpark tokens=393216
+2026-12-05T15:28:32.492031906Z prefix tier=disk tokens=393216
+2026-12-05T15:28:32.493337573Z prefix DSpark tokens=393216
+2026-12-05T15:28:32.917352797Z prefix tier=disk tokens=393216
+2026-12-05T15:28:32.918464123Z prefix DSpark tokens=393216
+2026-12-05T15:28:33.306381114Z prefix tier=disk tokens=393216
+2026-12-05T15:28:33.319603891Z prefix DSpark tokens=393216
+2026-12-05T15:28:33.632932973Z prefill tokens=404156 reused=393216 seconds=3.309
+2026-12-05T15:28:40.028603368Z prefill tokens=404155 reused=393216 seconds=8.005
+2026-12-05T15:28:40.350656185Z prefill tokens=404151 reused=393216 seconds=8.311
+2026-12-05T15:28:40.551874477Z prefill tokens=404165 reused=393216 seconds=8.044
+2026-12-05T15:28:40.767731864Z prefill tokens=404170 reused=393216 seconds=7.834
+2026-12-05T15:28:41.084793975Z prefill tokens=404160 reused=393216 seconds=7.750
+2026-12-05T15:28:53.069792198Z MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=539471872 physical_free=14872215552 evicted_slots=0 recovery=retry
+2026-12-05T15:28:54.703492319Z decode arena: device=0 high_water_bytes=1073741824 limit_bytes=1073741824
+2026-12-05T15:28:55.048026949Z speculative source=learned rounds=121 proposed=758 accepted=646
+2026-12-05T15:28:55.304890064Z speculative source=learned rounds=121 proposed=749 accepted=606
+2026-12-05T15:28:55.304916234Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T15:28:55.876086446Z speculative source=learned rounds=133 proposed=760 accepted=634
+2026-12-05T15:28:57.097458912Z speculative source=learned rounds=148 proposed=738 accepted=597
+2026-12-05T15:28:57.097489912Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T15:28:57.718586378Z speculative source=learned rounds=164 proposed=772 accepted=589
+2026-12-05T15:28:57.718608568Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T15:28:58.235097172Z decode arena: device=1 high_water_bytes=1073741824 limit_bytes=1073741824
+2026-12-05T15:28:58.627229984Z speculative source=learned rounds=198 proposed=753 accepted=568
+2026-12-05T15:28:58.651358957Z prefix tier=ram tokens=404096
+2026-12-05T15:28:58.652284762Z prefix DSpark tokens=404096
+2026-12-05T15:28:58.816291795Z prefill tokens=404155 reused=404096 seconds=0.149
+2026-12-05T15:28:58.817428561Z prefix tier=ram tokens=404096
+2026-12-05T15:28:58.818359506Z prefix DSpark tokens=404096
+2026-12-05T15:28:58.833745074Z prefix tier=ram tokens=404096
+2026-12-05T15:28:58.834692948Z prefix DSpark tokens=404096
+2026-12-05T15:28:58.847942406Z prefix tier=ram tokens=404160
+2026-12-05T15:28:58.848897091Z prefix DSpark tokens=404160
+2026-12-05T15:28:58.862006817Z prefix tier=ram tokens=404096
+2026-12-05T15:28:58.862984022Z prefix DSpark tokens=404096
+2026-12-05T15:28:58.876353210Z prefix tier=ram tokens=404160
+2026-12-05T15:28:58.877306285Z prefix DSpark tokens=404160
+2026-12-05T15:28:59.042074242Z prefill tokens=404156 reused=404096 seconds=0.210
+2026-12-05T15:28:59.231755056Z prefill tokens=404160 reused=404096 seconds=0.385
+2026-12-05T15:28:59.327223841Z prefill tokens=404170 reused=404160 seconds=0.466
+2026-12-05T15:28:59.390026670Z MoE allocation OOM resource=growing compressed GPU rows device=0 requested_bytes=26682348 physical_free=15809642496 evicted_slots=0 recovery=retry
+2026-12-05T15:28:59.582321467Z prefill tokens=404151 reused=404096 seconds=0.707
+2026-12-05T15:28:59.666262723Z prefill tokens=404165 reused=404160 seconds=0.777
+2026-12-05T15:29:14.597000134Z step-timing steps=256 sessions=5.46 base_rows=8.4 draft_width=37.2 draft_ms=25.10 forward_ms=100.55 finish_ms=1.65
+2026-12-05T15:29:22.492062347Z speculative source=learned rounds=121 proposed=755 accepted=646
+2026-12-05T15:29:22.671275848Z speculative source=learned rounds=120 proposed=743 accepted=607
+2026-12-05T15:29:22.671302778Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T15:29:24.256533162Z speculative source=learned rounds=133 proposed=760 accepted=634
+2026-12-05T15:29:25.487992689Z speculative source=learned rounds=148 proposed=739 accepted=597
+2026-12-05T15:29:25.488024169Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T15:29:25.947260642Z speculative source=learned rounds=164 proposed=770 accepted=589
+2026-12-05T15:29:25.947292472Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T15:29:26.908096844Z speculative source=learned rounds=198 proposed=753 accepted=568
+2026-12-05T15:29:26.933397343Z prefix tier=ram tokens=404096
+2026-12-05T15:29:26.934479188Z prefix DSpark tokens=404096
+2026-12-05T15:29:27.140286364Z prefill tokens=404151 reused=404096 seconds=0.191
+2026-12-05T15:29:27.141608871Z prefix tier=ram tokens=404160
+2026-12-05T15:29:27.142693686Z prefix DSpark tokens=404160
+2026-12-05T15:29:27.158850998Z prefix tier=ram tokens=404160
+2026-12-05T15:29:27.159939954Z prefix DSpark tokens=404160
+2026-12-05T15:29:27.174613458Z prefix tier=ram tokens=404096
+2026-12-05T15:29:27.175757204Z prefix DSpark tokens=404096
+2026-12-05T15:29:27.190226428Z prefix tier=ram tokens=404096
+2026-12-05T15:29:27.191338653Z prefix DSpark tokens=404096
+2026-12-05T15:29:27.207142144Z prefix tier=ram tokens=404096
+2026-12-05T15:29:27.208275209Z prefix DSpark tokens=404096
+2026-12-05T15:29:27.300407257Z prefill tokens=404165 reused=404160 seconds=0.143
+2026-12-05T15:29:27.412062505Z prefill tokens=404170 reused=404160 seconds=0.239
+2026-12-05T15:29:27.517248649Z MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=585370624 physical_free=16220684288 evicted_slots=0 recovery=retry
+2026-12-05T15:29:27.711551686Z prefill tokens=404156 reused=404096 seconds=0.523
+2026-12-05T15:29:27.883242449Z prefill tokens=404155 reused=404096 seconds=0.677
+2026-12-05T15:29:28.016467235Z prefill tokens=404160 reused=404096 seconds=0.794
+2026-12-05T15:29:31.588846706Z MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=539144192 physical_free=15004336128 evicted_slots=0 recovery=retry
+2026-12-05T15:29:45.679859010Z speculative source=learned rounds=120 proposed=749 accepted=647
+2026-12-05T15:29:46.218413226Z speculative source=learned rounds=120 proposed=743 accepted=607
+2026-12-05T15:29:46.218436246Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T15:29:46.948756567Z speculative source=learned rounds=133 proposed=758 accepted=634
+2026-12-05T15:29:48.085930045Z speculative source=learned rounds=148 proposed=738 accepted=597
+2026-12-05T15:29:48.085957145Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T15:29:48.543876771Z speculative source=learned rounds=164 proposed=773 accepted=589
+2026-12-05T15:29:48.543908282Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T15:29:49.429923793Z speculative source=learned rounds=198 proposed=753 accepted=568
+2026-12-05T15:29:49.455295262Z prefix tier=ram tokens=404096
+2026-12-05T15:29:49.456368578Z prefix DSpark tokens=404096
+2026-12-05T15:29:49.646534644Z prefill tokens=404156 reused=404096 seconds=0.175
+2026-12-05T15:29:49.647849430Z prefix tier=ram tokens=404160
+2026-12-05T15:29:49.648934806Z prefix DSpark tokens=404160
+2026-12-05T15:29:49.665181839Z prefix tier=ram tokens=404096
+2026-12-05T15:29:49.666256354Z prefix DSpark tokens=404096
+2026-12-05T15:29:49.680647837Z prefix tier=ram tokens=404160
+2026-12-05T15:29:49.681753203Z prefix DSpark tokens=404160
+2026-12-05T15:29:49.696162056Z prefix tier=ram tokens=404096
+2026-12-05T15:29:49.697278572Z prefix DSpark tokens=404096
+2026-12-05T15:29:49.712432859Z prefix tier=ram tokens=404096
+2026-12-05T15:29:49.713823436Z prefix DSpark tokens=404096
+2026-12-05T15:29:49.827195972Z prefill tokens=404170 reused=404160 seconds=0.163
+2026-12-05T15:29:49.990381261Z MoE allocation OOM resource=growing compressed GPU rows device=1 requested_bytes=236101272 physical_free=14771552256 evicted_slots=0 recovery=retry
+2026-12-05T15:29:50.080287688Z prefill tokens=404155 reused=404096 seconds=0.401
+2026-12-05T15:29:50.154227213Z prefill tokens=404165 reused=404160 seconds=0.459
+2026-12-05T15:29:50.322080036Z prefill tokens=404151 reused=404096 seconds=0.611
+2026-12-05T15:29:50.468071448Z prefill tokens=404160 reused=404096 seconds=0.741
+2026-12-05T15:29:50.792582037Z step-timing steps=256 sessions=4.94 base_rows=6.4 draft_width=34.0 draft_ms=26.46 forward_ms=97.20 finish_ms=1.51
+2026-12-05T15:30:12.365441914Z speculative source=learned rounds=121 proposed=758 accepted=646
+2026-12-05T15:30:12.702547707Z speculative source=learned rounds=121 proposed=749 accepted=606
+2026-12-05T15:30:12.702571847Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T15:30:13.284882116Z speculative source=learned rounds=133 proposed=760 accepted=634
+2026-12-05T15:30:14.376258651Z speculative source=learned rounds=148 proposed=738 accepted=597
+2026-12-05T15:30:14.376292631Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T15:30:14.905068478Z speculative source=learned rounds=164 proposed=772 accepted=589
+2026-12-05T15:30:14.905091588Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T15:30:15.812864420Z speculative source=learned rounds=198 proposed=753 accepted=568
+2026-12-05T15:30:15.837830447Z prefix tier=ram tokens=404096
+2026-12-05T15:30:15.838917602Z prefix DSpark tokens=404096
+2026-12-05T15:30:16.005070406Z prefill tokens=404155 reused=404096 seconds=0.151
+2026-12-05T15:30:16.006368353Z prefix tier=ram tokens=404096
+2026-12-05T15:30:16.007431189Z prefix DSpark tokens=404096
+2026-12-05T15:30:16.024932497Z prefix tier=ram tokens=404096
+2026-12-05T15:30:16.026023843Z prefix DSpark tokens=404096
+2026-12-05T15:30:16.040664817Z prefix tier=ram tokens=404160
+2026-12-05T15:30:16.041716753Z prefix DSpark tokens=404160
+2026-12-05T15:30:16.056328797Z prefix tier=ram tokens=404096
+2026-12-05T15:30:16.057459843Z prefix DSpark tokens=404096
+2026-12-05T15:30:16.072128047Z prefix tier=ram tokens=404160
+2026-12-05T15:30:16.073259633Z prefix DSpark tokens=404160
+2026-12-05T15:30:16.254051742Z prefill tokens=404156 reused=404096 seconds=0.231
+2026-12-05T15:30:16.457106743Z prefill tokens=404151 reused=404096 seconds=0.418
+2026-12-05T15:30:16.545189691Z prefill tokens=404165 reused=404160 seconds=0.490
+2026-12-05T15:30:16.647250219Z MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=585370624 physical_free=15788670976 evicted_slots=0 recovery=retry
+2026-12-05T15:30:16.848150320Z prefill tokens=404160 reused=404096 seconds=0.777
+2026-12-05T15:30:16.930082206Z prefill tokens=404170 reused=404160 seconds=0.843
+2026-12-05T15:30:20.793786197Z MoE allocation OOM resource=growing compressed GPU rows device=0 requested_bytes=118241896 physical_free=15029501952 evicted_slots=0 recovery=retry
+2026-12-05T15:30:28.669465822Z MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=556822528 physical_free=15050473472 evicted_slots=0 recovery=retry
+2026-12-05T15:30:28.778365105Z step-timing steps=256 sessions=5.48 base_rows=6.4 draft_width=38.0 draft_ms=26.33 forward_ms=111.93 finish_ms=1.78
+2026-12-05T15:30:32.118344065Z speculative source=learned rounds=121 proposed=755 accepted=646
+2026-12-05T15:30:32.294548870Z speculative source=learned rounds=120 proposed=743 accepted=607
+2026-12-05T15:30:32.294578011Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T15:30:33.071891430Z speculative source=learned rounds=133 proposed=760 accepted=634
+2026-12-05T15:30:34.150617661Z speculative source=learned rounds=148 proposed=739 accepted=597
+2026-12-05T15:30:34.150662541Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T15:30:34.613173921Z speculative source=learned rounds=164 proposed=770 accepted=589
+2026-12-05T15:30:34.613202781Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T15:30:35.501502474Z speculative source=learned rounds=198 proposed=753 accepted=568
+2026-12-05T15:30:35.527448746Z prefix tier=ram tokens=404096
+2026-12-05T15:30:35.528516682Z prefix DSpark tokens=404096
+2026-12-05T15:30:35.713983584Z prefill tokens=404160 reused=404096 seconds=0.172
+2026-12-05T15:30:35.715611992Z prefix tier=ram tokens=404160
+2026-12-05T15:30:35.716644647Z prefix DSpark tokens=404160
+2026-12-05T15:30:35.734421418Z prefix tier=ram tokens=404160
+2026-12-05T15:30:35.735981036Z prefix DSpark tokens=404160
+2026-12-05T15:30:35.757826947Z prefix tier=ram tokens=404096
+2026-12-05T15:30:35.758998993Z prefix DSpark tokens=404096
+2026-12-05T15:30:35.773877748Z prefix tier=ram tokens=404096
+2026-12-05T15:30:35.774940353Z prefix DSpark tokens=404096
+2026-12-05T15:30:35.789941310Z prefix tier=ram tokens=404096
+2026-12-05T15:30:35.791053245Z prefix DSpark tokens=404096
+2026-12-05T15:30:35.877630475Z prefill tokens=404165 reused=404160 seconds=0.145
+2026-12-05T15:30:35.988985831Z prefill tokens=404170 reused=404160 seconds=0.233
+2026-12-05T15:30:36.069560401Z MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=544735232 physical_free=16386359296 evicted_slots=0 recovery=retry
+2026-12-05T15:30:36.254159038Z prefill tokens=404156 reused=404096 seconds=0.482
+2026-12-05T15:30:36.419275317Z prefill tokens=404155 reused=404096 seconds=0.631
+2026-12-05T15:30:36.545214847Z prefill tokens=404151 reused=404096 seconds=0.741
+2026-12-05T15:30:54.306539739Z speculative source=learned rounds=120 proposed=752 accepted=647
+2026-12-05T15:30:54.696295820Z speculative source=learned rounds=120 proposed=743 accepted=607
+2026-12-05T15:30:54.696324060Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T15:30:55.357311598Z speculative source=learned rounds=133 proposed=760 accepted=634
+2026-12-05T15:30:56.366131044Z speculative source=learned rounds=147 proposed=733 accepted=598
+2026-12-05T15:30:56.366155074Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T15:30:56.860302074Z speculative source=learned rounds=164 proposed=770 accepted=589
+2026-12-05T15:30:56.860318434Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T15:30:57.714069462Z speculative source=learned rounds=198 proposed=762 accepted=568
+2026-12-05T15:30:57.740794148Z prefix tier=ram tokens=404096
+2026-12-05T15:30:57.741863593Z prefix DSpark tokens=404096
+2026-12-05T15:30:57.933531957Z prefill tokens=404156 reused=404096 seconds=0.176
+2026-12-05T15:30:57.934821154Z prefix tier=ram tokens=404096
+2026-12-05T15:30:57.935910929Z prefix DSpark tokens=404096
+2026-12-05T15:30:57.952582134Z prefix tier=ram tokens=404096
+2026-12-05T15:30:57.953677880Z prefix DSpark tokens=404096
+2026-12-05T15:30:57.968092623Z prefix tier=ram tokens=404160
+2026-12-05T15:30:57.969199218Z prefix DSpark tokens=404160
+2026-12-05T15:30:57.983825093Z prefix tier=ram tokens=404160
+2026-12-05T15:30:57.984943748Z prefix DSpark tokens=404160
+2026-12-05T15:30:57.999602113Z prefix tier=ram tokens=404096
+2026-12-05T15:30:58.000694808Z prefix DSpark tokens=404096
+2026-12-05T15:30:58.236339726Z prefill tokens=404151 reused=404096 seconds=0.285
+2026-12-05T15:30:58.410766682Z MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=585369088 physical_free=16359096320 evicted_slots=0 recovery=retry
+2026-12-05T15:30:58.537217054Z prefill tokens=404155 reused=404096 seconds=0.570
+2026-12-05T15:30:58.625750054Z prefill tokens=404170 reused=404160 seconds=0.643
+2026-12-05T15:30:58.693884400Z prefill tokens=404165 reused=404160 seconds=0.696
+2026-12-05T15:30:58.857175080Z prefill tokens=404160 reused=404096 seconds=0.843
+2026-12-05T15:31:00.394345720Z step-timing steps=256 sessions=4.94 base_rows=6.4 draft_width=34.0 draft_ms=19.13 forward_ms=86.88 finish_ms=1.51
+2026-12-05T15:31:03.757418847Z MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=576774144 physical_free=15039987712 evicted_slots=0 recovery=retry
+2026-12-05T15:31:17.622102911Z speculative source=learned rounds=121 proposed=758 accepted=646
+2026-12-05T15:31:18.146054743Z speculative source=learned rounds=121 proposed=749 accepted=606
+2026-12-05T15:31:18.146079913Z speculative source=lookup rounds=3 proposed=94 accepted=37
+2026-12-05T15:31:18.868305963Z speculative source=learned rounds=133 proposed=760 accepted=634
+2026-12-05T15:31:19.879481410Z speculative source=learned rounds=148 proposed=738 accepted=597
+2026-12-05T15:31:19.879507421Z speculative source=lookup rounds=5 proposed=85 accepted=17
+2026-12-05T15:31:20.366935977Z speculative source=learned rounds=164 proposed=772 accepted=589
+2026-12-05T15:31:20.366953947Z speculative source=lookup rounds=1 proposed=24 accepted=12
+2026-12-05T15:31:21.249868993Z speculative source=learned rounds=198 proposed=753 accepted=568
+2026-12-05T15:31:21.453045595Z MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=788529152 physical_free=819200000 evicted_slots=71 recovery=retry
+2026-12-05T15:31:21.530220717Z MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=788529152 physical_free=835977216 evicted_slots=14 recovery=retry
+2026-12-05T15:31:33.098079942Z prefill tokens=25625 reused=0 seconds=11.692
+2026-12-05T15:31:34.086355893Z prefill tokens=25625 reused=0 seconds=11.572
+2026-12-05T15:31:34.139900745Z prefill tokens=25625 reused=0 seconds=11.625
+2026-12-05T15:31:34.190404081Z prefill tokens=25625 reused=0 seconds=11.675
+2026-12-05T15:31:34.240662467Z prefill tokens=25625 reused=0 seconds=11.725
+2026-12-05T15:31:34.291463585Z prefill tokens=25625 reused=0 seconds=11.775
+2026-12-05T15:31:39.894776884Z step-timing steps=256 sessions=5.48 base_rows=6.3 draft_width=38.0 draft_ms=19.98 forward_ms=78.06 finish_ms=1.57
+2026-12-05T15:31:44.809834777Z speculative source=learned rounds=148 proposed=484 accepted=338
+2026-12-05T15:31:44.809863827Z speculative source=lookup rounds=14 proposed=1009 accepted=999
+2026-12-05T15:31:47.259397783Z speculative source=learned rounds=157 proposed=532 accepted=372
+2026-12-05T15:31:47.259423603Z speculative source=lookup rounds=20 proposed=1037 accepted=950
+2026-12-05T15:31:47.491815924Z speculative source=learned rounds=155 proposed=477 accepted=326
+2026-12-05T15:31:47.491840214Z speculative source=lookup rounds=24 proposed=1135 accepted=994
+2026-12-05T15:31:48.381105632Z speculative source=learned rounds=142 proposed=526 accepted=389
+2026-12-05T15:31:48.381124732Z speculative source=lookup rounds=47 proposed=1673 accepted=921
+2026-12-05T15:31:49.144587291Z speculative source=learned rounds=180 proposed=633 accepted=454
+2026-12-05T15:31:49.144617701Z speculative source=lookup rounds=16 proposed=907 accepted=849
+2026-12-05T15:31:50.096968180Z speculative source=learned rounds=196 proposed=665 accepted=441
+2026-12-05T15:31:50.096994630Z speculative source=lookup rounds=13 proposed=878 accepted=849
+2026-12-05T15:31:50.101569823Z prefix tier=ram tokens=25600
+2026-12-05T15:31:50.101704654Z prefix DSpark tokens=25600
+2026-12-05T15:31:50.158990475Z prefill tokens=25625 reused=25600 seconds=0.057
+2026-12-05T15:31:50.159286206Z prefix tier=ram tokens=25600
+2026-12-05T15:31:50.159394627Z prefix DSpark tokens=25600
+2026-12-05T15:31:50.160205201Z prefix tier=ram tokens=25600
+2026-12-05T15:31:50.160343262Z prefix DSpark tokens=25600
+2026-12-05T15:31:50.161116876Z prefix tier=ram tokens=25600
+2026-12-05T15:31:50.161251786Z prefix DSpark tokens=25600
+2026-12-05T15:31:50.162008290Z prefix tier=ram tokens=25600
+2026-12-05T15:31:50.162138031Z prefix DSpark tokens=25600
+2026-12-05T15:31:50.162909185Z prefix tier=ram tokens=25600
+2026-12-05T15:31:50.163046376Z prefix DSpark tokens=25600
+2026-12-05T15:31:50.216475637Z prefill tokens=25625 reused=25600 seconds=0.056
+2026-12-05T15:31:50.270593652Z prefill tokens=25625 reused=25600 seconds=0.110
+2026-12-05T15:31:50.321815832Z prefill tokens=25625 reused=25600 seconds=0.160
+2026-12-05T15:31:50.376152608Z prefill tokens=25625 reused=25600 seconds=0.213
+2026-12-05T15:31:50.428920236Z prefill tokens=25625 reused=25600 seconds=0.265
+2026-12-05T15:32:01.150678132Z speculative source=learned rounds=148 proposed=484 accepted=338
+2026-12-05T15:32:01.150717102Z speculative source=lookup rounds=14 proposed=1009 accepted=999
+2026-12-05T15:32:01.552767385Z step-timing steps=256 sessions=5.68 base_rows=38.4 draft_width=34.6 draft_ms=6.74 forward_ms=70.35 finish_ms=2.15
+2026-12-05T15:32:02.505586626Z MoE allocation OOM resource=pooled-scratch device=1 requested_bytes=552251392 physical_free=15247605760 evicted_slots=0 recovery=retry
+2026-12-05T15:32:03.791498439Z speculative source=learned rounds=157 proposed=532 accepted=372
+2026-12-05T15:32:03.791518509Z speculative source=lookup rounds=20 proposed=1037 accepted=950
+2026-12-05T15:32:03.992367160Z speculative source=learned rounds=156 proposed=478 accepted=325
+2026-12-05T15:32:03.992393710Z speculative source=lookup rounds=24 proposed=1135 accepted=994
+2026-12-05T15:32:05.182087604Z speculative source=learned rounds=143 proposed=528 accepted=388
+2026-12-05T15:32:05.182121455Z speculative source=lookup rounds=47 proposed=1673 accepted=921
+2026-12-05T15:32:05.618047969Z speculative source=learned rounds=179 proposed=632 accepted=455
+2026-12-05T15:32:05.618071350Z speculative source=lookup rounds=16 proposed=907 accepted=849
+2026-12-05T15:32:06.536595097Z speculative source=learned rounds=195 proposed=662 accepted=442
+2026-12-05T15:32:06.536616827Z speculative source=lookup rounds=13 proposed=878 accepted=849
+2026-12-05T15:32:06.541095569Z prefix tier=ram tokens=25600
+2026-12-05T15:32:06.541205720Z prefix DSpark tokens=25600
+2026-12-05T15:32:06.607895409Z prefill tokens=25625 reused=25600 seconds=0.066
+2026-12-05T15:32:06.608171130Z prefix tier=ram tokens=25600
+2026-12-05T15:32:06.608281021Z prefix DSpark tokens=25600
+2026-12-05T15:32:06.609122385Z prefix tier=ram tokens=25600
+2026-12-05T15:32:06.609234866Z prefix DSpark tokens=25600
+2026-12-05T15:32:06.610025530Z prefix tier=ram tokens=25600
+2026-12-05T15:32:06.610150510Z prefix DSpark tokens=25600
+2026-12-05T15:32:06.610927444Z prefix tier=ram tokens=25600
+2026-12-05T15:32:06.611060935Z prefix DSpark tokens=25600
+2026-12-05T15:32:06.611823348Z prefix tier=ram tokens=25600
+2026-12-05T15:32:06.611967259Z prefix DSpark tokens=25600
+2026-12-05T15:32:06.665886943Z prefill tokens=25625 reused=25600 seconds=0.057
+2026-12-05T15:32:06.719958548Z prefill tokens=25625 reused=25600 seconds=0.110
+2026-12-05T15:32:06.771840482Z prefill tokens=25625 reused=25600 seconds=0.161
+2026-12-05T15:32:06.824085717Z prefill tokens=25625 reused=25600 seconds=0.212
+2026-12-05T15:32:06.876917606Z prefill tokens=25625 reused=25600 seconds=0.264
+2026-12-05T15:32:16.972719120Z speculative source=learned rounds=148 proposed=484 accepted=338
+2026-12-05T15:32:16.972741170Z speculative source=lookup rounds=14 proposed=1009 accepted=999
+2026-12-05T15:32:19.425368262Z speculative source=learned rounds=157 proposed=532 accepted=372
+2026-12-05T15:32:19.425389682Z speculative source=lookup rounds=20 proposed=1037 accepted=950
+2026-12-05T15:32:19.742346332Z speculative source=learned rounds=156 proposed=478 accepted=325
+2026-12-05T15:32:19.742372092Z speculative source=lookup rounds=24 proposed=1135 accepted=994
+2026-12-05T15:32:20.929189882Z speculative source=learned rounds=143 proposed=528 accepted=388
+2026-12-05T15:32:20.929213592Z speculative source=lookup rounds=47 proposed=1673 accepted=921
+2026-12-05T15:32:21.363450079Z speculative source=learned rounds=179 proposed=632 accepted=455
+2026-12-05T15:32:21.363479169Z speculative source=lookup rounds=16 proposed=907 accepted=849
+2026-12-05T15:32:22.283362933Z speculative source=learned rounds=195 proposed=662 accepted=442
+2026-12-05T15:32:22.283390663Z speculative source=lookup rounds=13 proposed=878 accepted=849
+2026-12-05T15:32:22.288078607Z prefix tier=ram tokens=25600
+2026-12-05T15:32:22.288298188Z prefix DSpark tokens=25600
+2026-12-05T15:32:22.344444093Z prefill tokens=25625 reused=25600 seconds=0.055
+2026-12-05T15:32:22.344872175Z prefix tier=ram tokens=25600
+2026-12-05T15:32:22.344999526Z prefix DSpark tokens=25600
+2026-12-05T15:32:22.345778230Z prefix tier=ram tokens=25600
+2026-12-05T15:32:22.345938431Z prefix DSpark tokens=25600
+2026-12-05T15:32:22.346680804Z prefix tier=ram tokens=25600
+2026-12-05T15:32:22.346794645Z prefix DSpark tokens=25600
+2026-12-05T15:32:22.347552059Z prefix tier=ram tokens=25600
+2026-12-05T15:32:22.347673260Z prefix DSpark tokens=25600
+2026-12-05T15:32:22.348434033Z prefix tier=ram tokens=25600
+2026-12-05T15:32:22.348563124Z prefix DSpark tokens=25600
+2026-12-05T15:32:22.402393228Z prefill tokens=25625 reused=25600 seconds=0.057
+2026-12-05T15:32:22.455243156Z prefill tokens=25625 reused=25600 seconds=0.109
+2026-12-05T15:32:22.506332405Z prefill tokens=25625 reused=25600 seconds=0.159
+2026-12-05T15:32:22.557897208Z prefill tokens=25625 reused=25600 seconds=0.210
+2026-12-05T15:32:22.609064148Z prefill tokens=25625 reused=25600 seconds=0.260
+2026-12-05T15:32:24.891795766Z step-timing steps=256 sessions=5.46 base_rows=41.2 draft_width=33.3 draft_ms=8.73 forward_ms=70.05 finish_ms=2.15
+2026-12-05T15:32:38.541700908Z speculative source=learned rounds=148 proposed=484 accepted=338
+2026-12-05T15:32:38.541745468Z speculative source=lookup rounds=14 proposed=1009 accepted=999
+2026-12-05T15:32:41.289368299Z speculative source=learned rounds=157 proposed=532 accepted=372
+2026-12-05T15:32:41.289399169Z speculative source=lookup rounds=20 proposed=1037 accepted=950
+2026-12-05T15:32:41.701407492Z speculative source=learned rounds=156 proposed=478 accepted=325
+2026-12-05T15:32:41.701452182Z speculative source=lookup rounds=24 proposed=1135 accepted=994
+2026-12-05T15:32:43.085149023Z speculative source=learned rounds=143 proposed=528 accepted=388
+2026-12-05T15:32:43.085178343Z speculative source=lookup rounds=47 proposed=1673 accepted=921
+2026-12-05T15:32:43.600099719Z speculative source=learned rounds=179 proposed=632 accepted=455
+2026-12-05T15:32:43.600129739Z speculative source=lookup rounds=16 proposed=907 accepted=849
+2026-12-05T15:32:44.588312240Z speculative source=learned rounds=195 proposed=662 accepted=442
+2026-12-05T15:32:44.588339060Z speculative source=lookup rounds=13 proposed=878 accepted=849
+2026-12-05T15:32:44.592998894Z prefix tier=ram tokens=25600
+2026-12-05T15:32:44.593131694Z prefix DSpark tokens=25600
+2026-12-05T15:32:44.593912898Z prefix tier=ram tokens=25600
+2026-12-05T15:32:44.594042689Z prefix DSpark tokens=25600
+2026-12-05T15:32:44.671721744Z prefill tokens=25625 reused=25600 seconds=0.078
+2026-12-05T15:32:44.746813925Z prefill tokens=25625 reused=25600 seconds=0.152
+2026-12-05T15:32:44.747118767Z prefix tier=ram tokens=25600
+2026-12-05T15:32:44.747222227Z prefix DSpark tokens=25600
+2026-12-05T15:32:44.748041621Z prefix tier=ram tokens=25600
+2026-12-05T15:32:44.748163952Z prefix DSpark tokens=25600
+2026-12-05T15:32:44.748957316Z prefix tier=ram tokens=25600
+2026-12-05T15:32:44.749088807Z prefix DSpark tokens=25600
+2026-12-05T15:32:44.749869071Z prefix tier=ram tokens=25600
+2026-12-05T15:32:44.750003951Z prefix DSpark tokens=25600
+2026-12-05T15:32:44.827059783Z prefill tokens=25625 reused=25600 seconds=0.079
+2026-12-05T15:32:44.901607142Z prefill tokens=25625 reused=25600 seconds=0.153
+2026-12-05T15:32:44.978098680Z prefill tokens=25625 reused=25600 seconds=0.228
+2026-12-05T15:32:45.054669859Z prefill tokens=25625 reused=25600 seconds=0.304
+2026-12-05T15:32:52.904574973Z step-timing steps=256 sessions=5.71 base_rows=28.5 draft_width=36.6 draft_ms=36.77 forward_ms=65.08 finish_ms=1.68
+2026-12-05T15:33:01.100500115Z speculative source=learned rounds=148 proposed=485 accepted=338
+2026-12-05T15:33:01.100531285Z speculative source=lookup rounds=14 proposed=1009 accepted=999
+2026-12-05T15:33:03.979924555Z speculative source=learned rounds=157 proposed=529 accepted=372
+2026-12-05T15:33:03.979954855Z speculative source=lookup rounds=20 proposed=1037 accepted=950
+2026-12-05T15:33:04.383895848Z speculative source=learned rounds=156 proposed=479 accepted=325
+2026-12-05T15:33:04.383921548Z speculative source=lookup rounds=24 proposed=1135 accepted=994
+2026-12-05T15:33:05.834718439Z speculative source=learned rounds=143 proposed=528 accepted=388
+2026-12-05T15:33:05.834744129Z speculative source=lookup rounds=47 proposed=1673 accepted=921
+2026-12-05T15:33:06.215564744Z speculative source=learned rounds=179 proposed=632 accepted=455
+2026-12-05T15:33:06.215592844Z speculative source=lookup rounds=16 proposed=907 accepted=849
+2026-12-05T15:33:07.287183569Z speculative source=learned rounds=196 proposed=666 accepted=441
+2026-12-05T15:33:07.287211339Z speculative source=lookup rounds=13 proposed=878 accepted=849

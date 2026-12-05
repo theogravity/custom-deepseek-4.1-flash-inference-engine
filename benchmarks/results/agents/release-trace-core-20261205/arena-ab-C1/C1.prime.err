@@ -1,0 +1,17 @@
+Traceback (most recent call last):
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/six_streams.py", line 421, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/six_streams.py", line 386, in main
+    rows = [f.result() for f in pending]
+            ~~~~~~~~^^
+  File "/home/theo/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/concurrent/futures/_base.py", line 453, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "/home/theo/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/concurrent/futures/_base.py", line 402, in __get_result
+    raise self._exception
+  File "/home/theo/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/concurrent/futures/thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/six_streams.py", line 301, in stream
+    raise ValueError(f"agent {idx} returned an incomplete stream")
+ValueError: agent 0 returned an incomplete stream

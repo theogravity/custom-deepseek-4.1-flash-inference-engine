@@ -1,0 +1,6 @@
+Dec 05 06:44:33 theo-linux-ai kernel: NVRM: Xid (PCI:0000:e1:00): 13, Graphics SM Warp Exception on (GPC 1, TPC 1, SM 0): MMU Fault
+Dec 05 06:44:33 theo-linux-ai kernel: NVRM: Xid (PCI:0000:e1:00): 13, Graphics SM Global Exception on (GPC 1, TPC 1, SM 0): Multiple Warp Errors
+Dec 05 06:44:33 theo-linux-ai kernel: NVRM: Xid (PCI:0000:e1:00): 13, Graphics Exception: ESR 0x516730=0x8020017 0x516734=0x4 0x516728=0x1c81fb60 0x51672c=0x1174
+Dec 05 06:44:33 theo-linux-ai kernel: NVRM: Xid (PCI:0000:e1:00): 13, Graphics SM Warp Exception on (GPC 1, TPC 1, SM 1): MMU Fault
+Dec 05 06:44:33 theo-linux-ai kernel: NVRM: Xid (PCI:0000:e1:00): 13, Graphics SM Global Exception on (GPC 1, TPC 1, SM 1): Multiple Warp Errors
+Dec 05 06:44:33 theo-linux-ai kernel: NVRM: Xid (PCI:0000:e1:00): 13, Graphics Exception: ESR 0x5167b0=0x8020017 0x5167b4=0x24 0x5167a8=0x1c81fb60 0x5167ac=0x1174

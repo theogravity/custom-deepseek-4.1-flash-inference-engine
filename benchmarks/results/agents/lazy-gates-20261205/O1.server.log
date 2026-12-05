@@ -1,0 +1,44 @@
+cold plan: 4900 experts (60.8 GiB) pinned in 24 s from /plans/cold-local.json
+hot set: 10460 experts loaded and pinned in 39 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+embedding table pinned: 1.23 GiB in 0.3 s
+Opened checkpoint in 65.85s
+prefill tokens=24776 reused=0 seconds=3.187
+warm-up: 24776 tokens in 3.3 s, 18.0 GiB of idle transients released
+serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+prefill tokens=48 reused=0 seconds=0.199
+speculative source=learned rounds=223 proposed=327 accepted=181
+prefill tokens=47 reused=0 seconds=0.123
+speculative source=learned rounds=187 proposed=441 accepted=234
+MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=788529152 physical_free=821297152 evicted_slots=383 recovery=retry
+MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=788529152 physical_free=840171520 evicted_slots=20 recovery=retry
+TP2 prompt index active on owner 0 and peer 1
+prefill tokens=101191 reused=0 seconds=45.875
+prefill tokens=101032 reused=0 seconds=46.645
+prefill tokens=101012 reused=0 seconds=46.735
+prefill tokens=101019 reused=0 seconds=46.841
+prefill tokens=101018 reused=0 seconds=46.941
+prefill tokens=101068 reused=0 seconds=47.024
+prefix tier=ram tokens=100992
+prefill tokens=101032 reused=100992 seconds=0.137
+prefix tier=ram tokens=100992
+prefix tier=ram tokens=101056
+prefix tier=ram tokens=101184
+prefix tier=ram tokens=100992
+prefix tier=ram tokens=100992
+prefill tokens=101025 reused=100992 seconds=0.114
+prefill tokens=101082 reused=101056 seconds=0.194
+prefill tokens=101204 reused=101184 seconds=0.263
+prefill tokens=101045 reused=100992 seconds=0.354
+prefill tokens=101033 reused=100992 seconds=0.442
+speculative source=learned rounds=387 proposed=445 accepted=336
+speculative source=lookup rounds=1 proposed=5 accepted=0
+speculative source=learned rounds=382 proposed=467 accepted=330
+speculative source=lookup rounds=1 proposed=4 accepted=2
+speculative source=learned rounds=391 proposed=450 accepted=319
+speculative source=lookup rounds=1 proposed=4 accepted=2
+speculative source=learned rounds=384 proposed=443 accepted=313
+speculative source=lookup rounds=2 proposed=12 accepted=4
+speculative source=learned rounds=407 proposed=428 accepted=296
+speculative source=lookup rounds=2 proposed=8 accepted=1
+speculative source=learned rounds=405 proposed=392 accepted=285
+speculative source=lookup rounds=2 proposed=8 accepted=1

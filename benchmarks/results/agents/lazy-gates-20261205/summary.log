@@ -1,0 +1,7 @@
+M0 100k=198.2 186.1 183.6  400k=173.6  request_errors=0 xids=0
+M1 100k=198.0 201.4 207.4  400k=185.8  request_errors=0 xids=0
+EC1 prime=211.2350896979915s decode=176.4 172.3 168.9  request_errors=0 xids=0
+EL prime=211.3842577720061s decode=190.7 186.6 193.5  request_errors=0 xids=0
+EC2 prime=211.65511859199614s decode=181.2 166.2 186.3  request_errors=0 xids=0
+O1 prime=48.33418665299541s decode=203.2  request_errors=0 xids=0
+M0b 100k=203.3 192.4 193.2  400k=178.0  request_errors=0 xids=0

@@ -1,0 +1,112 @@
+cold plan: 4900 experts (60.8 GiB) pinned in 24 s from /plans/cold-local.json
+hot set: 10460 experts loaded and pinned in 40 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+embedding table pinned: 1.23 GiB in 0.3 s
+Opened checkpoint in 66.45s
+prefill tokens=24776 reused=0 seconds=3.166
+warm-up: 24776 tokens in 3.2 s, 18.0 GiB of idle transients released
+serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+TP2 prompt index active on owner 0 and peer 1
+prefill tokens=101083 reused=0 seconds=46.297
+prefill tokens=101138 reused=0 seconds=47.230
+prefill tokens=101041 reused=0 seconds=47.351
+prefill tokens=101088 reused=0 seconds=47.450
+prefill tokens=101028 reused=0 seconds=47.552
+prefill tokens=101114 reused=0 seconds=47.673
+prefix tier=ram tokens=101120
+prefill tokens=101151 reused=101120 seconds=0.134
+prefix tier=ram tokens=100992
+prefix tier=ram tokens=101056
+prefix tier=ram tokens=100992
+prefix tier=ram tokens=101056
+prefix tier=ram tokens=98304
+prefill tokens=101042 reused=100992 seconds=0.120
+prefill tokens=101102 reused=101056 seconds=0.217
+prefill tokens=101054 reused=100992 seconds=0.315
+prefill tokens=101096 reused=101056 seconds=0.393
+prefill tokens=101128 reused=98304 seconds=0.946
+speculative source=learned rounds=405 proposed=504 accepted=357
+speculative source=learned rounds=382 proposed=473 accepted=338
+speculative source=lookup rounds=2 proposed=12 accepted=4
+speculative source=learned rounds=384 proposed=453 accepted=332
+speculative source=lookup rounds=2 proposed=12 accepted=4
+speculative source=learned rounds=418 proposed=397 accepted=314
+speculative source=learned rounds=403 proposed=444 accepted=299
+speculative source=lookup rounds=2 proposed=8 accepted=1
+speculative source=learned rounds=422 proposed=409 accepted=289
+speculative source=lookup rounds=2 proposed=8 accepted=1
+prefix tier=ram tokens=101120
+prefix DSpark tokens=101120
+prefill tokens=101128 reused=101120 seconds=0.057
+prefix tier=ram tokens=101120
+prefix tier=ram tokens=100992
+prefix tier=ram tokens=101056
+prefix tier=ram tokens=100992
+prefix tier=ram tokens=101056
+prefill tokens=101152 reused=101120 seconds=0.103
+prefill tokens=101042 reused=100992 seconds=0.207
+prefill tokens=101096 reused=101056 seconds=0.299
+prefill tokens=101054 reused=100992 seconds=0.411
+prefill tokens=101101 reused=101056 seconds=0.515
+speculative source=learned rounds=409 proposed=552 accepted=390
+speculative source=learned rounds=392 proposed=496 accepted=328
+speculative source=lookup rounds=1 proposed=6 accepted=4
+speculative source=learned rounds=422 proposed=419 accepted=310
+speculative source=lookup rounds=2 proposed=8 accepted=1
+speculative source=learned rounds=410 proposed=428 accepted=306
+speculative source=lookup rounds=2 proposed=10 accepted=3
+speculative source=learned rounds=405 proposed=442 accepted=297
+speculative source=lookup rounds=1 proposed=4 accepted=2
+speculative source=learned rounds=412 proposed=422 accepted=298
+prefix tier=ram tokens=101120
+prefix DSpark tokens=101120
+prefill tokens=101127 reused=101120 seconds=0.055
+prefix tier=ram tokens=100992
+prefix tier=ram tokens=101056
+prefix tier=ram tokens=101120
+prefix tier=ram tokens=101056
+prefix tier=ram tokens=100992
+prefill tokens=101055 reused=100992 seconds=0.131
+prefill tokens=101101 reused=101056 seconds=0.225
+prefill tokens=101152 reused=101120 seconds=0.316
+prefill tokens=101096 reused=101056 seconds=0.413
+prefill tokens=101042 reused=100992 seconds=0.521
+speculative source=learned rounds=428 proposed=519 accepted=371
+speculative source=learned rounds=368 proposed=489 accepted=348
+speculative source=lookup rounds=2 proposed=30 accepted=16
+speculative source=learned rounds=376 proposed=492 accepted=345
+speculative source=lookup rounds=2 proposed=6 accepted=2
+speculative source=learned rounds=413 proposed=481 accepted=321
+speculative source=lookup rounds=1 proposed=4 accepted=2
+speculative source=learned rounds=390 proposed=485 accepted=313
+speculative source=lookup rounds=1 proposed=6 accepted=4
+speculative source=learned rounds=404 proposed=382 accepted=306
+speculative source=lookup rounds=2 proposed=8 accepted=1
+MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=788529152 physical_free=825491456 evicted_slots=146 recovery=retry
+MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=788529152 physical_free=844365824 evicted_slots=0 recovery=retry
+prefill tokens=400827 reused=0 seconds=204.902
+prefill tokens=400886 reused=0 seconds=209.142
+prefill tokens=400750 reused=0 seconds=209.396
+prefill tokens=400962 reused=0 seconds=209.589
+prefill tokens=401031 reused=0 seconds=209.803
+prefill tokens=400970 reused=0 seconds=210.028
+prefix tier=ram tokens=400704
+prefill tokens=400763 reused=400704 seconds=0.177
+prefix tier=ram tokens=393216
+prefix tier=disk tokens=393216
+prefix tier=ram tokens=401024
+prefix tier=ram tokens=400960
+prefix tier=disk tokens=393216
+prefill tokens=401045 reused=401024 seconds=2.794
+prefill tokens=400983 reused=400960 seconds=2.884
+prefill tokens=400976 reused=393216 seconds=4.725
+prefill tokens=400900 reused=393216 seconds=4.496
+prefill tokens=400840 reused=393216 seconds=4.261
+speculative source=learned rounds=392 proposed=546 accepted=377
+speculative source=learned rounds=416 proposed=530 accepted=382
+speculative source=learned rounds=442 proposed=494 accepted=356
+speculative source=learned rounds=408 proposed=432 accepted=321
+speculative source=lookup rounds=1 proposed=5 accepted=0
+speculative source=learned rounds=408 proposed=398 accepted=283
+speculative source=lookup rounds=1 proposed=4 accepted=2
+speculative source=learned rounds=429 proposed=369 accepted=264
+speculative source=lookup rounds=2 proposed=8 accepted=1

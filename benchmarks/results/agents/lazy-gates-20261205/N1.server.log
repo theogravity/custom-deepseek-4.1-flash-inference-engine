@@ -1,0 +1,18 @@
+2026-12-05T16:01:55.137811451Z cold plan: 4900 experts (60.8 GiB) pinned in 24 s from /plans/cold-local.json
+2026-12-05T16:02:34.805036454Z hot set: 10460 experts loaded and pinned in 40 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+2026-12-05T16:02:35.360967094Z embedding table pinned: 1.23 GiB in 0.3 s
+2026-12-05T16:02:35.360996044Z Opened checkpoint in 66.28s
+2026-12-05T16:02:38.547467588Z prefill tokens=24776 reused=0 seconds=3.186
+2026-12-05T16:02:38.629819896Z warm-up: 24776 tokens in 3.3 s, 18.0 GiB of idle transients released
+2026-12-05T16:02:38.648204839Z serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+2026-12-05T16:02:44.966387278Z TP2 prompt index active on owner 0 and peer 1
+2026-12-05T16:03:16.950568419Z prefill tokens=400874 reused=0 seconds=33.968
+2026-12-05T16:03:17.815889039Z speculative source=learned rounds=23 proposed=109 accepted=68
+2026-12-05T16:03:52.554934494Z prefill tokens=401074 reused=0 seconds=34.270
+2026-12-05T16:03:53.278432584Z speculative source=learned rounds=22 proposed=93 accepted=50
+2026-12-05T16:04:28.012185902Z prefill tokens=400821 reused=0 seconds=34.248
+2026-12-05T16:04:28.988505405Z speculative source=learned rounds=29 proposed=126 accepted=71
+2026-12-05T16:05:04.180430347Z prefill tokens=400860 reused=0 seconds=34.681
+2026-12-05T16:05:04.729867604Z speculative source=learned rounds=15 proposed=75 accepted=40
+2026-12-05T16:05:39.635903957Z prefill tokens=400990 reused=0 seconds=34.373
+2026-12-05T16:05:40.773037375Z speculative source=learned rounds=35 proposed=155 accepted=85

@@ -1,0 +1,372 @@
+warning: Missing auto-load script at offset 0 in section .debug_gdb_scripts
+of file /tmp/arena-core-bin/ds4-flash-rs.
+Use `info auto-load python-scripts [REGEXP]' to list them.
+Opening GPU coredump: /home/theo/llm/custom-deepseek-4.1-flash-inference-engine/benchmarks/results/agents/release-trace-core-20261205/arena-ab-C1/core.theo-linux-ai.62
+[Current focus set to CUDA kernel 0, grid 1778455, block (16,0,0), thread (64,0,0), device 0, sm 26, warp 2, lane 0]
+
+CUDA Exception: Warp MMU Fault
+The exception was triggered at PC 0x754313a5f9a0  void sparse_mla_prefill_mg_kernel<(ModelType)1, (ComputeMode)1, 32, 64, 2>(__nv_bfloat16 const*, unsigned char const*, int const*, __nv_bfloat16*, float*, float const*, PrefillColdParams)
+#0  0x0000754313a5ffc0 in void sparse_mla_prefill_mg_kernel<(ModelType)1, (ComputeMode)1, 32, 64, 2>(__nv_bfloat16 const*, unsigned char const*, int const*, __nv_bfloat16*, float*, float const*, PrefillColdParams)<<<(256,1,1),(384,1,1)>>> ()
+  Kernel Dev Grid Status                                           SMs Mask   GridDim  BlockDim Invocation
+*      0   0 1778455 Active 0x00000000000000000000000000000000000000000c000000 (256,1,1) (384,1,1) sparse_mla_prefill_mg_kernel<(ModelType)1, (ComputeMode)1, 32, 64, 2>()
+#0  0x0000754313a5ffc0 in void sparse_mla_prefill_mg_kernel<(ModelType)1, (ComputeMode)1, 32, 64, 2>(__nv_bfloat16 const*, unsigned char const*, int const*, __nv_bfloat16*, float*, float const*, PrefillColdParams)<<<(256,1,1),(384,1,1)>>> ()
+  Wp Active Lanes Mask Divergent Lanes Mask          Active PC Kernel BlockIdx First Active ThreadIdx
+Device 0 SM 26
+   0        0xffffffff           0x00000000 0x0000754313a5ffc0      0 (16,0,0)                (0,0,0)
+   1        0xffffffff           0x00000000 0x0000754313a5ffc0      0 (16,0,0)               (32,0,0)
+*  2        0xffffffff           0x00000000 0x0000754313a5ffc0      0 (16,0,0)               (64,0,0)
+   3        0xffffffff           0x00000000 0x0000754313a5ffc0      0 (16,0,0)               (96,0,0)
+   4        0xffffffff           0x00000000 0x0000754313a5f6b0      0 (16,0,0)              (128,0,0)
+   5        0xffffffff           0x00000000 0x0000754313a5f6c0      0 (16,0,0)              (160,0,0)
+   6        0xffffffff           0x00000000 0x0000754313a5f6b0      0 (16,0,0)              (192,0,0)
+   7        0xffffffff           0x00000000 0x0000754313a5f680      0 (16,0,0)              (224,0,0)
+   8        0xffffffff           0x00000000 0x0000754313a5c440      0 (16,0,0)              (256,0,0)
+   9        0xffffffff           0x00000000 0x0000754313a5c440      0 (16,0,0)              (288,0,0)
+  10        0xffffffff           0x00000000 0x0000754313a5c440      0 (16,0,0)              (320,0,0)
+  11        0xffffffff           0x00000000 0x0000754313a5c440      0 (16,0,0)              (352,0,0)
+   0x754313a5ff60 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+18528>:	FMUL.FTZ R96,R99.reuse,R118
+   0x754313a5ff70 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+18544>:	FMUL.FTZ R81,R99.reuse,R114
+   0x754313a5ff80 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+18560>:	FMUL.FTZ R97,R99,R120
+   0x754313a5ff90 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+18576>:	F2FP.BF16.F32.PACK_AB R96,R81,R96
+   0x754313a5ffa0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+18592>:	LDSM.16.M88.4 R80,[R27+0x2e0]
+   0x754313a5ffb0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+18608>:	F2FP.BF16.F32.PACK_AB R97,R116,R97
+=> 0x754313a5ffc0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+18624>:	HMMA.16816.F32.BF16 R84,R84,R96,R76
+   0x754313a5ffd0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+18640>:	LDSM.16.M88.4 R76,[R27+0x3be0]
+   0x754313a5ffe0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+18656>:	F2FP.F16.E4M3.UNPACK_B R115,R115
+   0x754313a5fff0 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+18672>:	F2FP.F16.E4M3.UNPACK_B R117,R117
+   0x754313a60000 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+18688>:	HADD2.F32 R112,-RZ,R115.reuse.H0_H0
+   0x754313a60010 <_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams+18704>:	HADD2.F32 R114,-RZ,R115.H1_H1
+pc             0x754313a5ffc0      0x754313a5ffc0 <void sparse_mla_prefill_mg_kernel<(ModelType)1, (ComputeMode)1, 32, 64, 2>(__nv_bfloat16 const*, unsigned char const*, int const*, __nv_bfloat16*, float*, float const*, PrefillColdParams)+18624>
+errorpc        0x754313a5f9a0      0x754313a5f9a0 <void sparse_mla_prefill_mg_kernel<(ModelType)1, (ComputeMode)1, 32, 64, 2>(__nv_bfloat16 const*, unsigned char const*, int const*, __nv_bfloat16*, float*, float const*, PrefillColdParams)+17056>
+R0             0x2                 2
+R1             0xfffdb8            16776632
+R2             0x80                128
+R3             0x10                16
+R4             0x40                64
+R5             0x2                 2
+R6             0x10                16
+R7             0x0                 0
+R8             0x0                 0
+R9             0x100               256
+R10            0x0                 0
+R11            0x3eabf525          1051456805
+R12            0x2000              8192
+R13            0x3edfd5ee          1054856686
+R14            0x0                 0
+R15            0x3f3c1496          1060902038
+R16            0x400               1024
+R17            0xbdaa0edc          3182038748
+R18            0x404f3413          1078932499
+R19            0x4006864a          1074169418
+R20            0x3d17064a          1024919114
+R21            0x40204cdf          1075858655
+R22            0xbf1c4b25          3206302501
+R23            0x3fda0293          1071252115
+R24            0x3e9441d3          1049903571
+R25            0x40d4e725          1087694629
+R26            0xc02607a5          3223717797
+R27            0x400               1024
+R28            0x3e8aee5e          1049292382
+R29            0x10                16
+R30            0xbdce9925          3184433445
+R31            0x10                16
+R32            0x3e1b69f7          1041983991
+R33            0xc047b781          3225925505
+R34            0xbfb831ca          3216519626
+R35            0xbf403405          3208655877
+R36            0x0                 0
+R37            0x0                 0
+R38            0x0                 0
+R39            0x0                 0
+R40            0xbf5b4098          3210428568
+R41            0x401741a4          1075265956
+R42            0x405e40df          1079918815
+R43            0x40bd3f87          1086144391
+R44            0xc00440f2          3221504242
+R45            0x3f2840f3          1059602675
+R46            0x3ea2bed4          1050853076
+R47            0xbfa9bfce          3215572942
+R48            0x3fe03dec          1071660524
+R49            0x401ebee1          1075756769
+R50            0x3f8dbd6f          1066253679
+R51            0x3f9bbf16          1067171606
+R52            0x3fb63f4a          1068908362
+R53            0x3fcb3f63          1070284643
+R54            0xbeb9bed2          3199844050
+R55            0xbe62bf28          3194142504
+R56            0xbd433d91          3175300497
+R57            0x3f1bbe8d          1058782861
+R58            0x3fc5c001          1069924353
+R59            0xbecb3fb1          3200991153
+R60            0xc05dbf3d          3227369277
+R61            0xbfcf3f87          3218030471
+R62            0x40393fbf          1077493695
+R63            0x4028bfb6          1076412342
+R64            0xbf093eac          3205054124
+R65            0xbec83f88          3200794504
+R66            0xc00d3e1b          3222093339
+R67            0x3eed3f61          1055735649
+R68            0xbf823fc8          3212984264
+R69            0x40323ef3          1077034739
+R70            0x3e413cb3          1044462771
+R71            0xbf2dbf48          3207446344
+R72            0x0                 0
+R73            0x0                 0
+R74            0x0                 0
+R75            0x0                 0
+R76            0xc12cc348          3240936264
+R77            0xc128b18b          3240669579
+R78            0xc16f76a0          3245307552
+R79            0xc184c7f4          3246704628
+R80            0x3f14bf4f          1058324303
+R81            0x3f29bff1          1059700721
+R82            0xbe8fbf6b          3197091691
+R83            0xbf63bf8f          3210985359
+R84            0xbf753ef4          3212132084
+R85            0xbfad3f8f          3215802255
+R86            0x3f65bebb          1063632571
+R87            0xbebcbf42          3200040770
+R88            0xbfa83fd5          3215474645
+R89            0xbf753fb4          3212132276
+R90            0x40b63fb6          1085685686
+R91            0xbf5abf10          3210395408
+R92            0xc0e96cbb          3236523195
+R93            0xc0f182e2          3237053154
+R94            0xc19a8cc9          3248131273
+R95            0x4102fa15          1090714133
+R96            0x3e80bc20          1048624160
+R97            0xbe60be00          3194011136
+R98            0x76                118
+R99            0x3b000000          989855744
+R100           0x3e4e01e8          1045299688
+R101           0xc0227999          3223484825
+R102           0x3e991d30          1050221872
+R103           0xbf9570d9          3214242009
+R104           0x3e9dc57e          1050527102
+R105           0xbf7ce804          3212634116
+R106           0x3f88cba7          1065929639
+R107           0xbec90fd0          3200847824
+R108           0x10700             67328
+R109           0x4162ad7d          1096985981
+R110           0x40b256ce          1085429454
+R111           0x10                16
+R112           0x706f4540          1886340416
+R113           0xebdb              60379
+R114           0x43000000          1124073472
+R115           0xf16a              61802
+R116           0xbe600000          3193962496
+R117           0xefe2              61410
+R118           0xc0a00000          3231711232
+R119           0x6cf8              27896
+R120           0xc2800000          3263168512
+R121           0x3ebdf2f3          1052635891
+R122           0x706f4500          1886340352
+R123           0x7535              30005
+R124           0x3cf53c2c          1022704684
+R125           0x3de33f6b          1038303083
+R126           0x3bfc3c89          1006386313
+R127           0x3f343dfa          1060388346
+R128           0x46acce00          1185730048
+R129           0x45c2a7c0          1170384832
+R130           0x49431200          1229132288
+R131           0xc86e4890          3362670736
+R132           0x0                 0
+R133           0xbe8d1344          3196916548
+R134           0xbe2fbda3          3190799779
+R135           0x3f053e99          1057308313
+R136           0xbd08b925          3171465509
+R137           0x3fcd722d          1070428717
+R138           0x3f8f058c          1066337676
+R139           0x3ec39a2d          1053006381
+R140           0xbf2abf3a          3207249722
+R141           0xbf14bf38          3205807928
+R142           0x3e55b6f0          1045804784
+R143           0x3fef3a52          1072642642
+R144           0xbf9d8edc          3214773980
+R145           0x3fb81341          1069028161
+R146           0xbe8ec213          3197026835
+R147           0x3f39e313          1060758291
+R148           0x3f6af3ee          1063973870
+R149           0x3f062525          1057367333
+R150           0x3ec38dab          1053003179
+R151           0xbe106325          3188744997
+R152           0x3f9c8200          1067221504
+R153           0xc0265c37          3223739447
+R154           0x79687174          2036887924
+R155           0x5c74e16e          1551163758
+R156           0x3f3932d1          1060713169
+R157           0xbf640e01          3211005441
+R158           0xbce3b925          3169040677
+R159           0x3ebf7625          1052735013
+R160           0xbe086d46          3188223302
+R161           0x3dc1c54e          1036109134
+R162           0xbed8e6dc          3201885916
+R163           0x400d53a0          1074615200
+R164           0x3df032ac          1039151788
+R165           0x3f193f22          1058619170
+R166           0xbe10cdb7          3188772279
+R167           0x3fa95c8f          1068063887
+R168           0x3e9924dc          1050223836
+R169           0x3fdff0b8          1071640760
+R170           0x3ec77441          1053258817
+R171           0x3f491317          1061753623
+R172           0xbf0f3c4a          3205446730
+R173           0x405e8025          1079935013
+R174           0xbf001bd7          3204455383
+R175           0x3fb63ab1          1068907185
+R176           0xbed473b7          3201594295
+R177           0x3e321ea5          1043472037
+R178           0x3ecc3b6e          1053571950
+R179           0x406b3d78          1080769912
+R180           0xbe6ee7a5          3194939301
+R181           0x3f13a91c          1058253084
+R182           0x0                 0
+R183           0x200               512
+R184           0x6f000020          1862271008
+R185           0x7535              30005
+R186           0x40                64
+R187           0x3d9e0443          1033765955
+R188           0x3ec39a2d          1053006381
+R189           0x3f39bdb4          1060748724
+R190           0x3fcd722d          1070428717
+R191           0x36924925          915556645
+R192           0x36924925          915556645
+R193           0x36924925          915556645
+R194           0x36924925          915556645
+R195           0x36924925          915556645
+R196           0x36924925          915556645
+R197           0x36924925          915556645
+R198           0x36924925          915556645
+R199           0x36924925          915556645
+R200           0x36924925          915556645
+R201           0x36124925          907168037
+R202           0x36924925          915556645
+R203           0x36924925          915556645
+R204           0x36924925          915556645
+R205           0x36924925          915556645
+R206           0x36924925          915556645
+R207           0x36924925          915556645
+R208           0x36924925          915556645
+R209           0x36924925          915556645
+R210           0x36924925          915556645
+R211           0x3f05              16133
+R212           0xbe2f              48687
+R213           0x69ef6272          1777295986
+R214           0x56567256          1448505942
+R215           0xe0f26174          3773981044
+R216           0xedebdf71          3991658353
+R217           0x72725972          1920096626
+R218           0x706a7072          1886023794
+R219           0x64e2df71          1692589937
+R220           0x5dea6763          1575642979
+R221           0x74747174          1953788276
+R222           0x74745c74          1953782900
+R223           0xdfcf755c          3754915164
+R224           0xe54d5e6e          3847052910
+R225           0x6463ece1          1684270305
+R226           0x6cf0f668          1827731048
+R227           0x72f55879          1928681593
+R228           0x3e44d32e          1044697902
+R229           0x3dbca9f7          1035774455
+R230           0x0                 0
+R231           0x0                 0
+RZ             0x0                 0
+P0             0x0                 0
+P1             0x0                 0
+P2             0x0                 0
+P3             0x1                 1
+P4             0x1                 1
+P5             0x1                 1
+P6             0x1                 1
+PT             0x1                 1
+UR0            0x0                 0
+UR1            0x0                 0
+UR2            0x0                 0
+UR3            0x0                 0
+UR4            0x1                 1
+UR5            0x200               512
+UR6            0x40                64
+UR7            0x0                 0
+UR8            0x1                 1
+UR9            0x400               1024
+UR10           0x0                 0
+UR11           0xea00              59904
+UR12           0x0                 0
+UR13           0x0                 0
+UR14           0x3d3504f3          1026884851
+UR15           0x10000000          268435456
+UR16           0x9200              37376
+UR17           0x0                 0
+UR18           0x6f000000          1862270976
+UR19           0x7535              30005
+UR20           0x70712400          1886462976
+UR21           0x7535              30005
+UR22           0x42b0c80           69930112
+UR23           0x100               256
+UR24           0x10c00             68608
+UR25           0x408               1032
+UR26           0x480               1152
+UR27           0x2100              8448
+UR28           0x0                 0
+UR29           0x2a                42
+UR30           0x42b0bc0           69929920
+UR31           0x100               256
+UR32           0x8c00              35840
+UR33           0x408               1032
+UR34           0x480               1152
+UR35           0x3f00              16128
+UR36           0x0                 0
+UR37           0x0                 0
+UR38           0x42b0b00           69929728
+UR39           0x100               256
+UR40           0x42b0a40           69929536
+UR41           0x100               256
+UR42           0x0                 0
+UR43           0x1                 1
+UR44           0x10                16
+UR45           0x0                 0
+UR46           0x50                80
+UR47           0x0                 0
+UR48           0x7                 7
+UR49           0x1                 1
+UR50           0x4                 4
+UR51           0x0                 0
+UR52           0x400               1024
+UR53           0x1                 1
+UR54           0x1                 1
+UR55           0x0                 0
+UR56           0x0                 0
+UR57           0x0                 0
+UR58           0x0                 0
+UR59           0x1                 1
+UR60           0x9882b931          2558703921
+UR61           0xae4c415c          2924233052
+UR62           0xa                 10
+UR63           0x1                 1
+UR64           0x1                 1
+UR65           0x1                 1
+UR66           0x1                 1
+UR67           0x0                 0
+UR68           0x0                 0
+UR69           0x0                 0
+UR70           0x8                 8
+UR71           0x8400              33792
+UR72           0x0                 0
+UR73           0x28                40
+UR74           0x1                 1
+UR75           0xffffffff          4294967295
+UR76           0xffffffff          4294967295
+UR77           0x4                 4
+UR78           0x0                 0
+UR79           0x0                 0
+URZ            0x0                 0
+UP0            0x1                 1
+UP1            0x1                 1
+UP2            0x1                 1
+UP3            0x1                 1
+UP4            0x0                 0
+UP5            0x1                 1
+UP6            0x0                 0
+UPT            0x1                 1
+RPC.LO         0x13a61940          329652544
+RPC.HI         0x7543              30019

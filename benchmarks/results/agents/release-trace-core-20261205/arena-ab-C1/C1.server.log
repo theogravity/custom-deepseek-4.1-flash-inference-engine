@@ -1,0 +1,425 @@
+2026-12-05T14:41:31.257674504Z cold plan: 4900 experts (60.8 GiB) pinned in 24 s from /plans/cold-local.json
+2026-12-05T14:42:12.823620782Z hot set: 10460 experts loaded and pinned in 42 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+2026-12-05T14:42:13.392270762Z embedding table pinned: 1.23 GiB in 0.3 s
+2026-12-05T14:42:13.392296372Z Opened checkpoint in 68.07s
+2026-12-05T14:42:16.615199705Z prefill tokens=24776 reused=0 seconds=3.222
+2026-12-05T14:42:16.701420071Z warm-up: 24776 tokens in 3.3 s, 18.0 GiB of idle transients released
+2026-12-05T14:42:16.720358379Z serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+2026-12-05T14:42:36.201704203Z TP2 prompt index active on owner 0 and peer 1
+2026-12-05T14:44:33.458562683Z [14:44:33.458254] coredump: Starting GPU coredump generation
+2026-12-05T14:44:33.458600533Z [14:44:33.458521] coredump: SM 1/188 has finished state collection
+2026-12-05T14:44:33.458603683Z [14:44:33.458526] coredump: SM 2/188 has finished state collection
+2026-12-05T14:44:33.458605943Z [14:44:33.458528] coredump: SM 3/188 has finished state collection
+2026-12-05T14:44:33.458607933Z [14:44:33.458530] coredump: SM 4/188 has finished state collection
+2026-12-05T14:44:33.458609803Z [14:44:33.458533] coredump: SM 5/188 has finished state collection
+2026-12-05T14:44:33.458616733Z [14:44:33.458535] coredump: SM 6/188 has finished state collection
+2026-12-05T14:44:33.458618593Z [14:44:33.458537] coredump: SM 7/188 has finished state collection
+2026-12-05T14:44:33.458620413Z [14:44:33.458539] coredump: SM 8/188 has finished state collection
+2026-12-05T14:44:33.458622283Z [14:44:33.458541] coredump: SM 9/188 has finished state collection
+2026-12-05T14:44:33.458624233Z [14:44:33.458543] coredump: SM 10/188 has finished state collection
+2026-12-05T14:44:33.458626053Z [14:44:33.458544] coredump: SM 11/188 has finished state collection
+2026-12-05T14:44:33.458627853Z [14:44:33.458545] coredump: SM 12/188 has finished state collection
+2026-12-05T14:44:33.458629683Z [14:44:33.458548] coredump: SM 13/188 has finished state collection
+2026-12-05T14:44:33.458631343Z [14:44:33.458550] coredump: SM 14/188 has finished state collection
+2026-12-05T14:44:33.458632973Z [14:44:33.458551] coredump: SM 15/188 has finished state collection
+2026-12-05T14:44:33.458634693Z [14:44:33.458553] coredump: SM 16/188 has finished state collection
+2026-12-05T14:44:33.458636363Z [14:44:33.458554] coredump: SM 17/188 has finished state collection
+2026-12-05T14:44:33.458637953Z [14:44:33.458556] coredump: SM 18/188 has finished state collection
+2026-12-05T14:44:33.458639563Z [14:44:33.458557] coredump: SM 19/188 has finished state collection
+2026-12-05T14:44:33.458641393Z [14:44:33.458559] coredump: SM 20/188 has finished state collection
+2026-12-05T14:44:33.458643023Z [14:44:33.458561] coredump: SM 21/188 has finished state collection
+2026-12-05T14:44:33.458644623Z [14:44:33.458563] coredump: SM 22/188 has finished state collection
+2026-12-05T14:44:33.458658683Z [14:44:33.458566] coredump: SM 23/188 has finished state collection
+2026-12-05T14:44:33.458660193Z [14:44:33.458567] coredump: SM 24/188 has finished state collection
+2026-12-05T14:44:33.458661473Z [14:44:33.458569] coredump: SM 25/188 has finished state collection
+2026-12-05T14:44:33.458662933Z [14:44:33.458571] coredump: SM 26/188 has finished state collection
+2026-12-05T14:44:33.470404404Z [14:44:33.470342] coredump: Detected an exception of type CUDBG_EXCEPTION_WARP_MMU_FAULT (30)
+2026-12-05T14:44:33.470409374Z [14:44:33.470350] coredump:   - Device: 0
+2026-12-05T14:44:33.470411064Z [14:44:33.470352] coredump:   - SM: 26
+2026-12-05T14:44:33.470412234Z [14:44:33.470353] coredump:   - Warp: 2
+2026-12-05T14:44:33.470413554Z [14:44:33.470355] coredump:   - Error PC 0x754313a5f9a0 (sparse_mla_prefill_mg_kernel)
+2026-12-05T14:44:33.471397669Z [14:44:33.471369] coredump: Stack trace (lane masks: active 0xFFFFFFFF, valid 0xFFFFFFFF):
+2026-12-05T14:44:33.471399719Z [14:44:33.471373] coredump:   #0	0x754313a5ffc0	_Z28sparse_mla_prefill_mg_kernelIL9ModelType1EL11ComputeMode1ELi32ELi64ELi2EEvPK13__nv_bfloat16PKhPKiPS2_PfPKf17PrefillColdParams
+2026-12-05T14:44:33.506219709Z [14:44:33.506110] coredump: SM 27/188 has finished state collection
+2026-12-05T14:44:33.549867405Z [14:44:33.549793] coredump: SM 28/188 has finished state collection
+2026-12-05T14:44:33.549877385Z [14:44:33.549799] coredump: SM 29/188 has finished state collection
+2026-12-05T14:44:33.549880055Z [14:44:33.549802] coredump: SM 30/188 has finished state collection
+2026-12-05T14:44:33.549882355Z [14:44:33.549804] coredump: SM 31/188 has finished state collection
+2026-12-05T14:44:33.549884495Z [14:44:33.549805] coredump: SM 32/188 has finished state collection
+2026-12-05T14:44:33.549886425Z [14:44:33.549807] coredump: SM 33/188 has finished state collection
+2026-12-05T14:44:33.549888375Z [14:44:33.549809] coredump: SM 34/188 has finished state collection
+2026-12-05T14:44:33.549890295Z [14:44:33.549810] coredump: SM 35/188 has finished state collection
+2026-12-05T14:44:33.549892255Z [14:44:33.549812] coredump: SM 36/188 has finished state collection
+2026-12-05T14:44:33.549894285Z [14:44:33.549814] coredump: SM 37/188 has finished state collection
+2026-12-05T14:44:33.549896375Z [14:44:33.549815] coredump: SM 38/188 has finished state collection
+2026-12-05T14:44:33.549898375Z [14:44:33.549817] coredump: SM 39/188 has finished state collection
+2026-12-05T14:44:33.549900295Z [14:44:33.549819] coredump: SM 40/188 has finished state collection
+2026-12-05T14:44:33.549902625Z [14:44:33.549821] coredump: SM 41/188 has finished state collection
+2026-12-05T14:44:33.549904525Z [14:44:33.549822] coredump: SM 42/188 has finished state collection
+2026-12-05T14:44:33.549906395Z [14:44:33.549824] coredump: SM 43/188 has finished state collection
+2026-12-05T14:44:33.549908485Z [14:44:33.549826] coredump: SM 44/188 has finished state collection
+2026-12-05T14:44:33.549923885Z [14:44:33.549827] coredump: SM 45/188 has finished state collection
+2026-12-05T14:44:33.549926025Z [14:44:33.549829] coredump: SM 46/188 has finished state collection
+2026-12-05T14:44:33.549927975Z [14:44:33.549831] coredump: SM 47/188 has finished state collection
+2026-12-05T14:44:33.549930025Z [14:44:33.549832] coredump: SM 48/188 has finished state collection
+2026-12-05T14:44:33.549931975Z [14:44:33.549834] coredump: SM 49/188 has finished state collection
+2026-12-05T14:44:33.549933875Z [14:44:33.549836] coredump: SM 50/188 has finished state collection
+2026-12-05T14:44:33.549936745Z [14:44:33.549837] coredump: SM 51/188 has finished state collection
+2026-12-05T14:44:33.549938685Z [14:44:33.549839] coredump: SM 52/188 has finished state collection
+2026-12-05T14:44:33.549940615Z [14:44:33.549841] coredump: SM 53/188 has finished state collection
+2026-12-05T14:44:33.549942535Z [14:44:33.549842] coredump: SM 54/188 has finished state collection
+2026-12-05T14:44:33.549944615Z [14:44:33.549844] coredump: SM 55/188 has finished state collection
+2026-12-05T14:44:33.549946475Z [14:44:33.549846] coredump: SM 56/188 has finished state collection
+2026-12-05T14:44:33.549948445Z [14:44:33.549848] coredump: SM 57/188 has finished state collection
+2026-12-05T14:44:33.549950995Z [14:44:33.549849] coredump: SM 58/188 has finished state collection
+2026-12-05T14:44:33.549952915Z [14:44:33.549851] coredump: SM 59/188 has finished state collection
+2026-12-05T14:44:33.549954905Z [14:44:33.549853] coredump: SM 60/188 has finished state collection
+2026-12-05T14:44:33.549956925Z [14:44:33.549855] coredump: SM 61/188 has finished state collection
+2026-12-05T14:44:33.549959015Z [14:44:33.549856] coredump: SM 62/188 has finished state collection
+2026-12-05T14:44:33.549960935Z [14:44:33.549858] coredump: SM 63/188 has finished state collection
+2026-12-05T14:44:33.549962835Z [14:44:33.549860] coredump: SM 64/188 has finished state collection
+2026-12-05T14:44:33.549964695Z [14:44:33.549861] coredump: SM 65/188 has finished state collection
+2026-12-05T14:44:33.549966555Z [14:44:33.549863] coredump: SM 66/188 has finished state collection
+2026-12-05T14:44:33.549968735Z [14:44:33.549865] coredump: SM 67/188 has finished state collection
+2026-12-05T14:44:33.549970716Z [14:44:33.549866] coredump: SM 68/188 has finished state collection
+2026-12-05T14:44:33.549972666Z [14:44:33.549868] coredump: SM 69/188 has finished state collection
+2026-12-05T14:44:33.549974576Z [14:44:33.549870] coredump: SM 70/188 has finished state collection
+2026-12-05T14:44:33.549976476Z [14:44:33.549871] coredump: SM 71/188 has finished state collection
+2026-12-05T14:44:33.549978456Z [14:44:33.549873] coredump: SM 72/188 has finished state collection
+2026-12-05T14:44:33.549980526Z [14:44:33.549875] coredump: SM 73/188 has finished state collection
+2026-12-05T14:44:33.549984496Z [14:44:33.549876] coredump: SM 74/188 has finished state collection
+2026-12-05T14:44:33.549986366Z [14:44:33.549878] coredump: SM 75/188 has finished state collection
+2026-12-05T14:44:33.549988256Z [14:44:33.549880] coredump: SM 76/188 has finished state collection
+2026-12-05T14:44:33.549990326Z [14:44:33.549881] coredump: SM 77/188 has finished state collection
+2026-12-05T14:44:33.549993996Z [14:44:33.549883] coredump: SM 78/188 has finished state collection
+2026-12-05T14:44:33.549996006Z [14:44:33.549885] coredump: SM 79/188 has finished state collection
+2026-12-05T14:44:33.549997916Z [14:44:33.549886] coredump: SM 80/188 has finished state collection
+2026-12-05T14:44:33.549999946Z [14:44:33.549888] coredump: SM 81/188 has finished state collection
+2026-12-05T14:44:33.550001886Z [14:44:33.549890] coredump: SM 82/188 has finished state collection
+2026-12-05T14:44:33.550003796Z [14:44:33.549891] coredump: SM 83/188 has finished state collection
+2026-12-05T14:44:33.550005696Z [14:44:33.549893] coredump: SM 84/188 has finished state collection
+2026-12-05T14:44:33.550007596Z [14:44:33.549894] coredump: SM 85/188 has finished state collection
+2026-12-05T14:44:33.550010326Z [14:44:33.549896] coredump: SM 86/188 has finished state collection
+2026-12-05T14:44:33.550012216Z [14:44:33.549898] coredump: SM 87/188 has finished state collection
+2026-12-05T14:44:33.550014426Z [14:44:33.549900] coredump: SM 88/188 has finished state collection
+2026-12-05T14:44:33.550016446Z [14:44:33.549902] coredump: SM 89/188 has finished state collection
+2026-12-05T14:44:33.550018346Z [14:44:33.549903] coredump: SM 90/188 has finished state collection
+2026-12-05T14:44:33.550020216Z [14:44:33.549905] coredump: SM 91/188 has finished state collection
+2026-12-05T14:44:33.550022166Z [14:44:33.549907] coredump: SM 92/188 has finished state collection
+2026-12-05T14:44:33.550024056Z [14:44:33.549908] coredump: SM 93/188 has finished state collection
+2026-12-05T14:44:33.550026046Z [14:44:33.549910] coredump: SM 94/188 has finished state collection
+2026-12-05T14:44:33.550027926Z [14:44:33.549912] coredump: SM 95/188 has finished state collection
+2026-12-05T14:44:33.550029766Z [14:44:33.549913] coredump: SM 96/188 has finished state collection
+2026-12-05T14:44:33.550031696Z [14:44:33.549915] coredump: SM 97/188 has finished state collection
+2026-12-05T14:44:33.550033666Z [14:44:33.549917] coredump: SM 98/188 has finished state collection
+2026-12-05T14:44:33.550035676Z [14:44:33.549919] coredump: SM 99/188 has finished state collection
+2026-12-05T14:44:33.550037606Z [14:44:33.549921] coredump: SM 100/188 has finished state collection
+2026-12-05T14:44:33.550039536Z [14:44:33.549923] coredump: SM 101/188 has finished state collection
+2026-12-05T14:44:33.550041436Z [14:44:33.549925] coredump: SM 102/188 has finished state collection
+2026-12-05T14:44:33.550043346Z [14:44:33.549927] coredump: SM 103/188 has finished state collection
+2026-12-05T14:44:33.550047176Z [14:44:33.549928] coredump: SM 104/188 has finished state collection
+2026-12-05T14:44:33.550049046Z [14:44:33.549930] coredump: SM 105/188 has finished state collection
+2026-12-05T14:44:33.550050946Z [14:44:33.549932] coredump: SM 106/188 has finished state collection
+2026-12-05T14:44:33.550052906Z [14:44:33.549934] coredump: SM 107/188 has finished state collection
+2026-12-05T14:44:33.550054916Z [14:44:33.549936] coredump: SM 108/188 has finished state collection
+2026-12-05T14:44:33.550056786Z [14:44:33.549938] coredump: SM 109/188 has finished state collection
+2026-12-05T14:44:33.550058756Z [14:44:33.549939] coredump: SM 110/188 has finished state collection
+2026-12-05T14:44:33.550060636Z [14:44:33.549941] coredump: SM 111/188 has finished state collection
+2026-12-05T14:44:33.550062536Z [14:44:33.549943] coredump: SM 112/188 has finished state collection
+2026-12-05T14:44:33.550064626Z [14:44:33.549944] coredump: SM 113/188 has finished state collection
+2026-12-05T14:44:33.550066486Z [14:44:33.549946] coredump: SM 114/188 has finished state collection
+2026-12-05T14:44:33.550068396Z [14:44:33.549948] coredump: SM 115/188 has finished state collection
+2026-12-05T14:44:33.550070256Z [14:44:33.549950] coredump: SM 116/188 has finished state collection
+2026-12-05T14:44:33.550072166Z [14:44:33.549951] coredump: SM 117/188 has finished state collection
+2026-12-05T14:44:33.550074506Z [14:44:33.549953] coredump: SM 118/188 has finished state collection
+2026-12-05T14:44:33.550076626Z [14:44:33.549955] coredump: SM 119/188 has finished state collection
+2026-12-05T14:44:33.550078976Z [14:44:33.549956] coredump: SM 120/188 has finished state collection
+2026-12-05T14:44:33.550080246Z [14:44:33.549958] coredump: SM 121/188 has finished state collection
+2026-12-05T14:44:33.550081626Z [14:44:33.549960] coredump: SM 122/188 has finished state collection
+2026-12-05T14:44:33.550083506Z [14:44:33.549961] coredump: SM 123/188 has finished state collection
+2026-12-05T14:44:33.550085276Z [14:44:33.549963] coredump: SM 124/188 has finished state collection
+2026-12-05T14:44:33.550087196Z [14:44:33.549964] coredump: SM 125/188 has finished state collection
+2026-12-05T14:44:33.550089066Z [14:44:33.549966] coredump: SM 126/188 has finished state collection
+2026-12-05T14:44:33.550091146Z [14:44:33.549968] coredump: SM 127/188 has finished state collection
+2026-12-05T14:44:33.550093076Z [14:44:33.549969] coredump: SM 128/188 has finished state collection
+2026-12-05T14:44:33.550094976Z [14:44:33.549971] coredump: SM 129/188 has finished state collection
+2026-12-05T14:44:33.550096856Z [14:44:33.549973] coredump: SM 130/188 has finished state collection
+2026-12-05T14:44:33.550098766Z [14:44:33.549974] coredump: SM 131/188 has finished state collection
+2026-12-05T14:44:33.550100826Z [14:44:33.549976] coredump: SM 132/188 has finished state collection
+2026-12-05T14:44:33.550102776Z [14:44:33.549978] coredump: SM 133/188 has finished state collection
+2026-12-05T14:44:33.550106316Z [14:44:33.549979] coredump: SM 134/188 has finished state collection
+2026-12-05T14:44:33.550108206Z [14:44:33.549981] coredump: SM 135/188 has finished state collection
+2026-12-05T14:44:33.550110296Z [14:44:33.549982] coredump: SM 136/188 has finished state collection
+2026-12-05T14:44:33.550112126Z [14:44:33.549984] coredump: SM 137/188 has finished state collection
+2026-12-05T14:44:33.550114036Z [14:44:33.549986] coredump: SM 138/188 has finished state collection
+2026-12-05T14:44:33.550115886Z [14:44:33.549987] coredump: SM 139/188 has finished state collection
+2026-12-05T14:44:33.550117796Z [14:44:33.549989] coredump: SM 140/188 has finished state collection
+2026-12-05T14:44:33.550119856Z [14:44:33.549991] coredump: SM 141/188 has finished state collection
+2026-12-05T14:44:33.550121766Z [14:44:33.549992] coredump: SM 142/188 has finished state collection
+2026-12-05T14:44:33.550123656Z [14:44:33.549994] coredump: SM 143/188 has finished state collection
+2026-12-05T14:44:33.550125556Z [14:44:33.549995] coredump: SM 144/188 has finished state collection
+2026-12-05T14:44:33.550127446Z [14:44:33.549997] coredump: SM 145/188 has finished state collection
+2026-12-05T14:44:33.550129566Z [14:44:33.549998] coredump: SM 146/188 has finished state collection
+2026-12-05T14:44:33.550131746Z [14:44:33.550000] coredump: SM 147/188 has finished state collection
+2026-12-05T14:44:33.550133666Z [14:44:33.550002] coredump: SM 148/188 has finished state collection
+2026-12-05T14:44:33.550135596Z [14:44:33.550003] coredump: SM 149/188 has finished state collection
+2026-12-05T14:44:33.550137626Z [14:44:33.550005] coredump: SM 150/188 has finished state collection
+2026-12-05T14:44:33.550139526Z [14:44:33.550007] coredump: SM 151/188 has finished state collection
+2026-12-05T14:44:33.550141626Z [14:44:33.550008] coredump: SM 152/188 has finished state collection
+2026-12-05T14:44:33.550143516Z [14:44:33.550010] coredump: SM 153/188 has finished state collection
+2026-12-05T14:44:33.550145396Z [14:44:33.550012] coredump: SM 154/188 has finished state collection
+2026-12-05T14:44:33.550147336Z [14:44:33.550013] coredump: SM 155/188 has finished state collection
+2026-12-05T14:44:33.550149236Z [14:44:33.550015] coredump: SM 156/188 has finished state collection
+2026-12-05T14:44:33.550151326Z [14:44:33.550016] coredump: SM 157/188 has finished state collection
+2026-12-05T14:44:33.550153246Z [14:44:33.550018] coredump: SM 158/188 has finished state collection
+2026-12-05T14:44:33.550155176Z [14:44:33.550019] coredump: SM 159/188 has finished state collection
+2026-12-05T14:44:33.550157796Z [14:44:33.550021] coredump: SM 160/188 has finished state collection
+2026-12-05T14:44:33.550159696Z [14:44:33.550023] coredump: SM 161/188 has finished state collection
+2026-12-05T14:44:33.550161567Z [14:44:33.550024] coredump: SM 162/188 has finished state collection
+2026-12-05T14:44:33.550165157Z [14:44:33.550026] coredump: SM 163/188 has finished state collection
+2026-12-05T14:44:33.550167027Z [14:44:33.550028] coredump: SM 164/188 has finished state collection
+2026-12-05T14:44:33.550169097Z [14:44:33.550029] coredump: SM 165/188 has finished state collection
+2026-12-05T14:44:33.550170957Z [14:44:33.550031] coredump: SM 166/188 has finished state collection
+2026-12-05T14:44:33.550172967Z [14:44:33.550032] coredump: SM 167/188 has finished state collection
+2026-12-05T14:44:33.550174987Z [14:44:33.550034] coredump: SM 168/188 has finished state collection
+2026-12-05T14:44:33.550176877Z [14:44:33.550036] coredump: SM 169/188 has finished state collection
+2026-12-05T14:44:33.550178817Z [14:44:33.550037] coredump: SM 170/188 has finished state collection
+2026-12-05T14:44:33.550180637Z [14:44:33.550039] coredump: SM 171/188 has finished state collection
+2026-12-05T14:44:33.550182627Z [14:44:33.550041] coredump: SM 172/188 has finished state collection
+2026-12-05T14:44:33.550184677Z [14:44:33.550042] coredump: SM 173/188 has finished state collection
+2026-12-05T14:44:33.550186597Z [14:44:33.550044] coredump: SM 174/188 has finished state collection
+2026-12-05T14:44:33.550188547Z [14:44:33.550045] coredump: SM 175/188 has finished state collection
+2026-12-05T14:44:33.550190467Z [14:44:33.550047] coredump: SM 176/188 has finished state collection
+2026-12-05T14:44:33.550192607Z [14:44:33.550049] coredump: SM 177/188 has finished state collection
+2026-12-05T14:44:33.550194587Z [14:44:33.550050] coredump: SM 178/188 has finished state collection
+2026-12-05T14:44:33.550196557Z [14:44:33.550052] coredump: SM 179/188 has finished state collection
+2026-12-05T14:44:33.550198467Z [14:44:33.550053] coredump: SM 180/188 has finished state collection
+2026-12-05T14:44:33.550200447Z [14:44:33.550055] coredump: SM 181/188 has finished state collection
+2026-12-05T14:44:33.550202337Z [14:44:33.550057] coredump: SM 182/188 has finished state collection
+2026-12-05T14:44:33.550204277Z [14:44:33.550058] coredump: SM 183/188 has finished state collection
+2026-12-05T14:44:33.550206427Z [14:44:33.550060] coredump: SM 184/188 has finished state collection
+2026-12-05T14:44:33.550208277Z [14:44:33.550061] coredump: SM 185/188 has finished state collection
+2026-12-05T14:44:33.550210157Z [14:44:33.550063] coredump: SM 186/188 has finished state collection
+2026-12-05T14:44:33.550211987Z [14:44:33.550064] coredump: SM 187/188 has finished state collection
+2026-12-05T14:44:33.550213917Z [14:44:33.550066] coredump: SM 188/188 has finished state collection
+2026-12-05T14:44:33.550215957Z [14:44:33.550075] coredump: Device 1/2 has finished state collection
+2026-12-05T14:44:33.550217797Z [14:44:33.550086] coredump: SM 1/188 has finished state collection
+2026-12-05T14:44:33.550219677Z [14:44:33.550088] coredump: SM 2/188 has finished state collection
+2026-12-05T14:44:33.550221497Z [14:44:33.550090] coredump: SM 3/188 has finished state collection
+2026-12-05T14:44:33.550225207Z [14:44:33.550092] coredump: SM 4/188 has finished state collection
+2026-12-05T14:44:33.550227147Z [14:44:33.550093] coredump: SM 5/188 has finished state collection
+2026-12-05T14:44:33.550228987Z [14:44:33.550095] coredump: SM 6/188 has finished state collection
+2026-12-05T14:44:33.550231587Z [14:44:33.550097] coredump: SM 7/188 has finished state collection
+2026-12-05T14:44:33.550233507Z [14:44:33.550098] coredump: SM 8/188 has finished state collection
+2026-12-05T14:44:33.550235487Z [14:44:33.550100] coredump: SM 9/188 has finished state collection
+2026-12-05T14:44:33.550237497Z [14:44:33.550102] coredump: SM 10/188 has finished state collection
+2026-12-05T14:44:33.550239377Z [14:44:33.550103] coredump: SM 11/188 has finished state collection
+2026-12-05T14:44:33.550241347Z [14:44:33.550105] coredump: SM 12/188 has finished state collection
+2026-12-05T14:44:33.550243257Z [14:44:33.550107] coredump: SM 13/188 has finished state collection
+2026-12-05T14:44:33.550245207Z [14:44:33.550108] coredump: SM 14/188 has finished state collection
+2026-12-05T14:44:33.550247277Z [14:44:33.550110] coredump: SM 15/188 has finished state collection
+2026-12-05T14:44:33.550249217Z [14:44:33.550111] coredump: SM 16/188 has finished state collection
+2026-12-05T14:44:33.550251057Z [14:44:33.550113] coredump: SM 17/188 has finished state collection
+2026-12-05T14:44:33.550253157Z [14:44:33.550114] coredump: SM 18/188 has finished state collection
+2026-12-05T14:44:33.550255027Z [14:44:33.550116] coredump: SM 19/188 has finished state collection
+2026-12-05T14:44:33.550257027Z [14:44:33.550118] coredump: SM 20/188 has finished state collection
+2026-12-05T14:44:33.550259017Z [14:44:33.550120] coredump: SM 21/188 has finished state collection
+2026-12-05T14:44:33.550260897Z [14:44:33.550121] coredump: SM 22/188 has finished state collection
+2026-12-05T14:44:33.550262797Z [14:44:33.550123] coredump: SM 23/188 has finished state collection
+2026-12-05T14:44:33.550264647Z [14:44:33.550125] coredump: SM 24/188 has finished state collection
+2026-12-05T14:44:33.550266657Z [14:44:33.550126] coredump: SM 25/188 has finished state collection
+2026-12-05T14:44:33.550268617Z [14:44:33.550128] coredump: SM 26/188 has finished state collection
+2026-12-05T14:44:33.550270447Z [14:44:33.550129] coredump: SM 27/188 has finished state collection
+2026-12-05T14:44:33.550272407Z [14:44:33.550131] coredump: SM 28/188 has finished state collection
+2026-12-05T14:44:33.550274327Z [14:44:33.550132] coredump: SM 29/188 has finished state collection
+2026-12-05T14:44:33.550276317Z [14:44:33.550134] coredump: SM 30/188 has finished state collection
+2026-12-05T14:44:33.550278387Z [14:44:33.550136] coredump: SM 31/188 has finished state collection
+2026-12-05T14:44:33.550280237Z [14:44:33.550138] coredump: SM 32/188 has finished state collection
+2026-12-05T14:44:33.550283887Z [14:44:33.550139] coredump: SM 33/188 has finished state collection
+2026-12-05T14:44:33.550285927Z [14:44:33.550141] coredump: SM 34/188 has finished state collection
+2026-12-05T14:44:33.550287917Z [14:44:33.550143] coredump: SM 35/188 has finished state collection
+2026-12-05T14:44:33.550289877Z [14:44:33.550144] coredump: SM 36/188 has finished state collection
+2026-12-05T14:44:33.550291817Z [14:44:33.550146] coredump: SM 37/188 has finished state collection
+2026-12-05T14:44:33.550293717Z [14:44:33.550148] coredump: SM 38/188 has finished state collection
+2026-12-05T14:44:33.550295637Z [14:44:33.550150] coredump: SM 39/188 has finished state collection
+2026-12-05T14:44:33.550297817Z [14:44:33.550151] coredump: SM 40/188 has finished state collection
+2026-12-05T14:44:33.550299677Z [14:44:33.550153] coredump: SM 41/188 has finished state collection
+2026-12-05T14:44:33.550301587Z [14:44:33.550155] coredump: SM 42/188 has finished state collection
+2026-12-05T14:44:33.550303767Z [14:44:33.550156] coredump: SM 43/188 has finished state collection
+2026-12-05T14:44:33.550306027Z [14:44:33.550158] coredump: SM 44/188 has finished state collection
+2026-12-05T14:44:33.550307937Z [14:44:33.550160] coredump: SM 45/188 has finished state collection
+2026-12-05T14:44:33.550309917Z [14:44:33.550163] coredump: SM 46/188 has finished state collection
+2026-12-05T14:44:33.550311877Z [14:44:33.550164] coredump: SM 47/188 has finished state collection
+2026-12-05T14:44:33.550314097Z [14:44:33.550166] coredump: SM 48/188 has finished state collection
+2026-12-05T14:44:33.550316017Z [14:44:33.550167] coredump: SM 49/188 has finished state collection
+2026-12-05T14:44:33.550317917Z [14:44:33.550169] coredump: SM 50/188 has finished state collection
+2026-12-05T14:44:33.550319797Z [14:44:33.550170] coredump: SM 51/188 has finished state collection
+2026-12-05T14:44:33.550321877Z [14:44:33.550172] coredump: SM 52/188 has finished state collection
+2026-12-05T14:44:33.550323747Z [14:44:33.550174] coredump: SM 53/188 has finished state collection
+2026-12-05T14:44:33.550325657Z [14:44:33.550175] coredump: SM 54/188 has finished state collection
+2026-12-05T14:44:33.550327567Z [14:44:33.550177] coredump: SM 55/188 has finished state collection
+2026-12-05T14:44:33.550329427Z [14:44:33.550179] coredump: SM 56/188 has finished state collection
+2026-12-05T14:44:33.550331497Z [14:44:33.550180] coredump: SM 57/188 has finished state collection
+2026-12-05T14:44:33.550333447Z [14:44:33.550182] coredump: SM 58/188 has finished state collection
+2026-12-05T14:44:33.550335377Z [14:44:33.550183] coredump: SM 59/188 has finished state collection
+2026-12-05T14:44:33.550337257Z [14:44:33.550185] coredump: SM 60/188 has finished state collection
+2026-12-05T14:44:33.550339097Z [14:44:33.550187] coredump: SM 61/188 has finished state collection
+2026-12-05T14:44:33.550341137Z [14:44:33.550190] coredump: SM 62/188 has finished state collection
+2026-12-05T14:44:33.550344777Z [14:44:33.550191] coredump: SM 63/188 has finished state collection
+2026-12-05T14:44:33.550346747Z [14:44:33.550193] coredump: SM 64/188 has finished state collection
+2026-12-05T14:44:33.550348647Z [14:44:33.550195] coredump: SM 65/188 has finished state collection
+2026-12-05T14:44:33.550350727Z [14:44:33.550196] coredump: SM 66/188 has finished state collection
+2026-12-05T14:44:33.550352597Z [14:44:33.550198] coredump: SM 67/188 has finished state collection
+2026-12-05T14:44:33.550354528Z [14:44:33.550200] coredump: SM 68/188 has finished state collection
+2026-12-05T14:44:33.550356448Z [14:44:33.550201] coredump: SM 69/188 has finished state collection
+2026-12-05T14:44:33.550358348Z [14:44:33.550203] coredump: SM 70/188 has finished state collection
+2026-12-05T14:44:33.550360378Z [14:44:33.550204] coredump: SM 71/188 has finished state collection
+2026-12-05T14:44:33.550362368Z [14:44:33.550206] coredump: SM 72/188 has finished state collection
+2026-12-05T14:44:33.550364218Z [14:44:33.550207] coredump: SM 73/188 has finished state collection
+2026-12-05T14:44:33.550366108Z [14:44:33.550209] coredump: SM 74/188 has finished state collection
+2026-12-05T14:44:33.550368018Z [14:44:33.550211] coredump: SM 75/188 has finished state collection
+2026-12-05T14:44:33.550370008Z [14:44:33.550212] coredump: SM 76/188 has finished state collection
+2026-12-05T14:44:33.550372068Z [14:44:33.550214] coredump: SM 77/188 has finished state collection
+2026-12-05T14:44:33.550374228Z [14:44:33.550215] coredump: SM 78/188 has finished state collection
+2026-12-05T14:44:33.550376758Z [14:44:33.550217] coredump: SM 79/188 has finished state collection
+2026-12-05T14:44:33.550379108Z [14:44:33.550218] coredump: SM 80/188 has finished state collection
+2026-12-05T14:44:33.550380918Z [14:44:33.550220] coredump: SM 81/188 has finished state collection
+2026-12-05T14:44:33.550382848Z [14:44:33.550222] coredump: SM 82/188 has finished state collection
+2026-12-05T14:44:33.550384778Z [14:44:33.550223] coredump: SM 83/188 has finished state collection
+2026-12-05T14:44:33.550386778Z [14:44:33.550225] coredump: SM 84/188 has finished state collection
+2026-12-05T14:44:33.550388728Z [14:44:33.550227] coredump: SM 85/188 has finished state collection
+2026-12-05T14:44:33.550390598Z [14:44:33.550229] coredump: SM 86/188 has finished state collection
+2026-12-05T14:44:33.550392438Z [14:44:33.550230] coredump: SM 87/188 has finished state collection
+2026-12-05T14:44:33.550394468Z [14:44:33.550232] coredump: SM 88/188 has finished state collection
+2026-12-05T14:44:33.550396448Z [14:44:33.550233] coredump: SM 89/188 has finished state collection
+2026-12-05T14:44:33.550398458Z [14:44:33.550235] coredump: SM 90/188 has finished state collection
+2026-12-05T14:44:33.550400338Z [14:44:33.550236] coredump: SM 91/188 has finished state collection
+2026-12-05T14:44:33.550402188Z [14:44:33.550238] coredump: SM 92/188 has finished state collection
+2026-12-05T14:44:33.550405808Z [14:44:33.550240] coredump: SM 93/188 has finished state collection
+2026-12-05T14:44:33.550407098Z [14:44:33.550241] coredump: SM 94/188 has finished state collection
+2026-12-05T14:44:33.550409258Z [14:44:33.550243] coredump: SM 95/188 has finished state collection
+2026-12-05T14:44:33.550411188Z [14:44:33.550244] coredump: SM 96/188 has finished state collection
+2026-12-05T14:44:33.550413208Z [14:44:33.550246] coredump: SM 97/188 has finished state collection
+2026-12-05T14:44:33.550415178Z [14:44:33.550248] coredump: SM 98/188 has finished state collection
+2026-12-05T14:44:33.550417078Z [14:44:33.550249] coredump: SM 99/188 has finished state collection
+2026-12-05T14:44:33.550419078Z [14:44:33.550251] coredump: SM 100/188 has finished state collection
+2026-12-05T14:44:33.550420468Z [14:44:33.550252] coredump: SM 101/188 has finished state collection
+2026-12-05T14:44:33.550421978Z [14:44:33.550254] coredump: SM 102/188 has finished state collection
+2026-12-05T14:44:33.550423278Z [14:44:33.550256] coredump: SM 103/188 has finished state collection
+2026-12-05T14:44:33.550424658Z [14:44:33.550257] coredump: SM 104/188 has finished state collection
+2026-12-05T14:44:33.550426198Z [14:44:33.550259] coredump: SM 105/188 has finished state collection
+2026-12-05T14:44:33.550427558Z [14:44:33.550260] coredump: SM 106/188 has finished state collection
+2026-12-05T14:44:33.550428958Z [14:44:33.550262] coredump: SM 107/188 has finished state collection
+2026-12-05T14:44:33.550430328Z [14:44:33.550264] coredump: SM 108/188 has finished state collection
+2026-12-05T14:44:33.550431788Z [14:44:33.550265] coredump: SM 109/188 has finished state collection
+2026-12-05T14:44:33.550432998Z [14:44:33.550267] coredump: SM 110/188 has finished state collection
+2026-12-05T14:44:33.550434398Z [14:44:33.550268] coredump: SM 111/188 has finished state collection
+2026-12-05T14:44:33.550436178Z [14:44:33.550270] coredump: SM 112/188 has finished state collection
+2026-12-05T14:44:33.550437478Z [14:44:33.550271] coredump: SM 113/188 has finished state collection
+2026-12-05T14:44:33.550438888Z [14:44:33.550273] coredump: SM 114/188 has finished state collection
+2026-12-05T14:44:33.550440148Z [14:44:33.550275] coredump: SM 115/188 has finished state collection
+2026-12-05T14:44:33.550441598Z [14:44:33.550276] coredump: SM 116/188 has finished state collection
+2026-12-05T14:44:33.550442938Z [14:44:33.550278] coredump: SM 117/188 has finished state collection
+2026-12-05T14:44:33.550444318Z [14:44:33.550279] coredump: SM 118/188 has finished state collection
+2026-12-05T14:44:33.550445598Z [14:44:33.550281] coredump: SM 119/188 has finished state collection
+2026-12-05T14:44:33.550446878Z [14:44:33.550282] coredump: SM 120/188 has finished state collection
+2026-12-05T14:44:33.550448158Z [14:44:33.550284] coredump: SM 121/188 has finished state collection
+2026-12-05T14:44:33.550450768Z [14:44:33.550286] coredump: SM 122/188 has finished state collection
+2026-12-05T14:44:33.550452828Z [14:44:33.550287] coredump: SM 123/188 has finished state collection
+2026-12-05T14:44:33.550454118Z [14:44:33.550290] coredump: SM 124/188 has finished state collection
+2026-12-05T14:44:33.550455428Z [14:44:33.550291] coredump: SM 125/188 has finished state collection
+2026-12-05T14:44:33.550456638Z [14:44:33.550293] coredump: SM 126/188 has finished state collection
+2026-12-05T14:44:33.550458018Z [14:44:33.550294] coredump: SM 127/188 has finished state collection
+2026-12-05T14:44:33.550459208Z [14:44:33.550296] coredump: SM 128/188 has finished state collection
+2026-12-05T14:44:33.550460598Z [14:44:33.550297] coredump: SM 129/188 has finished state collection
+2026-12-05T14:44:33.550461768Z [14:44:33.550299] coredump: SM 130/188 has finished state collection
+2026-12-05T14:44:33.550463178Z [14:44:33.550300] coredump: SM 131/188 has finished state collection
+2026-12-05T14:44:33.550464408Z [14:44:33.550302] coredump: SM 132/188 has finished state collection
+2026-12-05T14:44:33.550465768Z [14:44:33.550303] coredump: SM 133/188 has finished state collection
+2026-12-05T14:44:33.550466948Z [14:44:33.550305] coredump: SM 134/188 has finished state collection
+2026-12-05T14:44:33.550468358Z [14:44:33.550307] coredump: SM 135/188 has finished state collection
+2026-12-05T14:44:33.550469548Z [14:44:33.550308] coredump: SM 136/188 has finished state collection
+2026-12-05T14:44:33.550470878Z [14:44:33.550310] coredump: SM 137/188 has finished state collection
+2026-12-05T14:44:33.550472298Z [14:44:33.550312] coredump: SM 138/188 has finished state collection
+2026-12-05T14:44:33.550473508Z [14:44:33.550313] coredump: SM 139/188 has finished state collection
+2026-12-05T14:44:33.550474908Z [14:44:33.550315] coredump: SM 140/188 has finished state collection
+2026-12-05T14:44:33.550476128Z [14:44:33.550316] coredump: SM 141/188 has finished state collection
+2026-12-05T14:44:33.550477498Z [14:44:33.550318] coredump: SM 142/188 has finished state collection
+2026-12-05T14:44:33.550478688Z [14:44:33.550320] coredump: SM 143/188 has finished state collection
+2026-12-05T14:44:33.550480068Z [14:44:33.550322] coredump: SM 144/188 has finished state collection
+2026-12-05T14:44:33.550481288Z [14:44:33.550323] coredump: SM 145/188 has finished state collection
+2026-12-05T14:44:33.550482728Z [14:44:33.550325] coredump: SM 146/188 has finished state collection
+2026-12-05T14:44:33.550483908Z [14:44:33.550326] coredump: SM 147/188 has finished state collection
+2026-12-05T14:44:33.550485258Z [14:44:33.550328] coredump: SM 148/188 has finished state collection
+2026-12-05T14:44:33.550486498Z [14:44:33.550329] coredump: SM 149/188 has finished state collection
+2026-12-05T14:44:33.550487758Z [14:44:33.550331] coredump: SM 150/188 has finished state collection
+2026-12-05T14:44:33.550489118Z [14:44:33.550333] coredump: SM 151/188 has finished state collection
+2026-12-05T14:44:33.550491658Z [14:44:33.550334] coredump: SM 152/188 has finished state collection
+2026-12-05T14:44:33.550492858Z [14:44:33.550336] coredump: SM 153/188 has finished state collection
+2026-12-05T14:44:33.550494248Z [14:44:33.550337] coredump: SM 154/188 has finished state collection
+2026-12-05T14:44:33.550495458Z [14:44:33.550339] coredump: SM 155/188 has finished state collection
+2026-12-05T14:44:33.550496888Z [14:44:33.550340] coredump: SM 156/188 has finished state collection
+2026-12-05T14:44:33.550498068Z [14:44:33.550342] coredump: SM 157/188 has finished state collection
+2026-12-05T14:44:33.550499478Z [14:44:33.550344] coredump: SM 158/188 has finished state collection
+2026-12-05T14:44:33.550500678Z [14:44:33.550345] coredump: SM 159/188 has finished state collection
+2026-12-05T14:44:33.550502058Z [14:44:33.550347] coredump: SM 160/188 has finished state collection
+2026-12-05T14:44:33.550503288Z [14:44:33.550348] coredump: SM 161/188 has finished state collection
+2026-12-05T14:44:33.550504558Z [14:44:33.550350] coredump: SM 162/188 has finished state collection
+2026-12-05T14:44:33.550505878Z [14:44:33.550352] coredump: SM 163/188 has finished state collection
+2026-12-05T14:44:33.550507058Z [14:44:33.550353] coredump: SM 164/188 has finished state collection
+2026-12-05T14:44:33.550508458Z [14:44:33.550355] coredump: SM 165/188 has finished state collection
+2026-12-05T14:44:33.550509628Z [14:44:33.550356] coredump: SM 166/188 has finished state collection
+2026-12-05T14:44:33.550511028Z [14:44:33.550358] coredump: SM 167/188 has finished state collection
+2026-12-05T14:44:33.550512528Z [14:44:33.550360] coredump: SM 168/188 has finished state collection
+2026-12-05T14:44:33.550513938Z [14:44:33.550361] coredump: SM 169/188 has finished state collection
+2026-12-05T14:44:33.550515108Z [14:44:33.550363] coredump: SM 170/188 has finished state collection
+2026-12-05T14:44:33.550516478Z [14:44:33.550364] coredump: SM 171/188 has finished state collection
+2026-12-05T14:44:33.550517708Z [14:44:33.550366] coredump: SM 172/188 has finished state collection
+2026-12-05T14:44:33.550518978Z [14:44:33.550367] coredump: SM 173/188 has finished state collection
+2026-12-05T14:44:33.550520288Z [14:44:33.550369] coredump: SM 174/188 has finished state collection
+2026-12-05T14:44:33.550521478Z [14:44:33.550371] coredump: SM 175/188 has finished state collection
+2026-12-05T14:44:33.550522848Z [14:44:33.550372] coredump: SM 176/188 has finished state collection
+2026-12-05T14:44:33.550524028Z [14:44:33.550374] coredump: SM 177/188 has finished state collection
+2026-12-05T14:44:33.550525898Z [14:44:33.550375] coredump: SM 178/188 has finished state collection
+2026-12-05T14:44:33.550527128Z [14:44:33.550377] coredump: SM 179/188 has finished state collection
+2026-12-05T14:44:33.550528478Z [14:44:33.550378] coredump: SM 180/188 has finished state collection
+2026-12-05T14:44:33.550532118Z [14:44:33.550380] coredump: SM 181/188 has finished state collection
+2026-12-05T14:44:33.550534008Z [14:44:33.550382] coredump: SM 182/188 has finished state collection
+2026-12-05T14:44:33.550535968Z [14:44:33.550383] coredump: SM 183/188 has finished state collection
+2026-12-05T14:44:33.550537968Z [14:44:33.550385] coredump: SM 184/188 has finished state collection
+2026-12-05T14:44:33.550539798Z [14:44:33.550387] coredump: SM 185/188 has finished state collection
+2026-12-05T14:44:33.550541768Z [14:44:33.550388] coredump: SM 186/188 has finished state collection
+2026-12-05T14:44:33.550543658Z [14:44:33.550390] coredump: SM 187/188 has finished state collection
+2026-12-05T14:44:33.550546059Z [14:44:33.550391] coredump: SM 188/188 has finished state collection
+2026-12-05T14:44:33.550547579Z [14:44:33.550401] coredump: Device 2/2 has finished state collection
+2026-12-05T14:44:33.550549129Z [14:44:33.550522] coredump: Calculating ELF file layout
+2026-12-05T14:44:33.550896620Z [14:44:33.550881] coredump: ELF file layout calculated
+2026-12-05T14:44:33.550902120Z [14:44:33.550884] coredump: Writing ELF file to /prefix/core.theo-linux-ai.62
+2026-12-05T14:44:33.550907690Z [14:44:33.550897] coredump: Current working directory is /
+2026-12-05T14:44:33.550954881Z [14:44:33.550944] coredump: Writing out elf header
+2026-12-05T14:44:33.550959011Z [14:44:33.550949] coredump: Writing out elf tables
+2026-12-05T14:44:33.551020531Z [14:44:33.551009] coredump: Writing out metadata
+2026-12-05T14:44:33.551022241Z [14:44:33.551011] coredump: Writing out device table
+2026-12-05T14:44:33.554519569Z [14:44:33.554483] coredump: Writing out global memory (68864 bytes)
+2026-12-05T14:44:33.554934911Z [14:44:33.554918] coredump: 5%...
+2026-12-05T14:44:33.554937431Z [14:44:33.554921] coredump: 10%...
+2026-12-05T14:44:33.554938481Z [14:44:33.554922] coredump: 15%...
+2026-12-05T14:44:33.554939531Z [14:44:33.554923] coredump: 20%...
+2026-12-05T14:44:33.554940511Z [14:44:33.554925] coredump: 25%...
+2026-12-05T14:44:33.554941491Z [14:44:33.554926] coredump: 30%...
+2026-12-05T14:44:33.554942501Z [14:44:33.554927] coredump: 35%...
+2026-12-05T14:44:33.554943571Z [14:44:33.554929] coredump: 40%...
+2026-12-05T14:44:33.554944591Z [14:44:33.554930] coredump: 45%...
+2026-12-05T14:44:33.554945691Z [14:44:33.554931] coredump: 50%...
+2026-12-05T14:44:33.554947541Z [14:44:33.554932] coredump: 55%...
+2026-12-05T14:44:33.554948591Z [14:44:33.554934] coredump: 60%...
+2026-12-05T14:44:33.554949611Z [14:44:33.554935] coredump: 65%...
+2026-12-05T14:44:33.554950621Z [14:44:33.554937] coredump: 70%...
+2026-12-05T14:44:33.554951581Z [14:44:33.554939] coredump: 75%...
+2026-12-05T14:44:33.554952641Z [14:44:33.554940] coredump: 80%...
+2026-12-05T14:44:33.554955071Z [14:44:33.554941] coredump: 85%...
+2026-12-05T14:44:33.554955801Z [14:44:33.554942] coredump: 90%...
+2026-12-05T14:44:33.554956611Z [14:44:33.554944] coredump: 95%...
+2026-12-05T14:44:33.555000731Z [14:44:33.554992] coredump: 100%...
+2026-12-05T14:44:33.555005261Z [14:44:33.554997] coredump: Writing done
+2026-12-05T14:44:33.555006801Z [14:44:33.555000] coredump: All done (took 00s)

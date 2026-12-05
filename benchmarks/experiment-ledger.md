@@ -56,6 +56,41 @@ The exact R67 container and image were restored with restart count zero and heal
 
 **Allocator flags on the 404k coding fixture: lazy capacity +7% (2026-12-05).** TODO item 1 step 3, first experiments. `latest` (`dc75087`) at production settings plus `DS4_STEP_TIMING=1`, 600 W per GPU, GPU core dumps on (no `skip_abort`), fresh boot and empty prefix tier per arm. Each boot ran a cold coding prime (211.8–220.9 s), `long_decode.py` on the gap report's histories (six measured waves) and the 25k C6 check on the same boot. Order: `S0` trace, C1, RM64, RM256, C2, LAZY, PC1, C3, PC2, C4; then C5, LAZY, LAZY+PC2, C6, LAZY, LAZY+PC2, C7; then a trace boot under lazy. **Sizing** (`DS4_ALLOC_TRACE=1`): 704 fresh transient allocations per 404k step (17.6 per layer; 25k: 181), ≤ 6.0 GiB per step by count × site maximum. About 85% are ≤ 10.5 MiB; the bytes sit in the indexer selection (46 MiB), step-level scheduler (41 MiB), drafter (21 MiB) and attention projection (10.5 MiB) buffers. The estimated arena is ~0.5–1.5 GiB per GPU; peak live bytes were not measured. **Results** (coding median upstream; controls 275.2–282.1, 25k 532.1–537.4): `DS4_RECLAIM_MIN_MIB=64` 241.4 (−12 to −14%, 25k −12%) and `=256` 150.6 (−45%), because the kept transients evict experts and the drafter's step time doubles. `DS4_POOL_CLASSES=1` 276.2 (flat, 25k −3.5 to −4.1%) and `=2` 275.4 (flat, 25k −2.3%). **`DS4_LAZY_CAPACITY=1` 299.8 / 299.4 / 297.7 in three brackets over two sessions (+5.5 to +8.5% against both neighbours; 25k 558.5 / 561.1 / 564.5, +4.1 to +5.9%)**, with host forward time 80.5 → 74.2 ms per step and allocations 704 → 456 per step. `LAZY_CAPACITY=1 POOL_CLASSES=2` 296.8 / 299.6 (25k +2.4 to +3.9%). All outputs were hash-identical to the gap report's A1 (coding 42/42 per arm, 25k identical, primes byte-identical). The cost: in the 25k phase after the 404k waves, lazy arms reached 18–94 MiB free (controls 162–1,008; lazy+classes 134–446), with no extra OOM retry, error or Xid. No fault in 18 primes (Xid count 11 throughout), no core. **Lazy capacity is promotion material on throughput, pending the memory gates (400k needle, `mixed.sh`, Pi replay and cold burst, 400k essay A/B/A); lazy plus decode-only classes is the fallback.** Production unchanged. The arena is still worth building: 456 allocations per step remain, driven by the 0.75 misses per layer. [Report](reports/alloc-flags-coding-20261205.md) · [Raw runs](results/agents/alloc-flags-coding-20261205/)
 
+**Decode arena A/B on the 404k coding fixture: not promoted (2026-12-05).** TODO item 1 step 3. Image `ds4-flash-rs:decode-arena-20261205` (branch `experiment/decode-arena` at `d5617b1`, cut from `main`, which carries the unpromoted batched slot fence). The two-GPU peer-side-stream arena regression passed before any boot. Same protocol as the allocator-flag run: production settings plus `DS4_STEP_TIMING=1`, 600 W, a fresh boot and prefix tier per arm, GPU core dumps on, cold coding prime, `long_decode.py` (six measured waves), 25k C6 on the same boot, and `decode_arena` counters snapshotted per phase. Order: C (`DS4_DECODE_ARENA=0`), B1 512 MiB, C, B2 1024 MiB, B3 512 MiB + `DS4_LAZY_CAPACITY=1`, C, then `latest`. Results:
+
+- Outputs were hash-identical everywhere (coding 42/42 against A1, 25k identical), with 0 fallbacks, no OOM failure and no Xid in measured arms.
+- Controls: coding 214.0 / 206.7 / 224.6, 25k 516.2 / 525.8 / 520.1.
+- B1: coding 232.9 (+8.8 / +12.7%) but 25k **454.4 (−12 to −14%)**, with 25k expert fills per token 3.2×.
+- B2: coding 201.9 (−2 / −10%), 25k 481.6, coding fills 1.5–1.75×.
+- B3: coding 228.4 (inside the noise), 25k **576.4 (+10%)**, which lazy alone explains.
+- Every arena arm sits at its cap on both GPUs, growing and evicting ~45 buffers per 404k step (9 at 1 GiB) next to ~1,250 hits.
+- `latest` in the same session: **278.2 / 535.2**. The fence base costs −23% on coding (host draft time 17–19 ms against 7.9 per step).
+- Rejected as built; B4 not run; branch not pushed. Next: a fence-free rebuild, row-count-bucketed classes, and live-byte sizing.
+- Fault: the first control attempt (arena code off) faulted in the cold prime and wrote the first GPU core of the prompt-path Xid (next paragraph).
+
+[Report](reports/arena-ab-20261205.md) · [Raw](results/agents/arena-ab-20261205/)
+
+**First GPU core of the prompt-path Xid: a 64-head LSE stride on a 32-head workspace (2026-12-05).** The arena session's first control boot faulted 130 s into the cold coding prime (`Xid 13` MMU fault on host GPU 1 under coredump mode; count 11 → 17).
+
+- **Kernel and instruction:** `cuda-gdb` names `sparse_mla_prefill_mg_kernel<DSV4, BF16, 32, 64, 2>`, the head-parallel window attention from `native/flash_mla.cu`. The faulting instruction is the rope prefetch `LDG.E [entry + 0x1c0]` of a gathered window entry.
+- **Operand:** the index row the warps were reading held FP32 values (5.74, 6.79, 0.98, …).
+- **Cause:** `launch_heads<NUM_HEADS>` passes `stride_out_lse = 64` while `FlashWorkspace` sizes `lse` for 32 heads. The LSE of rows 128–255 therefore lands in the next slice, `swa_ids` rows 0–63, while those rows are still being read in the same launch. The workspace arithmetic in the core matches exactly.
+- **Consistency with the history:** a float read as an index lands ~550–600 GiB past the buffer, which matches the never-mapped addresses of the earlier catches. It also explains the timing sensitivity, the prompt-only and both-GPU pattern, and why lifetime fences never helped.
+- **Fix (not applied):** pass `NUM_HEADS` as the stride, then validate with a canary test and repeated cold coding primes.
+
+[Analysis](reports/release-trace-core-20261205.md#catch-on-2026-12-05-0644-pst-sparse_mla_prefill_mg_kernel-read-window-indices-that-held-lse-floats)
+
+**`DS4_LAZY_CAPACITY=1` promotion gates on `latest`: all pass (2026-12-05).** Production image (`dc75087`), production settings, 600 W, fresh boots, core dumps on. Results:
+
+- **Cold 400k needles:** 5/5.
+- **`mixed.sh`:** lazy 100k 198.0 / 201.4 / 207.4 and 400k 185.8, against controls 198.2 / 186.1 / 183.6 and 173.6, and 203.3 / 192.4 / 193.2 and 178.0. Outputs were identical to the repeat control; one control differed in stream 0, so boots of the same workload are not always identical.
+- **400k essay A/B/A:** 172.5 → **190.3** → 177.9 tok/s (mean over three waves, +7.0 to +10.3%; all waves identical to the second control). Round 35 found this flag flat on essays under an older image.
+- **Essay → 6 × 100k check:** clean (prime 48.3 s, 203.2 tok/s).
+- **Across eight boots:** no `out of memory`, `recovery=exhausted`, request error, core or Xid. The lowest free VRAM was 156 MiB (lazy essay) against 144 (control essay).
+- **Recommendation (not applied):** promote on `tp2-peer-cache-fence-20261204` by adding `DS4_LAZY_CAPACITY` (default 1) to `deploy/profiles/tp2-prefill.yml`, `"1"` to the model-cli template, and adding it to the harness `production.env`.
+
+[Report](reports/lazy-capacity-gates-20261205.md) · [Raw](results/agents/lazy-gates-20261205/)
+
 ## Round 66. Physical headroom before large plain scratch allocations (2026-12-04 UTC)
 
 At the production 1 GiB expert headroom, a 64 MiB threshold and 512 MiB pre-allocation reserve let all six Pi requests finish with matching outputs. In the cold six-client burst the Round 60 control stopped at 69.25 MiB free on GPU 2. The candidate completed all 68 requests with at least 283.25 MiB sampled free. Cold priming took 47.66 s on the candidate. The guarded control supplied no corresponding time. On matched warm prefixes, long-context decode was 214.2 / 213.3 / 213.5 tok/s and shared coding throughput was 526.09 / 523.57 / 522.57 tok/s in deployed / candidate / deployed order. All 60 outputs matched both controls. The candidate also passed half- and full-window receipt checks, six concurrent 403,994-token requests and both held-out Go tests on the live Pi edit. The release matched the 197/200 GSM8K and 159/164 HumanEval baselines but stopped on the second 100k retrieval at 255.25 MiB free on GPU 2. The remaining nine release stages did not run. Round 60 remains the production default. [Report](reports/plain-scratch-round66.md) · [Measurements](results/agents/round66-plain-scratch.json)
