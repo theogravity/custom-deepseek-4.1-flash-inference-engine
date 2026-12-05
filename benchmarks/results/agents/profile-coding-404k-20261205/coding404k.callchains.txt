@@ -1,0 +1,17 @@
+== cudaMalloc 48181 1.058 s
+   48141 1047.9 ms ds_alloc_f32
+   40 10.5 ms
+== cudaFree 48206 0.801 s
+   48160 791.8 ms ds_free
+   40 8.9 ms
+   6 0.0 ms ds_alloc_f32
+== cudaEventSynchronize 10046 0.41 s
+   1949 389.3 ms
+   7281 18.5 ms ds_pinned_h2d < ds_copy_f32
+   816 2.1 ms ds_pinned_h2d < ds4_attn_upload
+== cudaMemGetInfo 0 0.0 s
+== cudaMemcpy 8685 0.235 s
+   8442 158.9 ms ds_copy_f32
+   91 47.6 ms ds_engram_unpack
+   112 28.1 ms ds_moe_upload_parts
+   40 0.4 ms

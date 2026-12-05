@@ -1,0 +1,24 @@
+== res_acquire: 34.13 ms/step (39.9/step); API 24.08, host code 10.05
+   cudaFree                       8.50 ms/step    688.0/step
+   cudaStreamWaitEvent            4.91 ms/step   9646.0/step
+   cudaEventRecord                4.22 ms/step  10335.0/step
+   cudaMemGetInfo                 3.79 ms/step    108.8/step
+   cudaEventQuery                 1.30 ms/step    708.4/step
+   cudaLaunchKernel               0.48 ms/step    139.2/step
+   cudaEventCreateWithFlags       0.27 ms/step    689.0/step
+   cudaEventDestroy               0.22 ms/step    688.0/step
+   cudaMallocAsync                0.21 ms/step      3.8/step
+   cudaMemcpyAsync                0.16 ms/step     31.2/step
+== attention: 20.70 ms/step (39.8/step); API 16.59, host code 4.11
+   cudaMalloc                     7.16 ms/step    379.5/step
+   cudaLaunchKernel               5.68 ms/step   2452.2/step
+   cudaMemcpyPeerAsync            0.81 ms/step    159.4/step
+   cudaStreamWaitEvent            0.70 ms/step    819.3/step
+   cudaEventRecord                0.53 ms/step   1013.0/step
+   cudaMemcpyAsync                0.47 ms/step    157.9/step
+   cudaEventSynchronize           0.36 ms/step    157.9/step
+   cudaMemcpy                     0.35 ms/step     95.8/step
+   cuKernelGetName                0.22 ms/step   2452.2/step
+   cudaMemsetAsync                0.12 ms/step     33.7/step
+== res_wait: 6.79 ms/step (39.9/step); API 6.76, host code 0.03
+   cudaEventSynchronize           6.76 ms/step     39.9/step

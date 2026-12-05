@@ -1,0 +1,19 @@
+start 2026-12-05T03:24:59-08:00 image=ds4-flash-rs:latest sha256:e5e1c374e5e1028bf7222c98e370997c4a727c4da9ae252c8ac49914e94d3f1e
+xid_before=11
+0, 360.00 W, 12264 MiB
+1, 600.00 W, 20 MiB
+2, 600.00 W, 20 MiB
+CUDA_COREDUMP_FILE=/prefix/core.%h.%p
+CUDA_COREDUMP_GENERATION_FLAGS=skip_nonrelocated_elf_images,skip_global_memory,skip_shared_memory,skip_local_memory
+CUDA_COREDUMP_SHOW_PROGRESS=1
+CUDA_DEVICE_ORDER=PCI_BUS_ID
+CUDA_ENABLE_COREDUMP_ON_EXCEPTION=1
+CUDA_VISIBLE_DEVICES=0,1
+DS4_DECODE_INDEX_MMA=1
+DS4_DRAFTER=code
+DS4_NVTX=1
+DS4_STEP_TIMING=1
+prime_wall_s=221.540921475
+cores_copied=0
+xid_after=11
+end 2026-12-05T03:34:35-08:00 rc=0

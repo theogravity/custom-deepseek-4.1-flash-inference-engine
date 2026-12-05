@@ -1,0 +1,10 @@
+# Boot 2: run the engine under `nsys launch` with CUDA + NVTX tracing only: no OS-runtime trace and no
+# CUDA API backtraces (boot 1 used benchmarks/harness/nsys.yml, whose memory/sync backtraces add
+# ~15-20 us to each of the ~1,050 cudaMalloc/cudaFree calls per 404k step).
+services:
+  dsv41-flash-exl3:
+    entrypoint: ["/opt/nsys/target-linux-x64/nsys", "launch", "--session-new=ds4", "-t", "cuda,nvtx", "--cuda-graph-trace=node", "/usr/local/bin/ds4-flash-rs"]
+    volumes:
+      - ${NSYS_DIR:-/opt/nvidia/nsight-systems/2026.5.2}:/opt/nsys:ro
+      - ${DS4_BENCH_OUT}:/out
+    cap_add: [SYS_ADMIN]

@@ -1,0 +1,8 @@
+# GPU core dumps on exception (no skip_abort: the error must still reach the engine).
+services:
+  dsv41-flash-exl3:
+    environment:
+      CUDA_ENABLE_COREDUMP_ON_EXCEPTION: "1"
+      CUDA_COREDUMP_GENERATION_FLAGS: "skip_nonrelocated_elf_images,skip_global_memory,skip_shared_memory,skip_local_memory"
+      CUDA_COREDUMP_FILE: "/prefix/core.%h.%p"
+      CUDA_COREDUMP_SHOW_PROGRESS: "1"

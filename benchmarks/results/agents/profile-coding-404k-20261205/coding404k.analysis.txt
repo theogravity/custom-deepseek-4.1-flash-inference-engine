@@ -1,0 +1,124 @@
+### nsys_busy
+GPU 1 kernels busy 0.309
+GPU 0 kernels busy 0.275
+either GPU busy 0.450
+either GPU or a copy busy 0.512 (span 6.08 s)
+### nsys_gap_api
+gap time both GPUs 8.433234444
+3.191 cudaFree
+1.206 (launched early: device dependency)
+0.746 cudaStreamWaitEvent
+0.643 (host code, no CUDA call)
+0.618 cudaEventRecord
+0.567 (launch-to-start latency)
+0.544 cudaMalloc
+0.277 cudaMemGetInfo
+0.228 cudaLaunchKernel
+0.19 cudaEventQuery
+0.177 cudaMemcpy
+0.066 cudaEventSynchronize
+0.056 cudaMemcpyAsync
+0.033 cudaEventCreateWithFlags
+32.4 ms 66 memcpy kind 1 bytes 13271040
+18.1 ms 800 memcpy kind 2 bytes 28
+4.1 ms 1156 memcpy kind 8 bytes 40960
+3.9 ms 964 memcpy kind 8 bytes 163840
+2.4 ms 458 memcpy kind 8 bytes 3619840
+2.2 ms 539 memcpy kind 8 bytes 143360
+1.4 ms 112 memcpy kind 1 bytes 44544
+1.3 ms 10 memcpy kind 1 bytes 3031040
+1.2 ms 128 memcpy kind 2 bytes 32
+1.1 ms 10 memcpy kind 1 bytes 2703360
+### nsys_dep_gaps
+dependency gap total 1.206465202
+49 ms C1:P2P:13315584
+46 ms K1:mx_sum
+28 ms K0:mx_sum
+25 ms C1:P2P:229376
+22 ms C0:P2P:71680
+21 ms K1:mx_project
+17 ms C1:P2P:189440
+17 ms C0:P2P:458752
+16 ms C1:P2P:204800
+15 ms C1:P2P:168960
+--
+49 ms dev1 slot_table_set -> slot_table_set after C1:P2P:13315584
+46 ms dev0 mx_sum -> prepare after K1:mx_sum
+28 ms dev1 mx_sum -> prepare after K0:mx_sum
+25 ms dev0 mx_sum -> prepare after C1:P2P:229376
+22 ms dev1 mx_sum -> interleave after C0:P2P:71680
+21 ms dev0 mx_sum -> prepare after K1:mx_project
+17 ms dev0 rotate_output -> prepare after C1:P2P:189440
+17 ms dev1 mx_sum -> interleave after C0:P2P:458752
+16 ms dev0 rotate_output -> prepare after C1:P2P:204800
+15 ms dev0 rotate_output -> prepare after C1:P2P:168960
+15 ms dev1 mx_sum -> prepare after C0:P2P:1081344
+15 ms dev0 rotate_output -> prepare after C1:P2P:199680
+14 ms dev1 rotate_output -> prepare after C0:P2P:189440
+14 ms dev0 rotate_output -> prepare after C1:P2P:194560
+13 ms dev1 rotate_output -> prepare after C0:P2P:168960
+### nsys_gaps
+cudaMemGetInfo_v3020 5715 0.199590112
+cudaMalloc_v3020 48354 1.056509032
+cudaFree_v3020 48398 0.799771681
+cudaEventSynchronize_v3020 10074 0.410790842
+cudaLaunchKernel_v7000 229195 0.546855512
+route_topk (1818,)
+dev 0 busy 0.275 gaps>20us 4.34 of 6.08
+   1912.3 ms mx_sum -> build_decode_descriptors_fast
+   950.0 ms mx_sum -> prepare
+   604.1 ms mx_sum -> slot_table_set
+   199.9 ms rotate_output -> prepare
+   172.5 ms build_decode_descriptors_fast -> rotate_input
+   142.7 ms rotate_output -> scatter_peer
+   109.3 ms mx_sum -> interleave
+   67.4 ms mx_sum -> gather_embed
+   43.5 ms slot_table_set -> slot_table_set
+   27.5 ms expand -> prepare
+   24.8 ms mix_update -> stable_dot
+   23.8 ms transform_heads -> index_ids
+dev 1 busy 0.309 gaps>20us 4.1 of 6.08
+   1519.5 ms mx_sum -> build_decode_descriptors_fast
+   1210.0 ms mx_sum -> slot_table_set
+   521.6 ms mx_sum -> prepare
+   186.6 ms slot_table_set -> slot_table_set
+   169.1 ms mx_sum -> interleave
+   144.1 ms rotate_output -> prepare
+   108.6 ms rotate_output -> scatter_peer
+   44.0 ms build_decode_descriptors_fast -> rotate_input
+   40.7 ms transform_heads -> index_ids
+   25.4 ms rotate_output -> stable_dot
+   22.1 ms normalize_rows -> prepare
+   17.6 ms confidence -> prepare
+### callchains
+== cudaMalloc_v3020 0 0.0 s
+== cudaFree_v3020 0 0.0 s
+== cudaEventSynchronize_v3020 0 0.0 s
+== cudaMemGetInfo_v3020 0 0.0 s
+== cudaMemcpy_v3020 0 0.0 s
+### nsys_gap_api (rerun after the duplicate-row fix; the copy above double-counted backtraced calls)
+gap time both GPUs 8.433234444
+2.48 (host code, no CUDA call)
+1.603 cudaFree
+1.206 (launched early: device dependency)
+0.723 cudaStreamWaitEvent
+0.618 cudaEventRecord
+0.567 (launch-to-start latency)
+0.277 cudaMemGetInfo
+0.273 cudaMalloc
+0.228 cudaLaunchKernel
+0.19 cudaEventQuery
+0.088 cudaMemcpy
+0.033 cudaEventSynchronize
+0.033 cudaEventCreateWithFlags
+0.032 cudaEventDestroy
+32.4 ms 66 memcpy kind 1 bytes 13271040
+18.1 ms 800 memcpy kind 2 bytes 28
+4.1 ms 1156 memcpy kind 8 bytes 40960
+3.9 ms 964 memcpy kind 8 bytes 163840
+2.4 ms 458 memcpy kind 8 bytes 3619840
+2.2 ms 545 memcpy kind 8 bytes 143360
+1.4 ms 112 memcpy kind 1 bytes 44544
+1.3 ms 10 memcpy kind 1 bytes 3031040
+1.2 ms 128 memcpy kind 2 bytes 32
+1.1 ms 10 memcpy kind 1 bytes 2703360

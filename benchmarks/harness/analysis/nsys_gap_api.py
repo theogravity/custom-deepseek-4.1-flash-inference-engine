@@ -5,7 +5,15 @@ cross-device dependency (next kernel already launched). Then details synchronous
 import sqlite3, collections, sys, bisect
 db=sqlite3.connect(sys.argv[1])
 names=dict(db.execute("select id,value from StringIds"))
-rt=db.execute("select start,end,nameId,correlationId,globalTid from CUPTI_ACTIVITY_KIND_RUNTIME").fetchall()
+def dedupe(rows, corr=3):
+    """nsys records backtraced calls (cudabacktrace) twice: an outer row (cudaFree, with the callchain)
+    and the inner versioned row (cudaFree_v3020) with the same correlationId. Keep the outer one."""
+    best = {}
+    for r in rows:
+        c = r[corr]
+        if c not in best or (r[1] - r[0]) > (best[c][1] - best[c][0]): best[c] = r
+    return list(best.values())
+rt=dedupe(db.execute("select start,end,nameId,correlationId,globalTid from CUPTI_ACTIVITY_KIND_RUNTIME").fetchall())
 main=collections.Counter(r[4] for r in rt).most_common(1)[0][0]
 rt=[r for r in rt if r[4]==main]; rt.sort()
 launch_of={r[3]:r[0] for r in rt}
@@ -45,7 +53,7 @@ for dev in (0,1):
         i=bisect.bisect_left(starts,e0)
         while i<len(rt) and rt[i][0]<l1:
             n=names[rt[i][2]]
-            if n in ('cudaMemcpy',):
+            if n in ('cudaMemcpy','cudaMemcpy_v3020'):
                 k=kind.get(rt[i][3],('?','?'))
                 key=f'memcpy kind {k[0]} bytes {k[1]}'
                 det[key]+=rt[i][1]-rt[i][0]; cnt[key]+=1

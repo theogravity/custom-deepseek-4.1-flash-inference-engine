@@ -1,0 +1,59 @@
+### nsys_busy
+GPU 0 kernels busy 0.235
+GPU 1 kernels busy 0.277
+either GPU busy 0.435
+either GPU or a copy busy 0.507 (span 6.08 s)
+### nsys_gap_api
+gap time both GPUs 8.758115607
+2.237 (host code, no CUDA call)
+1.448 (launched early: device dependency)
+1.306 cudaFree
+0.786 cudaStreamWaitEvent
+0.759 (launch-to-start latency)
+0.676 cudaEventRecord
+0.385 cudaMemGetInfo
+0.322 cudaLaunchKernel
+0.287 cudaMalloc
+0.205 cudaEventQuery
+0.101 cudaMemcpy
+0.043 cudaMemcpyPeerAsync_v4000
+0.042 cudaEventCreateWithFlags
+0.04 cudaEventSynchronize
+28.8 ms 57 memcpy kind 1 bytes 13271040
+26.2 ms 1028 memcpy kind 2 bytes 28
+5.9 ms 1613 memcpy kind 8 bytes 20480
+4.7 ms 1448 memcpy kind 8 bytes 5120
+3.2 ms 586 memcpy kind 8 bytes 3619840
+2.9 ms 780 memcpy kind 8 bytes 40960
+2.7 ms 691 memcpy kind 8 bytes 61440
+2.6 ms 798 memcpy kind 8 bytes 10240
+2.3 ms 114 memcpy kind 1 bytes 44544
+2.1 ms 630 memcpy kind 8 bytes 15360
+### nsys_dep_gaps
+dependency gap total 1.448428563
+136 ms C1:P2P:13315584
+56 ms K1:mx_sum
+53 ms K0:mx_sum
+47 ms C1:P2P:229376
+45 ms C0:P2P:71680
+39 ms C0:P2P:458752
+29 ms C1:P2P:61440
+27 ms K0:mx_project
+24 ms C1:P2P:46080
+19 ms C1:P2P:51200
+--
+136 ms dev1 slot_table_set -> slot_table_set after C1:P2P:13315584
+56 ms dev0 mx_sum -> prepare after K1:mx_sum
+47 ms dev0 mx_sum -> prepare after C1:P2P:229376
+44 ms dev1 mx_sum -> prepare after K0:mx_sum
+30 ms dev1 mx_sum -> interleave after C0:P2P:71680
+28 ms dev0 rotate_output -> prepare after C1:P2P:61440
+27 ms dev1 mx_sum -> interleave after C0:P2P:458752
+24 ms dev0 rotate_output -> prepare after C1:P2P:46080
+21 ms dev1 mx_sum -> prepare after K0:mx_project
+19 ms dev0 rotate_output -> prepare after C1:P2P:51200
+18 ms dev1 rotate_output -> prepare after C0:P2P:61440
+17 ms dev1 rotate_output -> prepare after C0:P2P:56320
+17 ms dev1 mx_sum -> prepare after C0:P2P:393216
+16 ms dev0 rotate_output -> prepare after C1:P2P:76800
+15 ms dev1 mx_sum -> prepare after C0:P2P:360448

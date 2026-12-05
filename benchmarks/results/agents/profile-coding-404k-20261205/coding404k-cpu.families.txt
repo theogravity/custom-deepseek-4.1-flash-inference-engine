@@ -1,0 +1,141 @@
+window 6.084 s; devices [0, 1]; step kernel 'gather_embed' x50 -> 121.7 ms per step
+cross-check: route_topk_kernel/40 = 49.2, engram apply/2 = 49.5 passes
+
+== busy (kernels), share of window
+GPU 0 busy 0.297  launches 100266 (2005 per step)
+GPU 1 busy 0.333  launches 147652 (2953 per step)
+both 0.146  GPU 0 alone 0.151  GPU 1 alone 0.187  one-GPU-alone 0.338  neither 0.516  neither (counting copies) 0.451
+per step ms: both 17.7  0 alone 18.4  1 alone 22.8  neither 62.8
+
+== GPU time by kernel family: ms per step (share of window) per device, launches per step
+family                                           GPU0 ms  share n/step     GPU1 ms  share n/step   sum ms
+experts: project (expert GEMV)                     18.21  0.150     79       19.05  0.157     85    37.26
+dense: mx_project/mx_sum                            9.06  0.074    778        9.51  0.078    925    18.58
+attention: fast_* core                              2.50  0.021     79        2.69  0.022     79     5.19
+indexer: scoring                                    1.76  0.014     18        1.49  0.012     33     3.25
+experts: other MoE kernels                          1.27  0.010    171        1.32  0.011    210     2.59
+indexer: top-k/select                               0.93  0.008    174        1.41  0.012    305     2.35
+residual / hyper-connections                        0.98  0.008    340        1.26  0.010    450     2.25
+attention: q/kv prep, gathers, compressor           0.61  0.005    240        0.95  0.008    327     1.56
+attention: flash/sparse MLA                         0.00  0.000      0        0.85  0.007     18     0.85
+other: build_decode_descriptors_fast                0.37  0.003     39        0.36  0.003     39     0.73
+head / sampling / drafter                           0.00  0.000      0        0.72  0.006    102     0.72
+router (route_topk)                                 0.24  0.002     20        0.25  0.002     20     0.49
+other: DeviceTopKKernel                             0.00  0.000      3        0.32  0.003    183     0.32
+dense: TP wire/pack                                 0.06  0.001     43        0.11  0.001     83     0.17
+shared expert                                       0.06  0.000     20        0.07  0.001     23     0.12
+other: DeviceTopKHistogramKernel                    0.00  0.000      1        0.09  0.001     37     0.09
+engram                                              0.05  0.000      2        0.00  0.000      0     0.05
+other: DeviceTopKLastFilterKernel                   0.00  0.000      1        0.02  0.000     37     0.02
+top kernels (GPU ms per step, all devices):
+   GPU1 project                                    19.05 ms    84.6/step  avg   225.0 us
+   GPU0 project                                    18.21 ms    78.6/step  avg   231.6 us
+   GPU1 mx_project                                  7.35 ms   353.0/step  avg    20.8 us
+   GPU0 mx_project                                  6.89 ms   260.0/step  avg    26.5 us
+   GPU0 score_mma_keys                              1.76 ms    17.8/step  avg    99.3 us
+   GPU0 stable_dot                                  1.67 ms   129.2/step  avg    12.9 us
+   GPU1 stable_dot                                  1.55 ms   109.4/step  avg    14.2 us
+   GPU1 score_mma_keys                              1.49 ms    33.2/step  avg    45.0 us
+   GPU1 fast_qk_g                                   1.22 ms    19.7/step  avg    62.1 us
+   GPU0 fast_qk_g                                   1.13 ms    19.6/step  avg    57.5 us
+   GPU1 attend                                      0.85 ms    17.9/step  avg    47.6 us
+   GPU1 fast_pv_g                                   0.81 ms    19.7/step  avg    41.1 us
+   GPU0 fast_pv_g                                   0.75 ms    19.6/step  avg    38.1 us
+   GPU1 prepare_down                                0.74 ms    42.3/step  avg    17.6 us
+   GPU0 prepare_down                                0.73 ms    39.3/step  avg    18.6 us
+   GPU1 mx_sum                                      0.61 ms   462.4/step  avg     1.3 us
+   GPU1 expand_prepare                              0.61 ms    38.4/step  avg    15.9 us
+   GPU0 expand_prepare                              0.57 ms    36.3/step  avg    15.7 us
+   GPU1 markov_parts                                0.56 ms    41.9/step  avg    13.5 us
+   GPU1 fast_keys_g                                 0.53 ms    19.7/step  avg    26.7 us
+   GPU0 mx_sum                                      0.50 ms   389.2/step  avg     1.3 us
+   GPU0 fast_keys_g                                 0.50 ms    19.6/step  avg    25.5 us
+   GPU1 normalize_rows                              0.49 ms   111.0/step  avg     4.4 us
+   GPU1 sample_threshold                            0.47 ms    31.9/step  avg    14.9 us
+   GPU1 prepare                                     0.42 ms   362.0/step  avg     1.1 us
+
+== GPU time by NVTX range at launch (ms per step per device)
+   moe/res_launch                                               GPU0   19.39  GPU1   19.25
+   attention/attn_q                                             GPU0   10.65  GPU1   10.66
+   (no range)                                                   GPU0    3.59  GPU1    6.63
+   moe                                                          GPU0    2.08  GPU1    2.09
+   ep_groups/ep_hot                                             GPU0    0.00  GPU1    0.99
+   moe/res_acquire                                              GPU0    0.37  GPU1    0.37
+   attention/attn_q/cub::DeviceTopK::MaxKeys                    GPU0    0.01  GPU1    0.43
+   moe/res_finish                                               GPU0    0.03  GPU1    0.03
+   ep_groups                                                    GPU0    0.00  GPU1    0.01
+
+== host time in NVTX ranges on the engine thread (ms per step, count per step)
+   moe                     74.28 ms    39.2/step  avg  1893.0 us
+   res_acquire             48.17 ms    39.2/step  avg  1227.7 us
+   attention               28.53 ms    39.2/step  avg   727.0 us
+   attn_q                  28.50 ms    39.2/step  avg   726.2 us
+   res_wait                11.73 ms    39.2/step  avg   299.0 us
+   res_launch               6.69 ms    39.2/step  avg   170.7 us
+   cub::DeviceTopK::MaxKeys     1.00 ms    37.1/step  avg    26.9 us
+   ep_groups                0.76 ms     2.9/step  avg   259.7 us
+   res_finish               0.40 ms    39.2/step  avg    10.3 us
+   router_wait              0.36 ms     2.9/step  avg   122.7 us
+   routes                   0.16 ms     2.9/step  avg    54.8 us
+   ep_hot                   0.06 ms     2.9/step  avg    20.2 us
+   ep_cold                  0.00 ms     2.9/step  avg     0.3 us
+
+== copies (ms per step, count per step)
+   P2P  >=8MB  GPU1    17.88/step    4.153 ms/step  avg    232.3 us  total 894
+   P2P  <8MB   GPU1    58.16/step    2.077 ms/step  avg     35.7 us  total 2908
+   P2P  <8MB   GPU0    56.52/step    2.056 ms/step  avg     36.4 us  total 2826
+   H2D  >=8MB  GPU0     7.26/step    1.687 ms/step  avg    232.4 us  total 363
+   P2P  <1MB   GPU0   101.96/step    0.747 ms/step  avg      7.3 us  total 5098
+   P2P  <1MB   GPU1    86.94/step    0.696 ms/step  avg      8.0 us  total 4347
+   H2D  >=8MB  GPU1     1.16/step    0.507 ms/step  avg    436.9 us  total 58
+   P2P  >=8MB  GPU0     1.78/step    0.330 ms/step  avg    185.5 us  total 89
+   D2H  <8MB   GPU0     0.98/step    0.088 ms/step  avg     89.9 us  total 49
+   H2D  <8MB   GPU1     0.98/step    0.074 ms/step  avg     75.7 us  total 49
+   H2D  <64KB  GPU1    86.98/step    0.069 ms/step  avg      0.8 us  total 4349
+   H2D  <64KB  GPU0    90.20/step    0.066 ms/step  avg      0.7 us  total 4510
+   D2D  <1MB   GPU1    73.58/step    0.054 ms/step  avg      0.7 us  total 3679
+   D2D  >=8MB  GPU0     0.60/step    0.048 ms/step  avg     79.5 us  total 30
+   P2P  <64KB  GPU1    38.44/step    0.036 ms/step  avg      0.9 us  total 1922
+   D2D  >=8MB  GPU1     0.22/step    0.035 ms/step  avg    158.2 us  total 11
+   D2D  <64KB  GPU1    42.44/step    0.030 ms/step  avg      0.7 us  total 2122
+   D2H  <64KB  GPU1    40.66/step    0.025 ms/step  avg      0.6 us  total 2033
+   D2D  <8MB   GPU1    11.18/step    0.023 ms/step  avg      2.0 us  total 559
+   D2D  <64KB  GPU0    21.30/step    0.017 ms/step  avg      0.8 us  total 1065
+   P2P  <64KB  GPU0    23.24/step    0.015 ms/step  avg      0.7 us  total 1162
+   D2H  <64KB  GPU0    20.62/step    0.013 ms/step  avg      0.6 us  total 1031
+   D2D  <1MB   GPU0    13.98/step    0.011 ms/step  avg      0.8 us  total 699
+   H2D  <1MB   GPU0     1.98/step    0.007 ms/step  avg      3.7 us  total 99
+
+== CUDA API on the engine thread (ms per step, calls per step)
+   cudaMalloc                                  19.69 ms    932.6/step  avg    21.1 us
+   cudaFree                                    14.88 ms    934.3/step  avg    15.9 us
+   cudaEventSynchronize                        12.35 ms    217.6/step  avg    56.7 us
+   cudaLaunchKernel_v7000                      11.30 ms   4958.4/step  avg     2.3 us
+   cudaStreamWaitEvent_v3020                    6.85 ms  14185.9/step  avg     0.5 us
+   cudaEventRecord_v3020                        6.53 ms  16096.4/step  avg     0.4 us
+   cudaMemcpy                                   5.08 ms    186.9/step  avg    27.2 us
+   cudaMemGetInfo_v3020                         4.02 ms    122.9/step  avg    32.7 us
+   cudaMemcpyPeerAsync                          2.08 ms    364.6/step  avg     5.7 us
+   cudaEventQuery_v3020                         2.06 ms   1366.5/step  avg     1.5 us
+   cudaStreamWaitEvent                          1.29 ms    682.6/step  avg     1.9 us
+   cudaMemcpyAsync                              0.86 ms    242.7/step  avg     3.6 us
+   cuKernelGetName                              0.43 ms   4958.4/step  avg     0.1 us
+   cudaEventCreateWithFlags_v3020               0.34 ms   1009.6/step  avg     0.3 us
+
+== both GPUs idle: 62.8 ms per step (0.516 of window), engine-thread activity
+   host code (no CUDA call)                        17.23 ms/step   0.274
+   api: cudaFree                                   14.75 ms/step   0.235
+   api: cudaStreamWaitEvent                         6.33 ms/step   0.101
+   api: cudaEventRecord                             5.47 ms/step   0.087
+   launched: copy engine busy                       4.57 ms/step   0.073
+   launched: waiting (event dep / latency)          4.44 ms/step   0.071
+   api: cudaMemGetInfo                              2.28 ms/step   0.036
+   api: cudaMalloc                                  2.01 ms/step   0.032
+   api: cudaEventQuery                              1.79 ms/step   0.028
+   launch-to-start latency                          1.54 ms/step   0.025
+   api: cudaMemcpy                                  1.08 ms/step   0.017
+   api: cudaEventCreateWithFlags                    0.31 ms/step   0.005
+   api: cudaEventDestroy                            0.29 ms/step   0.005
+   api: cudaMemcpyAsync                             0.19 ms/step   0.003
+   api: cudaLaunchKernel                            0.14 ms/step   0.002
+   api: cudaMallocAsync_v11020                      0.14 ms/step   0.002

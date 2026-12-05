@@ -1,0 +1,108 @@
+### nsys_busy
+GPU 1 kernels busy 0.424
+GPU 0 kernels busy 0.375
+either GPU busy 0.586
+either GPU or a copy busy 0.657 (span 6.08 s)
+### nsys_gap_api
+gap time both GPUs 7.06310308
+1.999 (launched early: device dependency)
+1.819 (host code, no CUDA call)
+1.074 cudaFree
+0.433 (launch-to-start latency)
+0.409 cudaStreamWaitEvent
+0.376 cudaEventRecord
+0.281 cudaMemGetInfo
+0.187 cudaLaunchKernel
+0.151 cudaMalloc
+0.132 cudaEventQuery
+0.082 cudaMemcpy
+0.022 cudaMemcpyPeerAsync_v4000
+0.021 cudaEventCreateWithFlags
+0.019 cudaMemcpyAsync
+30.3 ms 1075 memcpy kind 2 bytes 28
+6.5 ms 12 memcpy kind 1 bytes 13271040
+3.0 ms 618 memcpy kind 8 bytes 3619840
+1.8 ms 534 memcpy kind 8 bytes 61440
+1.6 ms 467 memcpy kind 8 bytes 40960
+1.4 ms 16 memcpy kind 1 bytes 2048000
+1.2 ms 392 memcpy kind 8 bytes 15360
+1.2 ms 328 memcpy kind 8 bytes 81920
+1.1 ms 4 memcpy kind 1 bytes 7290880
+1.1 ms 2 memcpy kind 1 bytes 13926400
+### nsys_dep_gaps
+dependency gap total 1.999188332
+182 ms K1:mx_sum
+81 ms K0:mx_sum
+68 ms C1:P2P:229376
+36 ms C0:P2P:458752
+33 ms C0:P2P:71680
+28 ms C1:P2P:5570560
+27 ms K0:mx_project
+22 ms C1:P2P:35840
+21 ms C1:P2P:2916352
+21 ms C0:P2P:5570560
+--
+182 ms dev0 mx_sum -> prepare after K1:mx_sum
+69 ms dev1 mx_sum -> prepare after K0:mx_sum
+68 ms dev0 mx_sum -> prepare after C1:P2P:229376
+36 ms dev1 mx_sum -> interleave after C0:P2P:458752
+33 ms dev1 mx_sum -> interleave after C0:P2P:71680
+25 ms dev0 mx_sum -> prepare after C1:P2P:5570560
+22 ms dev0 mx_sum -> prepare after C1:P2P:35840
+21 ms dev0 mx_sum -> prepare after C1:P2P:2916352
+20 ms dev1 mx_sum -> prepare after C0:P2P:2916352
+18 ms dev1 mx_sum -> prepare after C0:P2P:5570560
+18 ms dev0 rotate_output -> prepare after C1:P2P:128000
+18 ms dev0 mx_sum -> prepare after K1:mx_project
+17 ms dev1 mx_sum -> prepare after K0:mx_project
+15 ms dev0 mx_sum -> prepare after C1:P2P:3833856
+15 ms dev1 rotate_output -> prepare after C0:P2P:128000
+### nsys_gaps
+cudaMemGetInfo_v3020 7920 0.214724621
+cudaMalloc_v3020 33476 0.668956243
+cudaFree_v3020 33635 0.656380216
+cudaEventSynchronize_v3020 15024 1.546158467
+cudaLaunchKernel_v7000 311832 0.682444406
+route_topk (2714,)
+dev 0 busy 0.375 gaps>20us 3.69 of 6.08
+   1460.9 ms mx_sum -> build_decode_descriptors_fast
+   1004.3 ms mx_sum -> prepare
+   229.5 ms rotate_output -> prepare
+   222.5 ms build_decode_descriptors_fast -> rotate_input
+   187.8 ms mx_sum -> interleave
+   162.1 ms rotate_output -> scatter_peer
+   145.5 ms mix_update -> stable_dot
+   120.8 ms mx_sum -> slot_table_set
+   83.4 ms mx_sum -> gather_embed
+   32.7 ms expand -> prepare
+   9.6 ms slot_table_set -> slot_table_set
+   6.5 ms normalize_rows -> prepare
+dev 1 busy 0.424 gaps>20us 3.37 of 6.08
+   1553.2 ms mx_sum -> build_decode_descriptors_fast
+   616.5 ms mx_sum -> prepare
+   336.9 ms mx_sum -> slot_table_set
+   272.1 ms mx_sum -> interleave
+   219.4 ms rotate_output -> prepare
+   146.4 ms rotate_output -> scatter_peer
+   72.8 ms build_decode_descriptors_fast -> rotate_input
+   31.3 ms rotate_output -> stable_dot
+   19.1 ms confidence -> markov_parts
+   18.0 ms finish_parts -> prepare
+   16.0 ms slot_table_set -> slot_table_set
+   14.5 ms transform_heads -> index_ids
+### nsys_kernel_shapes
+  366 shapes   57979 launches  mx_sum
+  266 shapes   42312 launches  prepare
+  240 shapes    3036 launches  scatter_peer
+  159 shapes    8365 launches  interleave
+  136 shapes   11268 launches  project
+  115 shapes   19251 launches  transform_heads
+   85 shapes    3261 launches  score_mma_keys
+   85 shapes    3261 launches  index_ids
+   80 shapes    3244 launches  materialize_rescue_ranks
+   79 shapes   16483 launches  stable_dot
+   72 shapes    2715 launches  fast_qk_g
+   72 shapes    2715 launches  fast_keys_g
+   64 shapes    6890 launches  select_tile
+   61 shapes    3244 launches  collect_above_threshold
+   60 shapes   12558 launches  normalize_rows

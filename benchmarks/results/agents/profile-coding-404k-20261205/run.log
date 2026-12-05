@@ -1,0 +1,46 @@
+2026-12-05T03:09:15-08:00 server_up
+2026-12-05T03:10:34-08:00 prime
+2026-12-05T03:14:16-08:00 coding decode
+2026-12-05T03:15:10-08:00 nsys start coding404k sample=none
+Generating '/tmp/nsys-ubuntu/nsys-report-e737.qdstrm'
+[1/1] [0%                          ] coding404k.nsys-rep[1/1] [0%                          ] coding404k.nsys-rep[1/1] [1%                          ] coding404k.nsys-rep[1/1] [2%                          ] coding404k.nsys-rep[1/1] [5%                          ] coding404k.nsys-rep[1/1] [6%                          ] coding404k.nsys-rep[1/1] [7%                          ] coding404k.nsys-rep[1/1] [8%                          ] coding404k.nsys-rep[1/1] [9%                          ] coding404k.nsys-rep[1/1] [10%                         ] coding404k.nsys-rep[1/1] [11%                         ] coding404k.nsys-rep[1/1] [12%                         ] coding404k.nsys-rep[1/1] [13%                         ] coding404k.nsys-rep[1/1] [14%                         ] coding404k.nsys-rep[1/1] [=15%                        ] coding404k.nsys-rep[1/1] [=16%                        ] coding404k.nsys-rep[1/1] [=17%                        ] coding404k.nsys-rep[1/1] [==18%                       ] coding404k.nsys-rep[1/1] [==19%                       ] coding404k.nsys-rep[1/1] [==20%                       ] coding404k.nsys-rep[1/1] [=======================93%  ] coding404k.nsys-rep[1/1] [=======================96%  ] coding404k.nsys-rep[1/1] [========================98% ] coding404k.nsys-rep[1/1] [========================100%] coding404k.nsys-rep[1/1] [========================100%] coding404k.nsys-rep
+Generated:
+	/out/coding404k.nsys-rep
+2026-12-05T03:15:30-08:00 nsys stop coding404k
+2026-12-05T03:15:48-08:00 nsys start coding404k-cpu sample=process-tree --backtrace=dwarf --cpuctxsw=process-tree --sampling-period=1000000
+WARNING: The version of the system or its configuration does not allow enabling CPU profiling:
+- CPU IP/backtrace sampling will be disabled.
+- CPU context switch tracing will be disabled.
+Try the 'nsys status --environment' command to learn more.
+
+Generating '/tmp/nsys-ubuntu/nsys-report-2622.qdstrm'
+[1/1] [0%                          ] coding404k-cpu.nsys-rep[1/1] [0%                          ] coding404k-cpu.nsys-rep[1/1] [1%                          ] coding404k-cpu.nsys-rep[1/1] [2%                          ] coding404k-cpu.nsys-rep[1/1] [5%                          ] coding404k-cpu.nsys-rep[1/1] [6%                          ] coding404k-cpu.nsys-rep[1/1] [7%                          ] coding404k-cpu.nsys-rep[1/1] [8%                          ] coding404k-cpu.nsys-rep[1/1] [9%                          ] coding404k-cpu.nsys-rep[1/1] [10%                         ] coding404k-cpu.nsys-rep[1/1] [11%                         ] coding404k-cpu.nsys-rep[1/1] [12%                         ] coding404k-cpu.nsys-rep[1/1] [13%                         ] coding404k-cpu.nsys-rep[1/1] [14%                         ] coding404k-cpu.nsys-rep[1/1] [=15%                        ] coding404k-cpu.nsys-rep[1/1] [=16%                        ] coding404k-cpu.nsys-rep[1/1] [=17%                        ] coding404k-cpu.nsys-rep[1/1] [==18%                       ] coding404k-cpu.nsys-rep[1/1] [==19%                       ] coding404k-cpu.nsys-rep[1/1] [==20%                       ] coding404k-cpu.nsys-rep[1/1] [======================90%   ] coding404k-cpu.nsys-rep[1/1] [=======================96%  ] coding404k-cpu.nsys-rep[1/1] [========================98% ] coding404k-cpu.nsys-rep[1/1] [========================100%] coding404k-cpu.nsys-rep[1/1] [========================100%] coding404k-cpu.nsys-rep
+Generated:
+	/out/coding404k-cpu.nsys-rep
+2026-12-05T03:16:09-08:00 nsys stop coding404k-cpu
+2026-12-05T03:16:39-08:00 25k c6
+2026-12-05T03:17:33-08:00 nsys start c6-25k sample=none
+Generating '/tmp/nsys-ubuntu/nsys-report-3034.qdstrm'
+[1/1] [0%                          ] c6-25k.nsys-rep[1/1] [0%                          ] c6-25k.nsys-rep[1/1] [1%                          ] c6-25k.nsys-rep[1/1] [2%                          ] c6-25k.nsys-rep[1/1] [5%                          ] c6-25k.nsys-rep[1/1] [6%                          ] c6-25k.nsys-rep[1/1] [7%                          ] c6-25k.nsys-rep[1/1] [8%                          ] c6-25k.nsys-rep[1/1] [9%                          ] c6-25k.nsys-rep[1/1] [10%                         ] c6-25k.nsys-rep[1/1] [11%                         ] c6-25k.nsys-rep[1/1] [12%                         ] c6-25k.nsys-rep[1/1] [13%                         ] c6-25k.nsys-rep[1/1] [14%                         ] c6-25k.nsys-rep[1/1] [=15%                        ] c6-25k.nsys-rep[1/1] [=16%                        ] c6-25k.nsys-rep[1/1] [=17%                        ] c6-25k.nsys-rep[1/1] [==18%                       ] c6-25k.nsys-rep[1/1] [==19%                       ] c6-25k.nsys-rep[1/1] [==20%                       ] c6-25k.nsys-rep[1/1] [=====================89%    ] c6-25k.nsys-rep[1/1] [=======================96%  ] c6-25k.nsys-rep[1/1] [========================98% ] c6-25k.nsys-rep[1/1] [========================100%] c6-25k.nsys-rep[1/1] [========================100%] c6-25k.nsys-rep
+Generated:
+	/out/c6-25k.nsys-rep
+2026-12-05T03:17:50-08:00 nsys stop c6-25k
+2026-12-05T03:18:10-08:00 nsys start c6-25k-cpu sample=process-tree --backtrace=dwarf --cpuctxsw=process-tree --sampling-period=1000000
+WARNING: The version of the system or its configuration does not allow enabling CPU profiling:
+- CPU IP/backtrace sampling will be disabled.
+- CPU context switch tracing will be disabled.
+Try the 'nsys status --environment' command to learn more.
+
+Generating '/tmp/nsys-ubuntu/nsys-report-6814.qdstrm'
+[1/1] [0%                          ] c6-25k-cpu.nsys-rep[1/1] [0%                          ] c6-25k-cpu.nsys-rep[1/1] [1%                          ] c6-25k-cpu.nsys-rep[1/1] [2%                          ] c6-25k-cpu.nsys-rep[1/1] [5%                          ] c6-25k-cpu.nsys-rep[1/1] [6%                          ] c6-25k-cpu.nsys-rep[1/1] [7%                          ] c6-25k-cpu.nsys-rep[1/1] [8%                          ] c6-25k-cpu.nsys-rep[1/1] [9%                          ] c6-25k-cpu.nsys-rep[1/1] [10%                         ] c6-25k-cpu.nsys-rep[1/1] [11%                         ] c6-25k-cpu.nsys-rep[1/1] [12%                         ] c6-25k-cpu.nsys-rep[1/1] [13%                         ] c6-25k-cpu.nsys-rep[1/1] [14%                         ] c6-25k-cpu.nsys-rep[1/1] [=15%                        ] c6-25k-cpu.nsys-rep[1/1] [=16%                        ] c6-25k-cpu.nsys-rep[1/1] [=17%                        ] c6-25k-cpu.nsys-rep[1/1] [==18%                       ] c6-25k-cpu.nsys-rep[1/1] [==19%                       ] c6-25k-cpu.nsys-rep[1/1] [==20%                       ] c6-25k-cpu.nsys-rep[1/1] [======================91%   ] c6-25k-cpu.nsys-rep[1/1] [=======================96%  ] c6-25k-cpu.nsys-rep[1/1] [========================98% ] c6-25k-cpu.nsys-rep[1/1] [========================100%] c6-25k-cpu.nsys-rep[1/1] [========================100%] c6-25k-cpu.nsys-rep
+Generated:
+	/out/c6-25k-cpu.nsys-rep
+2026-12-05T03:18:28-08:00 nsys stop c6-25k-cpu
+2026-12-05T03:18:46-08:00 essay
+2026-12-05T03:23:05-08:00 nsys start essay404k sample=none
+Generating '/tmp/nsys-ubuntu/nsys-report-3277.qdstrm'
+[1/1] [0%                          ] essay404k.nsys-rep[1/1] [0%                          ] essay404k.nsys-rep[1/1] [1%                          ] essay404k.nsys-rep[1/1] [2%                          ] essay404k.nsys-rep[1/1] [5%                          ] essay404k.nsys-rep[1/1] [6%                          ] essay404k.nsys-rep[1/1] [7%                          ] essay404k.nsys-rep[1/1] [8%                          ] essay404k.nsys-rep[1/1] [9%                          ] essay404k.nsys-rep[1/1] [10%                         ] essay404k.nsys-rep[1/1] [11%                         ] essay404k.nsys-rep[1/1] [12%                         ] essay404k.nsys-rep[1/1] [13%                         ] essay404k.nsys-rep[1/1] [14%                         ] essay404k.nsys-rep[1/1] [=15%                        ] essay404k.nsys-rep[1/1] [=16%                        ] essay404k.nsys-rep[1/1] [=17%                        ] essay404k.nsys-rep[1/1] [==18%                       ] essay404k.nsys-rep[1/1] [==19%                       ] essay404k.nsys-rep[1/1] [==20%                       ] essay404k.nsys-rep[1/1] [======================91%   ] essay404k.nsys-rep[1/1] [=======================96%  ] essay404k.nsys-rep[1/1] [========================98% ] essay404k.nsys-rep[1/1] [========================100%] essay404k.nsys-rep[1/1] [========================100%] essay404k.nsys-rep
+Generated:
+	/out/essay404k.nsys-rep
+2026-12-05T03:23:25-08:00 nsys stop essay404k
+2026-12-05T03:24:14-08:00 done
