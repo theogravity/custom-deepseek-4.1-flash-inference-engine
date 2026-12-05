@@ -50,26 +50,27 @@ pub(crate) fn spec_k() -> Result<usize> {
 
 /// Decode warm-up shape (`DS4_WARMUP_DECODE`): tokens the single boot
 /// request decodes with the drafter, the forced lookup-shaped verification
-/// widths that follow, the concurrent wave sizes (clamped to `DS4_MAX_SEQS`),
-/// their prompt length and the tokens each wave session decodes.
+/// widths that follow (each capped at `DS4_LOOKUP_K`), the concurrent wave
+/// (6 sessions, of which 4 run longer, clamped to `DS4_MAX_SEQS`), its prompt
+/// length (above the indexer's top-512 threshold of both compression ratios
+/// with margin), the tokens per wave session and the step cap of each loop.
 const WARMUP_SINGLE_TOKENS: usize = 16;
 const WARMUP_LOOKUP_WIDTHS: [usize; 3] = [16, 64, 128];
 /// Room for the drafter rounds plus every forced width at full length.
 const WARMUP_SINGLE_LIMIT: usize = 256;
-const WARMUP_WAVES: [usize; 2] = [4, 6];
-const WARMUP_CONCURRENT_PROMPT: usize = 2048;
+const WARMUP_WAVE_SESSIONS: usize = 6;
+const WARMUP_WAVE_LONG: usize = 4;
+const WARMUP_CONCURRENT_PROMPT: usize = 2304;
 const WARMUP_WAVE_TOKENS: usize = 8;
+const WARMUP_MAX_STEPS: usize = 64;
 
-/// Concurrent warm-up wave sizes under the resident limit (`DS4_MAX_SEQS`):
-/// each size clamped to the limit, no single-session or repeated waves.
-fn warm_up_waves(max_seqs: usize) -> Vec<usize> {
-    let mut waves: Vec<usize> = WARMUP_WAVES
-        .iter()
-        .map(|&n| n.min(max_seqs))
-        .filter(|&n| n > 1)
-        .collect();
-    waves.dedup();
-    waves
+/// The concurrent warm-up wave under the resident limit (`DS4_MAX_SEQS`):
+/// `(sessions, long)`. The `sessions - long` short sessions finish after
+/// ~`WARMUP_WAVE_TOKENS` tokens, so the batch shrinks from `sessions` to
+/// `long` rows on its own. `None` when only one session fits.
+fn warm_up_wave(max_seqs: usize) -> Option<(usize, usize)> {
+    let sessions = WARMUP_WAVE_SESSIONS.min(max_seqs);
+    (sessions > 1).then(|| (sessions, WARMUP_WAVE_LONG.min(sessions)))
 }
 
 /// Deterministic synthetic token IDs for the boot warm-up (xorshift32).
@@ -617,8 +618,9 @@ impl Model {
     /// first-use cost of the prompt kernels (~1 s at 60k). With
     /// `DS4_WARMUP_DECODE=1` (the default under `DS4_WARMUP`) the same request
     /// keeps the drafter on and decodes ~16 tokens, then forces three wide
-    /// lookup-shaped verifications, and two short waves of 4 and 6 concurrent
-    /// sessions (clamped to `max_seqs`) decode ~8 tokens each. Every warm-up
+    /// lookup-shaped verifications, and one wave of 6 concurrent sessions
+    /// (clamped to `max_seqs`) decodes until two of them finish and the batch
+    /// shrinks to 4. Every warm-up
     /// prompt bypasses the prefix store and every session is dropped before
     /// serving. Decode warm-up failures are logged and non-fatal unless the
     /// CUDA context is left unusable. See docs/decode-warmup-2026-12-05.md.
@@ -639,30 +641,41 @@ impl Model {
             self.warm_up_prompt_and_decode(ids)
         } else {
             // Two tokens: a one-token request takes a much slower prefill path (19 s).
-            self.generate(&ids, 2, 0., |_| true).map(|_| ())
+            self.generate(&ids, 2, 0., |_| true).map(|_| true)
         };
         let result = match result {
-            Ok(()) if decode => {
-                let multi_started = std::time::Instant::now();
-                let assigned = self.homes_assigned;
-                let multi = self.warm_up_concurrent_decode(max_seqs);
-                // Under `DS4_HOMES=2` keep the first real request on the same
-                // home as with the prompt-only warm-up.
-                self.homes_assigned = assigned;
-                match multi {
-                    Ok(summary) => eprintln!(
-                        "warm-up decode: {summary} in {:.1} s",
-                        multi_started.elapsed().as_secs_f64()
-                    ),
-                    Err(error) => {
-                        eprintln!("warm-up decode failed (continuing without it): {error:#}")
+            Ok(single_ok) if decode => {
+                if single_ok {
+                    let assigned = self.homes_assigned;
+                    let multi = self.warm_up_concurrent_decode(max_seqs);
+                    // Under `DS4_HOMES=2` keep the first real request on the
+                    // same home as with the prompt-only warm-up.
+                    self.homes_assigned = assigned;
+                    match multi {
+                        Ok(Some(summary)) => eprintln!("warm-up decode: {summary}"),
+                        Ok(None) => eprintln!(
+                            "warm-up decode: no concurrent wave (DS4_MAX_SEQS={max_seqs})"
+                        ),
+                        Err(error) => eprintln!(
+                            "warm-up concurrent decode failed (continuing without it): {error:#}"
+                        ),
                     }
+                } else {
+                    eprintln!("warm-up decode: concurrent wave skipped after the single-client failure");
                 }
-                self.rt.debug_sync_force("decode warm-up").context(
-                    "the CUDA context is unusable after the decode warm-up",
-                )
+                let fault = self.gpu_fault.clone();
+                self.rt
+                    .debug_sync_force("decode warm-up")
+                    .and_then(|()| match fault {
+                        Some(fault) => Err(anyhow::anyhow!("engine marked unavailable: {fault}")),
+                        None => Ok(()),
+                    })
+                    .context(
+                        "the CUDA context is unusable after the decode warm-up \
+                         (set DS4_WARMUP_DECODE=0 to boot with the prompt-only warm-up)",
+                    )
             }
-            other => other,
+            other => other.map(|_| ()),
         };
         self.warming = false;
         // Leave no warm-up trace in state a request or the metrics read.
@@ -692,31 +705,38 @@ impl Model {
 
     /// The boot prompt with the drafter on (a limit above two), then a short
     /// single-client decode. Prompt failures are fatal as before; decode
-    /// failures are logged and the session is dropped.
-    fn warm_up_prompt_and_decode(&mut self, ids: Vec<u32>) -> Result<()> {
+    /// failures are logged, the session is dropped and `Ok(false)` tells the
+    /// caller to skip the concurrent wave.
+    fn warm_up_prompt_and_decode(&mut self, ids: Vec<u32>) -> Result<bool> {
         let mut session = self.start_request(ids, WARMUP_SINGLE_LIMIT, 0.)?;
         while session.is_prefill() {
             self.step_batch(&mut [&mut session]).pop().unwrap()?;
         }
         let started = std::time::Instant::now();
         match self.warm_up_single_decode(&mut session) {
-            Ok(steps) => eprintln!(
-                "warm-up decode: 1 session at {} tokens, {} tokens in {steps} steps, {:.2} s",
-                session.prompt_len,
-                session.emitted,
-                started.elapsed().as_secs_f64()
-            ),
+            Ok(steps) => {
+                eprintln!(
+                    "warm-up decode: 1 session at {} tokens, {} tokens in {steps} steps, {:.2} s",
+                    session.prompt_len,
+                    session.emitted,
+                    started.elapsed().as_secs_f64()
+                );
+                Ok(true)
+            }
             Err(error) => {
-                eprintln!("warm-up single-client decode failed (continuing without it): {error:#}")
+                eprintln!("warm-up single-client decode failed (continuing without it): {error:#}");
+                Ok(false)
             }
         }
-        Ok(())
     }
 
     fn warm_up_single_decode(&mut self, session: &mut Session) -> Result<usize> {
         let mut steps = 0;
         // Drafter (or prompt lookup) rounds with verification rows 1..=k+1.
-        while !session.finished && session.emitted <= WARMUP_SINGLE_TOKENS && steps < 64 {
+        while !session.finished
+            && session.emitted <= WARMUP_SINGLE_TOKENS
+            && steps < WARMUP_MAX_STEPS
+        {
             self.step_batch(&mut [&mut *session]).pop().unwrap()?;
             steps += 1;
         }
@@ -741,52 +761,53 @@ impl Model {
         Ok(steps)
     }
 
-    /// Waves of 4 and 6 concurrent sessions (at most `max_seqs`): one joint
-    /// prompt step, one forced 16-token lookup verification on every
-    /// session (when prompt lookup is on), then drafter rounds until each
-    /// session emitted ~8 tokens.
-    fn warm_up_concurrent_decode(&mut self, max_seqs: usize) -> Result<String> {
+    /// One wave of 6 concurrent sessions (at most `max_seqs`): one joint
+    /// prompt step, one forced lookup verification on every session (16
+    /// tokens on the long sessions, 8 on the short ones; none without prompt
+    /// lookup), then drafter rounds. The short sessions reach their limit
+    /// after ~8 tokens and the batch continues with 4 rows for ~8 more, so
+    /// both the 6- and the 4-session shapes run with six prompts. `None` when
+    /// `max_seqs` leaves no room for a wave.
+    fn warm_up_concurrent_decode(&mut self, max_seqs: usize) -> Result<Option<String>> {
         let prompt = WARMUP_CONCURRENT_PROMPT.min(self.max_ctx.saturating_sub(64));
-        let waves = warm_up_waves(max_seqs);
-        if waves.is_empty() || prompt <= 256 {
-            return Ok("no concurrent waves".into());
-        }
-        let mut summary = Vec::new();
-        for n in waves {
-            let started = std::time::Instant::now();
-            let mut sessions = (0..n)
-                .map(|i| {
-                    let ids = warm_up_tokens(0x2545_f491 ^ ((n * 8 + i) as u32), prompt);
-                    self.start_request(ids, 2 * WARMUP_WAVE_TOKENS + 16, 0.)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let (mut steps, mut forced) = (0, false);
-            while steps < 64
-                && sessions
-                    .iter()
-                    .any(|s| !s.finished && s.emitted <= WARMUP_WAVE_TOKENS)
-            {
-                if !forced && sessions.iter().all(|s| s.finished || !s.is_prefill()) {
-                    let width = WARMUP_LOOKUP_WIDTHS[0].min(self.lookup.max_width());
-                    for (i, s) in sessions.iter_mut().enumerate() {
-                        s.warm_proposal = warm_up_tokens(0x68e3_1da4 ^ i as u32, width);
-                    }
-                    forced = true;
+        let Some((n, long)) = warm_up_wave(max_seqs).filter(|_| prompt > 256) else {
+            return Ok(None);
+        };
+        let started = std::time::Instant::now();
+        // Limits: the anchor from the prompt step, the forced block's anchor
+        // and WARMUP_WAVE_TOKENS more; long sessions decode as many again.
+        let short_limit = 2 + WARMUP_WAVE_TOKENS;
+        let long_limit = short_limit + WARMUP_WAVE_TOKENS;
+        let mut sessions = (0..n)
+            .map(|i| {
+                let ids = warm_up_tokens(0x2545_f491 ^ ((n * 8 + i) as u32), prompt);
+                self.start_request(ids, if i < long { long_limit } else { short_limit }, 0.)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let (mut steps, mut forced, mut widest) = (0, false, 0);
+        while steps < WARMUP_MAX_STEPS && sessions.iter().any(|s| !s.finished) {
+            if !forced && sessions.iter().all(|s| s.finished || !s.is_prefill()) {
+                // `step_batch` trims each block to the session's remaining limit.
+                let width = WARMUP_LOOKUP_WIDTHS[0].min(self.lookup.max_width());
+                for (i, s) in sessions.iter_mut().enumerate() {
+                    s.warm_proposal = warm_up_tokens(0x68e3_1da4 ^ i as u32, width);
                 }
-                let mut live: Vec<&mut Session> =
-                    sessions.iter_mut().filter(|s| !s.finished).collect();
-                for result in self.step_batch(&mut live) {
-                    result?;
-                }
-                steps += 1;
+                forced = true;
             }
-            let tokens = sessions.iter().map(|s| s.emitted).sum::<usize>();
-            summary.push(format!(
-                "{n} sessions at {prompt} tokens, {tokens} tokens in {steps} steps, {:.2} s",
-                started.elapsed().as_secs_f64()
-            ));
+            let mut live: Vec<&mut Session> =
+                sessions.iter_mut().filter(|s| !s.finished).collect();
+            widest = widest.max(live.len());
+            for result in self.step_batch(&mut live) {
+                result?;
+            }
+            steps += 1;
         }
-        Ok(summary.join("; "))
+        let tokens = sessions.iter().map(|s| s.emitted).sum::<usize>();
+        Ok(Some(format!(
+            "{n} sessions ({long} long) at {prompt} tokens, up to {widest} per step, \
+             {tokens} tokens in {steps} steps, {:.2} s",
+            started.elapsed().as_secs_f64()
+        )))
     }
     pub fn generate(
         &mut self,
@@ -1923,12 +1944,13 @@ mod tests {
     }
 
     #[test]
-    fn decode_warm_up_waves_respect_the_resident_limit() {
-        assert_eq!(warm_up_waves(6), [4, 6]);
-        assert_eq!(warm_up_waves(5), [4, 5]);
-        assert_eq!(warm_up_waves(4), [4]);
-        assert_eq!(warm_up_waves(2), [2]);
-        assert!(warm_up_waves(1).is_empty());
+    fn decode_warm_up_wave_respects_the_resident_limit() {
+        assert_eq!(warm_up_wave(6), Some((6, 4)));
+        assert_eq!(warm_up_wave(5), Some((5, 4)));
+        assert_eq!(warm_up_wave(4), Some((4, 4)));
+        assert_eq!(warm_up_wave(3), Some((3, 3)));
+        assert_eq!(warm_up_wave(2), Some((2, 2)));
+        assert_eq!(warm_up_wave(1), None);
     }
 
     #[test]
