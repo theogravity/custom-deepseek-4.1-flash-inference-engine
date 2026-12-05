@@ -1,0 +1,174 @@
+name: models
+services:
+  dsv41-flash-rust:
+    image: ds4-flash-rs:release-trace-native-20261205
+    container_name: ds4-trace-test
+    init: true
+    restart: "no"
+    stop_grace_period: 4m
+    network_mode: host
+    user: "1000:1000"
+    labels:
+      io.dsv41.engine: rust-cuda
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set the LiteLLM master key}
+      DS4_MAX_SEQS: "6"
+      DS4_MIXED_PREFILL_TURNS: "1"
+      DS4_MAX_LIVE_SEQS: "32"
+      DS4_SWAP_QUANTUM_STEPS: "32"
+      DS4_SWAP_RAM_MIB: "49152"
+      DS4_SWAP_DISK_MIB: "131072"
+      DS4_SWAP_DIR: /prefix/live
+      DS4_TIMING_RESTORES: "0"
+      DS4_DRAFTER: code
+      DS4_BATCH_DRAFT: "1"
+      DS4_CONFIDENCE_THRESHOLD: "0.4"
+      DS4_CONFIDENCE_BATCH_DELTA: "0.1"
+      DS4_PROMPT_LOOKUP: "1"
+      DS4_OUTPUT_LOOKUP: repeated
+      DS4_ADAPTIVE_LOOKUP: "1"
+      DS4_LOOKUP_K: "128"
+      DS4_OVERLAP_PREFILL_ENGRAM: "1"
+      DS4_VERIFY_MX_TILES: "4"
+      DS4_PREFILL_DECODER_PRUNE: "1"
+      DS4_RECIPE_PREFILL: "1"
+      DS4_GPU_ROUTER_FULL: "1"
+      DS4_HALF_STAGE: "1"
+      DS4_PROMPT_GROUPS: "4"
+      DS4_XFER_COLLECT: "1"
+      DS4_GPU_EMBED: "1"
+      DS4_FUSE_RESIDUAL: "1"
+      DS4_GROUP_ATTN: "1"
+      DS4_GROUP_ROT: "1"
+      DS4_GROUP_WIN: "1"
+      DS4_POOL_CLASSES: "0"
+      DS4_HALVES_CONCURRENT: "1"
+      DS4_FUSED_FINISH: "1"
+      DS4_HALF_COLLECT: "1"
+      DS4_EARLY_STAGE: "1"
+      DS4_MOVE_BF16: "1"
+      DS4_FLASH_ROT: "1"
+      DS4_H_BF16: "1"
+      DS4_Q_BF16: "1"
+      DS4_O_BF16: "1"
+      DS4_STAGE_STREAM: "1"
+      DS4_WARMUP: "1"
+      DS4_PEER_PAGES: "1"
+      DS4_COLLECT_SLICES: "4"
+      DS4_WOB_SLICES: "4"
+      DS4_RANK_DROP: "1"
+      DS4_REUSE_QUANT: "1"
+      DS4_Y_BF16: "1"
+      DS4_DECODE_INDEX_MMA: "1"
+      DS4_FREE_ALL_DEVICES: "1"
+      DS4_RELEASE_TRACE: "1"
+      CUDA_ENABLE_COREDUMP_ON_EXCEPTION: "1"
+      CUDA_COREDUMP_GENERATION_FLAGS: "skip_nonrelocated_elf_images,skip_global_memory,skip_shared_memory,skip_local_memory,skip_abort"
+      CUDA_COREDUMP_FILE: "/prefix/core.%h.%p"
+      CUDA_COREDUMP_SHOW_PROGRESS: "1"
+      DS4_COLD_PLAN: "/plans/cold-local.json"
+      DS4_COLD_PROMPT: "1"
+      DS4_HOT_PIN: "1"
+      DS4_PREFILL_MX_TILES: "4"
+      DS4_PARALLEL_PREFILL_ROUTER: "1"
+      DS4_PACKED_DENSE: "1"
+      DS4_FAST_RMS: "1"
+      DS4_FAST_ATTN: "1"
+      DS4_TP2_INDEX: "1"
+      DS4_PREFILL_SAMPLED_TOPK: "1"
+      DS4_EXPERT_PREAD: "1"
+      DS4_TP2_SHARD_FROM_FULL: "1"
+      DS4_HOST_PAGE_POLICY: "cold"
+      DS4_TP2_ASYNC_PEER: "0"
+      DS4_TP2_GROUP_ROWS: "2048"
+      DS4_RANK_RECLAIM: "0"
+      DS4_GPU_SLOT_TABLE: "1"
+      DS4_GPU_DISPATCH: "1"
+      DS4_GPU_ROUTER: "1"
+      DS4_FULL_TAIL_ROWS: "524288"
+      DS4_WIDE_STAGE: "1"
+      DS4_PROMPT_THREADS: "1"
+      DS4_GPU_INDEX: "1"
+      DS4_PREFILL_BATCHED_MQA: "0"
+      DS4_PACKED_INDEX: "1"
+      DS4_FLASHINFER_PREFILL: "1"
+      DS4_GPU_COMPRESS: "1"
+      DS4_PREFILL_GPU_POOL_PAIRS: "1"
+      DS4_DECODE_DEVICE_PAIRS: "1"
+      DS4_ASYNC_TRANSIENTS: "0"
+      DS4_SCRATCH_PREFLIGHT: "1"
+      DS4_KERNEL_SCRATCH_PREFLIGHT: "1"
+      DS4_SCRATCH_PREFLIGHT_MIN_MIB: "64"
+      DS4_SCRATCH_RECOVERY_MARGIN_MIB: "512"
+      DS4_RESERVE_ON_FAIL: "1"
+      DS4_FAST_BUILD: "1"
+      DS4_EXPERT_PARALLEL: "1"
+      DS4_EXPERT_STAGED: "1"
+      DS4_EXPERT_PARALLEL_DRAFT: "0"
+      DS4_MOE_PACKED_DECODE: "1"
+      DS4_MOE_FUSED: "1"
+      DS4_MOE_CACHE_GIB: "80"
+      DS4_MOE_HEADROOM_MIB: "1024"
+      DS4_MOE_INLINE_WIDE: "1"
+      DS4_EVICT_RANK_FIRST: "1"
+      DS4_PREFILL_SHARD_SHARE: "0.7"
+      DS4_SLOT_ASYNC_ALLOC: "1"
+      DS4_HEAD_PARALLEL_PREFILL: "1"
+      DS4_RECIPE_ASYNC_META: "1"
+      DS4_TP2_PARALLEL_STAGE: "1"
+      DS4_PREFIX_RAM_MIB: "6144"
+      DS4_PREFIX_DISK_MIB: "65536"
+      DS4_PREFIX_DIR: /prefix
+      DS4_EXPERT_EVICTION: lfu
+      DS4_BATCH_TOPK: "1"
+      DS4_C1_OUTPUT_CONSENSUS: "1"
+      DS4_EXTEND_REPETITION: "1"
+      DS4_HEAD_ROW_TILES: "1"
+      DS4_AGENT_TEXT_CACHE: "1"
+      DS4_IDLE_TOOL_PREFILL_MAX_TOKENS: "32768"
+      DS4_TP_DENSE: "1"
+      DS4_TP2_PREFILL: "1"
+      DS4_PREFILL_LT: "1"
+      DS4_PREFILL_BOUNDED_REPLAY: "1"
+      DS4_PREFILL_INDEX_MMA: "1"
+      DS4_TP2_PACKED_INPUT: "1"
+      DS4_TP2_PEER_BOUNDARY: "1"
+      DS4_TP2_PEER_DMA: "1"
+      DS4_TP2_PRELOAD_LAYERS: "0"
+      DS4_TP2_STAGE_WEIGHTS: "1"
+      DS4_PREFILL_BLAS: "1"
+      DS4_TRANSIENT_POOL_MIB: "12288"
+      DS4_TP_DENSE_BF16_WIRE: "1"
+      DS4_PREFILL_INDEX_FP8: "1"
+      DS4_PREFILL_ROUTER_BOUNDS: "0"
+      DS4_ENGRAM_RANDOM_READ: "0"
+      RAYON_NUM_THREADS: "24"
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      CUDA_VISIBLE_DEVICES: "0,1"
+      LD_LIBRARY_PATH: /usr/local/cuda/lib64
+    volumes:
+      - type: bind
+        source: /tmp/ds4-prefix-trace
+        target: /prefix
+        bind:
+          create_host_path: false
+      - /usr/local/cuda:/usr/local/cuda:ro
+      - /mnt/models/dsv41-flash-exl3:/mnt/models/dsv41-flash-exl3:ro
+      - /home/theo/llm/custom-deepseek-4.1-flash-inference-engine/plans:/plans:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["1", "2"]
+              capabilities: [gpu]
+    command: >-
+      serve --host 0.0.0.0 --port 8001
+      --served-model-name "DeepSeek V4.1 Flash"
+      --max-model-len 524288 --chunk-size 12288
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8001; echo -en 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3; read -r line <&3; [[ $$line == *' 200 '* ]]"]
+      interval: 15s
+      timeout: 5s
+      start_period: 300s
+      retries: 3

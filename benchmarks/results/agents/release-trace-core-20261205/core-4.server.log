@@ -1,0 +1,26 @@
+cold plan: 4900 experts (60.8 GiB) pinned in 24 s from /plans/cold-local.json
+hot set: 10460 experts loaded and pinned in 42 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+embedding table pinned: 1.23 GiB in 0.3 s
+Opened checkpoint in 68.48s
+prefill tokens=24776 reused=0 seconds=3.191
+warm-up: 24776 tokens in 3.3 s, 18.0 GiB of idle transients released
+serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+TP2 prompt index active on owner 0 and peer 1
+prefill tokens=404000 reused=0 seconds=203.672
+prefill tokens=404000 reused=0 seconds=209.287
+prefill tokens=404000 reused=0 seconds=209.533
+prefill tokens=404000 reused=0 seconds=209.752
+prefill tokens=404000 reused=0 seconds=209.976
+prefill tokens=404000 reused=0 seconds=210.185
+speculative source=learned rounds=7 proposed=27 accepted=24
+speculative source=lookup rounds=4 proposed=92 accepted=92
+speculative source=learned rounds=7 proposed=28 accepted=28
+speculative source=lookup rounds=3 proposed=89 accepted=89
+speculative source=learned rounds=6 proposed=28 accepted=28
+speculative source=lookup rounds=4 proposed=89 accepted=89
+speculative source=learned rounds=7 proposed=34 accepted=32
+speculative source=lookup rounds=3 proposed=85 accepted=85
+speculative source=learned rounds=7 proposed=34 accepted=33
+speculative source=lookup rounds=3 proposed=84 accepted=84
+speculative source=learned rounds=7 proposed=25 accepted=24
+speculative source=lookup rounds=4 proposed=92 accepted=92

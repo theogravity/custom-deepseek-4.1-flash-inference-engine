@@ -1,0 +1,17 @@
+01:07:12 attempt label=core-1 arm=core compose=/tmp/ds4-trace-core-compose.yml xid_before=7
+01:12:16 core-1 prime=212.86712115898263s client_rc=0 new_xids=0 trace_dump=0
+01:12:16 attempt label=core-2 arm=core compose=/tmp/ds4-trace-core-compose.yml xid_before=7
+01:17:21 core-2 prime=212.67110690500704s client_rc=0 new_xids=0 trace_dump=0
+01:17:21 attempt label=core-3 arm=core compose=/tmp/ds4-trace-core-compose.yml xid_before=7
+01:22:25 core-3 prime=212.1927669570141s client_rc=0 new_xids=0 trace_dump=0
+01:22:26 attempt label=core-4 arm=core compose=/tmp/ds4-trace-core-compose.yml xid_before=7
+01:27:35 core-4 prime=212.6624005129852s client_rc=0 new_xids=0 trace_dump=0
+01:27:36 attempt label=core-5 arm=core compose=/tmp/ds4-trace-core-compose.yml xid_before=7
+01:32:40 core-5 prime=212.7940779659839s client_rc=0 new_xids=0 trace_dump=0
+01:32:41 attempt label=core-6 arm=core compose=/tmp/ds4-trace-core-compose.yml xid_before=7
+01:37:44 core-6 prime=211.84779475600226s client_rc=0 new_xids=0 trace_dump=0
+01:37:45 attempt label=core-7 arm=core compose=/tmp/ds4-trace-core-compose.yml xid_before=7
+01:42:50 core-7 prime=213.05358606099617s client_rc=0 new_xids=0 trace_dump=0
+01:42:50 attempt label=core-8 arm=core compose=/tmp/ds4-trace-core-compose.yml xid_before=7
+01:47:55 core-8 prime=213.42456748499535s client_rc=0 new_xids=0 trace_dump=0
+01:47:55 trace loop done

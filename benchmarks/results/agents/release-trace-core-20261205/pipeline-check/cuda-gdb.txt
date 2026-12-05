@@ -1,0 +1,18 @@
+Opening GPU coredump: prefix/core.85114afd2f8c.1
+[Current focus set to CUDA kernel 0, grid 1, block (0,0,0), thread (0,0,0), device 0, sm 0, warp 0, lane 0]
+
+CUDA Exception: Warp MMU Fault
+The exception was triggered at PC 0x10005710890  bad_read(float const*, unsigned int, float*)  (fault.cu:4)
+#0  0x00000100057108b0 in bad_read<<<(1,1,1),(32,1,1)>>> () at /tmp/coretest/fault.cu:4
+4	  out[threadIdx.x] = base[(uint64_t)idx * 64 + threadIdx.x];
+  Kernel Dev Grid Status                                           SMs Mask GridDim BlockDim Invocation
+*      0   0    1 Active 0x000000000000000000000000000000000000000000000001 (1,1,1) (32,1,1) bad_read()
+#0  0x00000100057108b0 in bad_read<<<(1,1,1),(32,1,1)>>> () at /tmp/coretest/fault.cu:4
+=> 0x100057108b0 <_Z8bad_readPKfjPf+176>:	STG.E desc[UR4][R2.64],R5
+   0x100057108c0 <_Z8bad_readPKfjPf+192>:	EXIT
+   0x100057108d0 <_Z8bad_readPKfjPf+208>:	BRA 0x100057108d0
+   0x100057108e0 <_Z8bad_readPKfjPf+224>:	NOP
+   0x100057108f0 <_Z8bad_readPKfjPf+240>:	NOP
+   0x10005710900 <_Z8bad_readPKfjPf+256>:	NOP
+  Dev PCI Bus/Dev ID                                              Name Description SM Type SMs Warps/SM Lanes/Warp Max Regs/Lane                                    Active SMs Mask
+*   0        e1:00.0 NVIDIA RTX PRO 6000 Blackwell Workstation Edition   GB202GL-A  sm_120 188       48         32           255 0x000000000000000000000000000000000000000000000001
