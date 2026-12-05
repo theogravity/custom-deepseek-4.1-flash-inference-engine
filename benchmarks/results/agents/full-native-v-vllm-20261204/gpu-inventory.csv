@@ -1,0 +1,4 @@
+index, name, pci.bus_id, memory.total [MiB], power.limit [W]
+0, NVIDIA GeForce RTX 5080, 00000000:11:00.0, 16303 MiB, 360.00 W
+1, NVIDIA RTX PRO 6000 Blackwell Workstation Edition, 00000000:E1:00.0, 97887 MiB, 600.00 W
+2, NVIDIA RTX PRO 6000 Blackwell Workstation Edition, 00000000:F1:00.0, 97887 MiB, 600.00 W

@@ -1,0 +1,21 @@
+analyzing CPU 11:
+  driver: amd-pstate-epp
+  CPUs which run at the same hardware frequency: 11
+  CPUs which need to have their frequency coordinated by software: 11
+  energy performance preference: balance_performance
+  hardware limits: 1.22 GHz - 5.49 GHz
+  available cpufreq governors: performance powersave
+  current policy: frequency should be within 1.22 GHz and 5.49 GHz.
+                  The governor "powersave" may decide which speed to use
+                  within this range.
+  current CPU frequency: Unable to call hardware
+  current CPU frequency: 3.96 GHz (asserted by call to kernel)
+  boost state support:
+    Supported: yes
+    Active: yes
+  amd-pstate limits:
+    Highest Performance: 166. Maximum Frequency: 5.49 GHz.
+    Nominal Performance: 127. Nominal Frequency: 4.20 GHz.
+    Lowest Non-linear Performance: 37. Lowest Non-linear Frequency: 1.22 GHz.
+    Lowest Performance: 37. Lowest Frequency: 400 MHz.
+    Preferred Core Support: 1. Preferred Core Ranking: 166.

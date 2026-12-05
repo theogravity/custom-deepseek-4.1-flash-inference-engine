@@ -310,6 +310,7 @@ unsafe extern "C" {
     fn ds_slot_try_alloc(device: i32, slot: *mut *mut c_void, bytes: usize, malloc_oom: *mut bool) -> i32;
     fn ds_slot_alloc(device: i32, slot: *mut *mut c_void, bytes: usize) -> i32;
     fn ds_slot_free(device: i32, slot: *mut c_void);
+    fn ds_slot_free_batch(device: i32, slots: *const *mut c_void, count: usize);
     fn ds_slot_pool_release(device: i32, devices: *const i32, n: i32, free: *mut usize) -> i32;
     fn cudaSetDevice(device: i32) -> i32;
     fn cudaDeviceSynchronize() -> i32;
@@ -429,6 +430,12 @@ unsafe extern "C" {
         y: *mut f32,
         rows: i32,
     ) -> i32;
+}
+
+fn free_slots(device: i32, slots: &mut Vec<usize>) {
+    if slots.is_empty() { return; }
+    let pointers: Vec<*mut c_void> = slots.drain(..).map(|slot| slot as *mut c_void).collect();
+    unsafe { ds_slot_free_batch(device, pointers.as_ptr(), pointers.len()) };
 }
 
 #[derive(Debug)]
@@ -771,13 +778,24 @@ impl MoeCache {
             return Ok(());
         };
         let mut evicted = 0usize;
+        let mut retired = Vec::new();
+        let mut eviction_error = None;
         while released < missing && cache.has_evictable() {
-            let Some((slot, size)) = cache.evict_reservation_slot(scratch_oom_target.is_some())? else {
-                break;
+            let (slot, size) = match cache.evict_reservation_slot(scratch_oom_target.is_some()) {
+                Ok(Some(victim)) => victim,
+                Ok(None) => break,
+                Err(error) => {
+                    eviction_error = Some(error);
+                    break;
+                }
             };
             released += size;
             evicted += 1;
-            unsafe { ds_slot_free(device, slot as *mut c_void) };
+            retired.push(slot);
+        }
+        free_slots(device, &mut retired);
+        if let Some(error) = eviction_error {
+            return Err(error);
         }
         if evicted > 0 && reserve_log() {
             eprintln!(
@@ -1261,18 +1279,30 @@ impl DeviceCache {
                     break;
                 }
                 let mut released = 0;
+                let mut retired = Vec::new();
+                let mut eviction_error = None;
                 for _ in 0..8.min(remaining) {
                     let Some(victim) = self.eviction_candidate(group_start) else {
                         remaining = 0;
                         break;
                     };
-                    let (slot, count) = self.remove_victim(victim)?;
-                    unsafe { ds_slot_free(self.device, slot as *mut c_void) };
+                    let (slot, count) = match self.remove_victim(victim) {
+                        Ok(removed) => removed,
+                        Err(error) => {
+                            eviction_error = Some(error);
+                            break;
+                        }
+                    };
+                    retired.push(slot);
                     remaining -= 1;
                     released += count;
                     if released >= target - free {
                         break;
                     }
+                }
+                free_slots(self.device, &mut retired);
+                if let Some(error) = eviction_error {
+                    return Err(error);
                 }
             }
             Ok(())
@@ -1537,12 +1567,14 @@ impl DeviceCache {
             self.budget_for(slot_bytes),
             slot_bytes,
         );
+        let mut retired = Vec::new();
         while self.resident_bytes > capacity * slot_bytes && self.has_evictable() {
             let Ok((slot, _)) = self.evict_slot(u64::MAX) else {
                 break;
             };
-            unsafe { ds_slot_free(self.device, slot as *mut c_void) };
+            retired.push(slot);
         }
+        free_slots(self.device, &mut retired);
         crate::runtime::phase::add(crate::runtime::phase::CAP_EVICT, t);
         Ok(capacity)
     }
@@ -1611,6 +1643,7 @@ impl DeviceCache {
             return Ok(());
         };
         let mut reuse = None;
+        let mut retired = Vec::new();
         while self.resident_bytes + SLOT_BYTES > capacity * SLOT_BYTES && self.has_evictable() {
             let Ok((old, bytes)) = self.evict_slot(group_start) else {
                 break;
@@ -1618,15 +1651,17 @@ impl DeviceCache {
             if bytes == SLOT_BYTES && reuse.is_none() && !crate::runtime::async_transients() {
                 reuse = Some(old);
             } else {
-                unsafe { ds_slot_free(self.device, old as *mut c_void) };
+                retired.push(old);
             }
         }
         if self.resident_bytes + SLOT_BYTES > capacity * SLOT_BYTES {
+            free_slots(self.device, &mut retired);
             if let Some(old) = reuse {
                 unsafe { ds_slot_free(self.device, old as *mut c_void) };
             }
             return Ok(());
         }
+        free_slots(self.device, &mut retired);
         let slot = if let Some(slot) = reuse {
             slot as *mut c_void
         } else {
@@ -1858,6 +1893,7 @@ impl DeviceCache {
         let parts = checkpoint_parts(weights, key)?;
         let slot_bytes = key.2.bytes();
         let mut reuse = None;
+        let mut retired = Vec::new();
         let t = crate::runtime::phase::start();
         crate::runtime::phase::count(crate::runtime::phase::UPLOAD_COUNT);
         while self.resident_bytes + slot_bytes > capacity * slot_bytes && self.has_evictable() {
@@ -1867,9 +1903,10 @@ impl DeviceCache {
             if bytes == slot_bytes && reuse.is_none() && !crate::runtime::async_transients() {
                 reuse = Some(old);
             } else {
-                unsafe { ds_slot_free(self.device, old as *mut c_void) };
+                retired.push(old);
             }
         }
+        free_slots(self.device, &mut retired);
         crate::runtime::phase::add(crate::runtime::phase::UPLOAD_EVICT, t);
         let t = crate::runtime::phase::start();
         let slot = if let Some(slot) = reuse {

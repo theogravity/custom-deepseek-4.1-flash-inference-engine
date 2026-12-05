@@ -1,0 +1,10 @@
+Traceback (most recent call last):
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/cold_prefill.py", line 102, in <module>
+    main()
+    ~~~~^^
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/cold_prefill.py", line 98, in main
+    probe(args.base, key, words, seed, args.timing_only, metrics=not args.no_metrics)
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/cold_prefill.py", line 81, in probe
+    raise RuntimeError("cold prefill check failed")
+RuntimeError: cold prefill check failed

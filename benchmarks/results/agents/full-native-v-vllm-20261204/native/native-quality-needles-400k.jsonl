@@ -1,0 +1,35 @@
+{"depth": 0.05, "words": 127000, "ok": true, "secret": "orchid-orchid-indigo-fjord-554", "answer": "orchid-orchid-indigo-fjord-554", "seconds": 36.2}
+Traceback (most recent call last):
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/needles.py", line 56, in <module>
+    main()
+    ~~~~^^
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/needles.py", line 47, in main
+    answer = ask(args.base, key, prompt, args.max_tokens)
+  File "/home/theo/llm/custom-deepseek-4.1-flash-inference-engine/tools/needles.py", line 21, in ask
+    with urlopen(req, timeout=3600) as resp:
+         ~~~~~~~^^^^^^^^^^^^^^^^^^^
+  File "/home/theo/.local/Cellar/python@3.14/3.14.7/lib/python3.14/urllib/request.py", line 187, in urlopen
+    return opener.open(url, data, timeout)
+           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/home/theo/.local/Cellar/python@3.14/3.14.7/lib/python3.14/urllib/request.py", line 487, in open
+    response = self._open(req, data)
+  File "/home/theo/.local/Cellar/python@3.14/3.14.7/lib/python3.14/urllib/request.py", line 504, in _open
+    result = self._call_chain(self.handle_open, protocol, protocol +
+                              '_open', req)
+  File "/home/theo/.local/Cellar/python@3.14/3.14.7/lib/python3.14/urllib/request.py", line 464, in _call_chain
+    result = func(*args)
+  File "/home/theo/.local/Cellar/python@3.14/3.14.7/lib/python3.14/urllib/request.py", line 1349, in http_open
+    return self.do_open(http.client.HTTPConnection, req)
+           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/theo/.local/Cellar/python@3.14/3.14.7/lib/python3.14/urllib/request.py", line 1324, in do_open
+    r = h.getresponse()
+  File "/home/theo/.local/Cellar/python@3.14/3.14.7/lib/python3.14/http/client.py", line 1478, in getresponse
+    response.begin()
+    ~~~~~~~~~~~~~~^^
+  File "/home/theo/.local/Cellar/python@3.14/3.14.7/lib/python3.14/http/client.py", line 343, in begin
+    version, status, reason = self._read_status()
+                              ~~~~~~~~~~~~~~~~~^^
+  File "/home/theo/.local/Cellar/python@3.14/3.14.7/lib/python3.14/http/client.py", line 312, in _read_status
+    raise RemoteDisconnected("Remote end closed connection without"
+                             " response")
+http.client.RemoteDisconnected: Remote end closed connection without response

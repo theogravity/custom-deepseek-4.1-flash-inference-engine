@@ -1,0 +1,10 @@
+prompt 60050 tokens: ttft 4.75 s, 12638 tok/s
+prompt 195738 tokens: ttft 15.93 s, 12285 tok/s
+prompt 504976 tokens: ttft 47.28 s, 10681 tok/s
+native-long-100k prime=48.750392624002416s decode=184.4 184.9  request_errors=0 xids=0
+native-long-400k prime=172.08155216099112s decode=174.6 166.0  request_errors=0 xids=0
+DeepSeek V4.1 Flash GSM8K first 200: 197/200 = 98.5%  (truncated 0, errors 0, 173s)
+DeepSeek V4.1 Flash HumanEval 164: 159/164 = 97.0%  (truncated 0, errors 0, 107s)
+native-quality needles 100k: {"kind": "summary", "words": 32000, "hits": 4, "of": 5}
+native-quality needles 400k: 
+native-quality needles 100k-2k: 

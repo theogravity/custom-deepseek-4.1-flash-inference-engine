@@ -1,0 +1,6 @@
+{"depth": 0.05, "words": 32000, "ok": true, "secret": "harbor-pepper-saffron-fjord-572", "answer": "harbor-pepper-saffron-fjord-572", "seconds": 10.1}
+{"depth": 0.3, "words": 32000, "ok": false, "secret": "lagoon-ember-tundra-garnet-549", "answer": "", "seconds": 11.9}
+{"depth": 0.5, "words": 32000, "ok": true, "secret": "quartz-orchid-delta-saffron-233", "answer": "quartz-orchid-delta-saffron-233", "seconds": 8.9}
+{"depth": 0.7, "words": 32000, "ok": true, "secret": "quartz-delta-ember-meadow-281", "answer": "quartz-delta-ember-meadow-281", "seconds": 9.4}
+{"depth": 0.95, "words": 32000, "ok": true, "secret": "raven-meadow-tundra-raven-691", "answer": "raven-meadow-tundra-raven-691", "seconds": 9.3}
+{"kind": "summary", "words": 32000, "hits": 4, "of": 5}

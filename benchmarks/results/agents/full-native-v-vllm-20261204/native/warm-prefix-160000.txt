@@ -1,0 +1,4 @@
+cold:            ttft 47.55s total 47.9s prompt=505213 answer='gamma95486' (needle ok)
+GPU-cache hit:   ttft 0.17s total 0.4s answer='gamma95486'
+reset_prefix_cache -> <HTTPError 404: 'Not Found'>
+after reset:     ttft 0.15s total 0.4s answer='gamma95486'  (identical to cold: True)

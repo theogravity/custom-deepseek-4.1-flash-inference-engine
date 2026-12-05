@@ -21,3 +21,4 @@ cudaError_t ds_create_stream(cudaStream_t *stream, unsigned flags = cudaStreamDe
 cudaError_t ds_destroy_stream(cudaStream_t stream);
 cudaError_t ds_pool_alloc(int device, void **ptr, size_t bytes, bool *malloc_oom = nullptr);
 void ds_pool_free(int device, void *ptr);
+void ds_pool_free_batch(int device, void *const *ptrs, size_t count);

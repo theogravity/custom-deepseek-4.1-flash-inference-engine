@@ -1,0 +1,68 @@
+cold plan: 4900 experts (60.8 GiB) pinned in 24 s from /plans/cold-local.json
+hot set: 10460 experts loaded and pinned in 40 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+embedding table pinned: 1.23 GiB in 0.3 s
+Opened checkpoint in 66.70s
+prefill tokens=24776 reused=0 seconds=3.161
+warm-up: 24776 tokens in 3.2 s, 18.0 GiB of idle transients released
+serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+MoE allocation OOM resource=kernel-scratch device=1 requested_bytes=880955648 physical_free=3438542848 evicted_slots=0 recovery=retry
+TP2 prompt index active on owner 0 and peer 1
+prefill tokens=401036 reused=0 seconds=203.125
+prefill tokens=400808 reused=0 seconds=207.658
+prefill tokens=400911 reused=0 seconds=207.852
+prefill tokens=400729 reused=0 seconds=208.065
+prefill tokens=400982 reused=0 seconds=208.263
+prefill tokens=400894 reused=0 seconds=208.512
+prefix tier=ram tokens=393216
+prefix tier=ram tokens=400896
+prefix tier=ram tokens=400704
+prefix tier=disk tokens=401024
+prefix tier=ram tokens=400960
+prefix tier=ram tokens=400768
+prefill tokens=400908 reused=393216 seconds=1.697
+prefill tokens=400925 reused=400896 seconds=0.860
+prefill tokens=400742 reused=400704 seconds=0.979
+prefill tokens=401049 reused=401024 seconds=0.670
+prefill tokens=400996 reused=400960 seconds=0.776
+prefill tokens=400821 reused=400768 seconds=0.902
+MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=556128256 physical_free=16327639040 evicted_slots=0 recovery=retry
+MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=556145152 physical_free=16329736192 evicted_slots=0 recovery=retry
+speculative source=learned rounds=405 proposed=569 accepted=393
+speculative source=learned rounds=371 proposed=443 accepted=325
+speculative source=lookup rounds=1 proposed=3 accepted=1
+speculative source=learned rounds=413 proposed=404 accepted=311
+speculative source=lookup rounds=2 proposed=8 accepted=1
+speculative source=learned rounds=400 proposed=413 accepted=307
+speculative source=lookup rounds=1 proposed=4 accepted=2
+speculative source=learned rounds=421 proposed=393 accepted=288
+speculative source=learned rounds=416 proposed=403 accepted=283
+speculative source=lookup rounds=2 proposed=10 accepted=2
+prefix tier=ram tokens=400896
+prefix DSpark tokens=400896
+prefill tokens=400908 reused=400896 seconds=0.098
+prefix tier=ram tokens=401024
+prefix tier=ram tokens=400768
+prefix tier=ram tokens=400704
+prefix tier=ram tokens=400896
+prefix tier=ram tokens=400960
+prefill tokens=401049 reused=401024 seconds=0.169
+prefill tokens=400822 reused=400768 seconds=0.279
+prefill tokens=400742 reused=400704 seconds=0.395
+prefill tokens=400925 reused=400896 seconds=0.502
+prefill tokens=400995 reused=400960 seconds=0.645
+MoE allocation OOM resource=pooled-scratch device=1 requested_bytes=584999168 physical_free=14788329472 evicted_slots=0 recovery=retry
+MoE allocation OOM resource=pooled-scratch device=1 requested_bytes=556147968 physical_free=14788329472 evicted_slots=0 recovery=retry
+MoE allocation OOM resource=pooled-scratch device=1 requested_bytes=565769984 physical_free=14788329472 evicted_slots=0 recovery=retry
+MoE allocation OOM resource=pooled-scratch device=1 requested_bytes=585054464 physical_free=14788329472 evicted_slots=0 recovery=retry
+MoE allocation OOM resource=pooled-scratch device=1 requested_bytes=556171008 physical_free=14788329472 evicted_slots=0 recovery=retry
+speculative source=learned rounds=437 proposed=512 accepted=362
+speculative source=learned rounds=374 proposed=413 accepted=292
+speculative source=lookup rounds=1 proposed=5 accepted=0
+speculative source=learned rounds=404 proposed=454 accepted=320
+speculative source=lookup rounds=1 proposed=4 accepted=2
+speculative source=learned rounds=388 proposed=454 accepted=320
+speculative source=lookup rounds=2 proposed=8 accepted=1
+speculative source=learned rounds=382 proposed=465 accepted=317
+speculative source=lookup rounds=2 proposed=10 accepted=2
+speculative source=learned rounds=398 proposed=417 accepted=297
+speculative source=lookup rounds=2 proposed=8 accepted=1

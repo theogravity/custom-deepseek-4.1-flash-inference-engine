@@ -1,0 +1,5 @@
+prompt 60050 tokens: ttft 8.61 s, 6976 tok/s
+prompt 195738 tokens: ttft 19.86 s, 9856 tok/s
+prompt 504976 tokens: ttft 50.61 s, 9977 tok/s
+vllm-long-100k prime=55.804535223025596s decode=150.1 208.5  request_errors=0 xids=0
+vllm-long-400k prime=189.6361455480219s decode=193.1 188.3  request_errors=0 xids=0

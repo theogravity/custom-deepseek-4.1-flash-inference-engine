@@ -1,0 +1,65 @@
+cold plan: 4900 experts (60.8 GiB) pinned in 24 s from /plans/cold-local.json
+hot set: 10460 experts loaded and pinned in 40 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+embedding table pinned: 1.23 GiB in 0.3 s
+Opened checkpoint in 66.42s
+prefill tokens=24776 reused=0 seconds=3.173
+warm-up: 24776 tokens in 3.3 s, 18.0 GiB of idle transients released
+serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+TP2 prompt index active on owner 0 and peer 1
+prefill tokens=401114 reused=0 seconds=203.235
+prefill tokens=400623 reused=0 seconds=207.734
+prefill tokens=401199 reused=0 seconds=207.984
+prefill tokens=400918 reused=0 seconds=208.192
+prefill tokens=400815 reused=0 seconds=208.424
+prefill tokens=400870 reused=0 seconds=208.634
+prefix tier=disk tokens=401088
+prefill tokens=401128 reused=401088 seconds=0.168
+prefix tier=ram tokens=400832
+prefix tier=ram tokens=400896
+prefix tier=ram tokens=401152
+prefix tier=ram tokens=400768
+prefix tier=ram tokens=400576
+prefill tokens=400884 reused=400832 seconds=0.195
+prefill tokens=400931 reused=400896 seconds=0.301
+prefill tokens=401212 reused=401152 seconds=0.423
+prefill tokens=400828 reused=400768 seconds=0.537
+prefill tokens=400637 reused=400576 seconds=0.658
+MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=551320576 physical_free=16359096320 evicted_slots=0 recovery=retry
+MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=556134400 physical_free=16359096320 evicted_slots=0 recovery=retry
+MoE allocation OOM resource=pooled-scratch device=0 requested_bytes=556158464 physical_free=16363290624 evicted_slots=0 recovery=retry
+speculative source=learned rounds=389 proposed=473 accepted=341
+speculative source=lookup rounds=2 proposed=8 accepted=1
+speculative source=learned rounds=381 proposed=396 accepted=292
+speculative source=lookup rounds=2 proposed=12 accepted=4
+speculative source=learned rounds=393 proposed=491 accepted=329
+speculative source=lookup rounds=2 proposed=12 accepted=4
+speculative source=learned rounds=405 proposed=469 accepted=325
+speculative source=lookup rounds=1 proposed=3 accepted=1
+speculative source=learned rounds=425 proposed=407 accepted=306
+speculative source=lookup rounds=1 proposed=4 accepted=2
+speculative source=learned rounds=402 proposed=392 accepted=303
+prefix tier=ram tokens=400832
+prefill tokens=400884 reused=400832 seconds=0.152
+prefix tier=ram tokens=401088
+prefix tier=ram tokens=400768
+prefix tier=ram tokens=401152
+prefix tier=ram tokens=400576
+prefix tier=ram tokens=400896
+prefill tokens=401127 reused=401088 seconds=0.203
+prefill tokens=400829 reused=400768 seconds=0.328
+prefill tokens=401212 reused=401152 seconds=0.492
+MoE allocation OOM resource=growing compressed GPU rows device=1 requested_bytes=52900980 physical_free=15155331072 evicted_slots=0 recovery=retry
+prefill tokens=400637 reused=400576 seconds=0.720
+prefill tokens=400931 reused=400896 seconds=0.829
+speculative source=learned rounds=374 proposed=492 accepted=358
+speculative source=lookup rounds=1 proposed=6 accepted=4
+speculative source=learned rounds=360 proposed=482 accepted=349
+speculative source=lookup rounds=1 proposed=3 accepted=1
+speculative source=learned rounds=407 proposed=431 accepted=309
+speculative source=lookup rounds=2 proposed=12 accepted=4
+speculative source=learned rounds=417 proposed=443 accepted=314
+speculative source=lookup rounds=1 proposed=4 accepted=2
+speculative source=learned rounds=423 proposed=428 accepted=307
+speculative source=lookup rounds=1 proposed=3 accepted=1
+speculative source=learned rounds=413 proposed=370 accepted=292
+speculative source=lookup rounds=1 proposed=3 accepted=1

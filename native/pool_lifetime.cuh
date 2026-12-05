@@ -153,16 +153,31 @@ cudaError_t ds_pool_alloc(int device, void **out, size_t bytes, bool *malloc_oom
     *out = ptr;
     return cudaSuccess;
 }
-void ds_pool_free(int device, void *ptr) {
+void ds_pool_free_batch(int device, void *const *ptrs, size_t count) {
+    if (!count) return;
     std::lock_guard<std::mutex> guard(ds_lifetime_mutex());
     int old;
     auto rc = cudaGetDevice(&old);
-    if (rc != cudaSuccess) { remember_failure(rc, "current device"); return; }
+    if (rc != cudaSuccess) {
+        remember_failure(rc, "current device");
+        std::fprintf(stderr, "Could not retire pooled CUDA memory (error %d); terminating worker\n", int(rc));
+        std::_Exit(EXIT_FAILURE);
+    }
     cudaStream_t retire = nullptr;
     rc = join_readers(device, &retire);
-    if (rc == cudaSuccess) rc = cudaFreeAsync(ptr, retire);
-    remember_failure(rc, "retire allocation");
-    remember_failure(cudaSetDevice(old), "restore device");
+    for (size_t i = 0; rc == cudaSuccess && i < count; ++i)
+        rc = cudaFreeAsync(ptrs[i], retire);
+    remember_failure(rc, "retire allocation batch");
+    const auto restore = cudaSetDevice(old);
+    remember_failure(restore, "restore device");
+    if (rc == cudaSuccess) rc = restore;
+    if (rc != cudaSuccess) {
+        std::fprintf(stderr, "Could not retire pooled CUDA memory batch (error %d); terminating worker\n", int(rc));
+        std::_Exit(EXIT_FAILURE);
+    }
+}
+void ds_pool_free(int device, void *ptr) {
+    ds_pool_free_batch(device, &ptr, 1);
 }
 
 extern "C" int ds_scratch_snapshot(int device, void **out) {

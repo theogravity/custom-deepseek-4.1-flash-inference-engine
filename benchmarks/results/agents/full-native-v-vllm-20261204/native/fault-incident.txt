@@ -1,0 +1,7 @@
+Rust 400k retrieval failure during the 2026-12-04 full benchmark
+
+Kernel journal: Dec 04 12:11:35 theo-linux-ai kernel: NVRM: Xid (PCI:0000:f1:00): 31, pid=1937535, name=ds4-flash-rs, intr 00000000. MMU Fault: ENGINE GRAPHICS GPC2 GPCCLIENT_T1_1 faulted @ 0x7b3c_eaef9000. Fault is of type FAULT_PDE ACCESS_TYPE_VIRT_READ
+
+The worker exited after logging: "Could not retire plain CUDA memory (drain device after stream-fence failure, error 700); terminating worker". Docker reported OOMKilled=false and restart count 1. Logs immediately before the fault showed pooled-scratch OOM retries requesting 788,529,152 bytes, with 72 expert slots evicted, followed by the 400,874-token prefill. These observations establish timing only; they do not prove the faulting allocation was a scratch buffer or an evicted expert slot.
+
+The candidate environment had DS4_ASYNC_TRANSIENTS=0, DS4_FREE_ALL_DEVICES=1, DS4_SLOT_ASYNC_ALLOC=1 and DS4_TP2_ASYNC_PEER=0. vLLM was subsequently run on the same host. It completed the 100k and 400k six-client long-context suites with zero request errors, zero restarts and no Xids during those windows.

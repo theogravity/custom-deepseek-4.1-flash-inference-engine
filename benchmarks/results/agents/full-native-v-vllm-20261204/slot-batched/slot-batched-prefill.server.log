@@ -1,0 +1,26 @@
+cold plan: 4900 experts (60.8 GiB) pinned in 24 s from /plans/cold-local.json
+hot set: 10460 experts loaded and pinned in 40 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+embedding table pinned: 1.23 GiB in 0.3 s
+Opened checkpoint in 66.37s
+prefill tokens=24776 reused=0 seconds=3.169
+warm-up: 24776 tokens in 3.3 s, 18.0 GiB of idle transients released
+serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+TP2 prompt index active on owner 0 and peer 1
+prefill tokens=60165 reused=0 seconds=4.720
+speculative source=learned rounds=11 proposed=52 accepted=22
+prefix tier=ram tokens=60160
+prefix DSpark tokens=60160
+prefill tokens=60165 reused=60160 seconds=0.038
+speculative source=learned rounds=11 proposed=52 accepted=22
+prefill tokens=195668 reused=0 seconds=16.394
+speculative source=learned rounds=9 proposed=35 accepted=18
+prefix tier=ram tokens=195648
+prefix DSpark tokens=195648
+prefill tokens=195668 reused=195648 seconds=0.061
+speculative source=learned rounds=9 proposed=35 accepted=18
+prefill tokens=505339 reused=0 seconds=46.951
+speculative source=learned rounds=10 proposed=43 accepted=22
+prefix tier=ram tokens=505280
+prefix DSpark tokens=505280
+prefill tokens=505339 reused=505280 seconds=0.119
+speculative source=learned rounds=10 proposed=43 accepted=22

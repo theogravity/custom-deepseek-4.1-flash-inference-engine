@@ -1,0 +1,658 @@
+diff --git a/native/cpuexp.cu b/native/cpuexp.cu
+index cacb899..47b465a 100644
+--- a/native/cpuexp.cu
++++ b/native/cpuexp.cu
+@@ -274,7 +274,7 @@ static int promote_copy(void *dst, const void *src, size_t bytes, void **stream,
+                         cudaEvent_t before) {
+     if (!*stream) {
+         cudaStream_t s = nullptr;
+-        auto rc = ds_create_stream(&s, cudaStreamNonBlocking);
++        auto rc = ds_create_slot_stream(&s, cudaStreamNonBlocking);
+         if (rc != cudaSuccess) return int(rc);
+         *stream = s;
+     }
+diff --git a/native/moe.cu b/native/moe.cu
+index 14c9ec4..e4ef533 100644
+--- a/native/moe.cu
++++ b/native/moe.cu
+@@ -448,7 +448,7 @@ static GraphContext *graph_context(void *scratch, int device) {
+     if (!entry) {
+         entry = std::make_unique<GraphContext>();
+         entry->device = device;
+-        entry->status = int(ds_create_stream(&entry->stream, cudaStreamNonBlocking));
++        entry->status = int(ds_create_slot_stream(&entry->stream, cudaStreamNonBlocking));
+         if (entry->status == 0)
+             entry->status = int(cudaEventCreateWithFlags(&entry->before, cudaEventDisableTiming));
+         if (entry->status == 0)
+@@ -729,7 +729,7 @@ static bool slot_free_all() {
+ extern "C" void ds_slot_free(int device, void *slot) {
+     if (!slot) return;
+     if (!slot_async()) return ds_moe_free(device, slot);
+-    if (ds_async_transients()) return ds_pool_free(device, slot);
++    if (ds_track_streams()) return ds_pool_free(device, slot);
+     int old;
+     if (cudaGetDevice(&old) != cudaSuccess) return;
+     if (cudaSetDevice(device) != cudaSuccess) { cudaSetDevice(old); return; }
+@@ -763,6 +763,11 @@ extern "C" void ds_slot_free(int device, void *slot) {
+     cudaGetLastError();
+     cudaSetDevice(old);
+ }
++extern "C" void ds_slot_free_batch(int device, void **slots, size_t count) {
++    if (!slots || !count) return;
++    if (slot_async() && ds_track_streams()) return ds_pool_slot_free_batch(device, slots, count);
++    for (size_t i = 0; i < count; ++i) ds_slot_free(device, slots[i]);
++}
+ 
+ 
+ // The public part array is w1/w3/w2, followed by each matching scale pair.
+diff --git a/native/pool_lifetime.cuh b/native/pool_lifetime.cuh
+index 8fb18bf..c197a58 100644
+--- a/native/pool_lifetime.cuh
++++ b/native/pool_lifetime.cuh
+@@ -33,6 +33,7 @@ struct PoolDevice {
+     cudaError_t allocate_status = cudaSuccess;
+     Reader legacy{};
+     std::vector<Reader> readers;
++    std::vector<Reader> slot_readers;
+ };
+ struct Lifetime {
+     std::mutex mutex;
+@@ -52,8 +53,14 @@ cudaError_t remember_failure(cudaError_t rc, const char *where) {
+ cudaError_t valid_device(int d) {
+     return d >= 0 && d < 16 ? cudaSuccess : cudaErrorInvalidDevice;
+ }
+-cudaError_t join_reader(Reader &reader, int source, int owner, cudaStream_t retire) {
++cudaError_t join_reader(Reader &reader, int source, int owner, cudaStream_t retire,
++                        bool query_idle = false) {
+     auto rc = cudaSetDevice(source);
++    if (rc == cudaSuccess && query_idle) {
++        rc = cudaStreamQuery(reader.stream);
++        if (rc == cudaSuccess) return cudaSetDevice(owner);
++        if (rc == cudaErrorNotReady) rc = cudaSuccess;
++    }
+     if (rc == cudaSuccess && !reader.tail)
+         rc = cudaEventCreateWithFlags(&reader.tail, cudaEventDisableTiming);
+     if (rc == cudaSuccess) rc = cudaEventRecord(reader.tail, reader.stream);
+@@ -63,7 +70,8 @@ cudaError_t join_reader(Reader &reader, int source, int owner, cudaStream_t reti
+ }
+ // Caller holds the registry lock. Stream destruction synchronizes before
+ // unregistering, so a stream missing from this snapshot has finished.
+-cudaError_t join_readers(int owner, cudaStream_t *retire) {
++cudaError_t join_readers(int owner, cudaStream_t *retire, bool slots_only = false,
++                         bool use_owner_stream = false) {
+     auto failure = lifetime().failure.load();
+     if (failure != cudaSuccess) return failure;
+     int count = 0;
+@@ -73,15 +81,25 @@ cudaError_t join_readers(int owner, cudaStream_t *retire) {
+     if (rc != cudaSuccess) return rc;
+     auto &target = lifetime().devices[owner];
+     rc = cudaSetDevice(owner);
+-    if (rc == cudaSuccess && !target.retire)
++    if (rc == cudaSuccess && use_owner_stream) *retire = ds_stream();
++    else if (rc == cudaSuccess && !target.retire)
+         rc = cudaStreamCreateWithFlags(&target.retire, cudaStreamNonBlocking);
+-    *retire = target.retire;
++    if (rc == cudaSuccess && !use_owner_stream) *retire = target.retire;
+     for (int d = 0; rc == cudaSuccess && d < count; ++d) {
+         auto &dev = lifetime().devices[d];
+-        rc = join_reader(dev.legacy, d, owner, *retire);
+-        for (auto &reader : dev.readers) {
++        // Only the owning GPU's default stream can normally hold a cache
++        // slot reference. Peer slot readers use explicitly registered side
++        // streams; waiting for the peer's entire default stream would serialize
++        // unrelated MoE work on that GPU. Scratch frees still join both.
++        // When freeing slots on ds_stream() itself, its prior owner-stream
++        // work is already ordered before cudaFreeAsync; adding an event and a
++        // wait from that stream back to itself is redundant.
++        if (!slots_only)
++            rc = join_reader(dev.legacy, d, owner, *retire);
++        auto &readers = slots_only ? dev.slot_readers : dev.readers;
++        for (auto &reader : readers) {
+             if (rc != cudaSuccess) break;
+-            rc = join_reader(reader, d, owner, *retire);
++            rc = join_reader(reader, d, owner, *retire, slots_only);
+         }
+     }
+     return rc;
+@@ -89,16 +107,25 @@ cudaError_t join_readers(int owner, cudaStream_t *retire) {
+ }
+ 
+ std::mutex &ds_lifetime_mutex() { return lifetime().mutex; }
+-cudaError_t ds_create_stream(cudaStream_t *out, unsigned flags) {
++static cudaError_t create_stream(cudaStream_t *out, unsigned flags, bool slot_reader) {
+     if (!ds_track_streams()) return cudaStreamCreateWithFlags(out, flags);
+     std::lock_guard<std::mutex> guard(ds_lifetime_mutex());
+     int d;
+     auto rc = cudaGetDevice(&d);
+     if (rc == cudaSuccess) rc = valid_device(d);
+     if (rc == cudaSuccess) rc = cudaStreamCreateWithFlags(out, flags);
+-    if (rc == cudaSuccess) lifetime().devices[d].readers.push_back({*out, nullptr});
++    if (rc == cudaSuccess) {
++        lifetime().devices[d].readers.push_back({*out, nullptr});
++        if (slot_reader) lifetime().devices[d].slot_readers.push_back({*out, nullptr});
++    }
+     return rc;
+ }
++cudaError_t ds_create_stream(cudaStream_t *out, unsigned flags) {
++    return create_stream(out, flags, false);
++}
++cudaError_t ds_create_slot_stream(cudaStream_t *out, unsigned flags) {
++    return create_stream(out, flags, true);
++}
+ cudaError_t ds_destroy_stream(cudaStream_t stream) {
+     if (!ds_track_streams()) return cudaStreamDestroy(stream);
+     std::lock_guard<std::mutex> guard(ds_lifetime_mutex());
+@@ -114,6 +141,16 @@ cudaError_t ds_destroy_stream(cudaStream_t stream) {
+         if (rc != cudaSuccess) return remember_failure(rc, "destroy stream");
+         if (it->tail) rc = cudaEventDestroy(it->tail);
+         readers.erase(it);
++        auto &slot_readers = lifetime().devices[d].slot_readers;
++        for (auto slot_it = slot_readers.begin(); slot_it != slot_readers.end(); ++slot_it) {
++            if (slot_it->stream != stream) continue;
++            if (slot_it->tail) {
++                auto slot_rc = cudaEventDestroy(slot_it->tail);
++                if (rc == cudaSuccess) rc = slot_rc;
++            }
++            slot_readers.erase(slot_it);
++            break;
++        }
+         return remember_failure(rc, "destroy event");
+     }
+     return remember_failure(cudaErrorInvalidResourceHandle, "unregistered stream");
+@@ -164,6 +201,29 @@ void ds_pool_free(int device, void *ptr) {
+     remember_failure(rc, "retire allocation");
+     remember_failure(cudaSetDevice(old), "restore device");
+ }
++static void pool_free_batch(int device, void **ptrs, size_t count, bool slots_only,
++                            bool use_owner_stream) {
++    if (!count) return;
++    std::lock_guard<std::mutex> guard(ds_lifetime_mutex());
++    int old;
++    auto rc = cudaGetDevice(&old);
++    if (rc != cudaSuccess) { remember_failure(rc, "current device"); return; }
++    cudaStream_t retire = nullptr;
++    rc = join_readers(device, &retire, slots_only, use_owner_stream);
++    for (size_t i = 0; rc == cudaSuccess && i < count; ++i)
++        if (ptrs[i]) rc = cudaFreeAsync(ptrs[i], retire);
++    remember_failure(rc, "retire allocation batch");
++    remember_failure(cudaSetDevice(old), "restore device");
++}
++void ds_pool_free_batch(int device, void **ptrs, size_t count) {
++    pool_free_batch(device, ptrs, count, false, false);
++}
++void ds_pool_slot_free_batch(int device, void **ptrs, size_t count) {
++    // Queue waits and frees on the allocation stream. This keeps subsequent
++    // cudaMallocAsync calls on that stream ordered after retirement without
++    // CUDA pool cross-stream reuse dependencies.
++    pool_free_batch(device, ptrs, count, true, true);
++}
+ 
+ extern "C" int ds_scratch_snapshot(int device, void **out) {
+     int old;
+diff --git a/native/recipe_prefill.cu b/native/recipe_prefill.cu
+index 0f77c09..8255dbf 100644
+--- a/native/recipe_prefill.cu
++++ b/native/recipe_prefill.cu
+@@ -525,7 +525,7 @@ extern "C" int ds_shard_builder_create(int device, ShardBuilder **out) {
+     auto *b = new (std::nothrow) ShardBuilder;
+     if (!b) { cudaSetDevice(old); return int(cudaErrorMemoryAllocation); }
+     b->device = device;
+-    auto rc = ds_create_stream(&b->stream);
++    auto rc = ds_create_slot_stream(&b->stream);
+     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&b->ready, cudaEventDisableTiming);
+     if (rc == cudaSuccess) rc = cudaEventCreateWithFlags(&b->done, cudaEventDisableTiming);
+     if (rc == cudaSuccess) rc = cudaMalloc(&b->temp, ds_recipe_rank_slot_bytes());
+diff --git a/native/stream.cuh b/native/stream.cuh
+index 4b00758..dc75c3a 100644
+--- a/native/stream.cuh
++++ b/native/stream.cuh
+@@ -18,6 +18,9 @@ bool ds_async_transients();
+ bool ds_track_streams();
+ std::mutex &ds_lifetime_mutex();
+ cudaError_t ds_create_stream(cudaStream_t *stream, unsigned flags = cudaStreamDefault);
++cudaError_t ds_create_slot_stream(cudaStream_t *stream, unsigned flags = cudaStreamDefault);
+ cudaError_t ds_destroy_stream(cudaStream_t stream);
+ cudaError_t ds_pool_alloc(int device, void **ptr, size_t bytes, bool *malloc_oom = nullptr);
+ void ds_pool_free(int device, void *ptr);
++void ds_pool_free_batch(int device, void **ptrs, size_t count);
++void ds_pool_slot_free_batch(int device, void **ptrs, size_t count);
+diff --git a/src/attention.rs b/src/attention.rs
+index 95682ee..53ab1bd 100644
+--- a/src/attention.rs
++++ b/src/attention.rs
+@@ -398,6 +398,7 @@ impl GpuBuffer {
+     }
+ 
+     fn prepare(&self, cache: &mut crate::moe::MoeCache, capacity: usize, preserve: usize, op: &'static str) -> Result<()> {
++        let _allocation_gate = crate::runtime::scratch_allocation_gate(self.device, capacity);
+         cache.reserve(self.device, capacity)?;
+         prepare_buffer(
+             |oom| unsafe {
+diff --git a/src/attention_peer_index.rs b/src/attention_peer_index.rs
+index 7299ddc..d8bec52 100644
+--- a/src/attention_peer_index.rs
++++ b/src/attention_peer_index.rs
+@@ -1,7 +1,7 @@
+ //! A worker shares at most one reclaimable peer cache per GPU. Sessions retain
+ //! only an identity for their append-only key history. CUDA owns the mirrors.
+ use super::{cuda_ok, INDEX_BYTES};
+-use crate::runtime::{Pool, Runtime};
++use crate::runtime::{scratch_allocation_gate, Pool, Runtime};
+ use anyhow::Result;
+ use std::{
+     ffi::c_void,
+@@ -127,6 +127,7 @@ impl Scan {
+             return Ok(None);
+         }
+         let result: Result<i32> = (|| {
++            let _allocation_gate = scratch_allocation_gate(peer, growth);
+             if growth > 0 {
+                 rt.moe_cache.reserve(peer, growth)?;
+             }
+diff --git a/src/moe.rs b/src/moe.rs
+index 5728fe5..d111866 100644
+--- a/src/moe.rs
++++ b/src/moe.rs
+@@ -310,6 +310,7 @@ unsafe extern "C" {
+     fn ds_slot_try_alloc(device: i32, slot: *mut *mut c_void, bytes: usize, malloc_oom: *mut bool) -> i32;
+     fn ds_slot_alloc(device: i32, slot: *mut *mut c_void, bytes: usize) -> i32;
+     fn ds_slot_free(device: i32, slot: *mut c_void);
++    fn ds_slot_free_batch(device: i32, slots: *mut *mut c_void, count: usize);
+     fn ds_slot_pool_release(device: i32, devices: *const i32, n: i32, free: *mut usize) -> i32;
+     fn cudaSetDevice(device: i32) -> i32;
+     fn cudaDeviceSynchronize() -> i32;
+@@ -634,6 +635,7 @@ impl MoeCache {
+                 })
+                 .copied()
+                 .collect();
++            let mut retired = Vec::with_capacity(victims.len());
+             for victim in victims {
+                 cache.eviction_order.remove(&victim);
+                 let key = victim.2;
+@@ -641,10 +643,13 @@ impl MoeCache {
+                 if let Some((slot, ..)) = cache.slots.remove(&key) {
+                     cache.resident_bytes -= bytes;
+                     cache.rank_bytes = cache.rank_bytes.saturating_sub(bytes);
+-                    unsafe { ds_slot_free(cache.device, slot as *mut c_void) };
++                    retired.push(slot as *mut c_void);
+                     freed += bytes;
+                 }
+             }
++            if !retired.is_empty() {
++                unsafe { ds_slot_free_batch(cache.device, retired.as_mut_ptr(), retired.len()) };
++            }
+         }
+         freed
+     }
+@@ -1294,6 +1299,7 @@ impl DeviceCache {
+         group_start: u64,
+         allocate: impl FnMut() -> i32,
+     ) -> Result<()> {
++        let _allocation_gate = crate::runtime::scratch_allocation_gate(self.device, bytes);
+         retry_allocation(allocate, || {
+             self.recover_allocation(resource, bytes, group_start)
+         }).with_context(|| format!("allocating {resource} on device {} ({bytes} bytes)", self.device))
+@@ -1312,6 +1318,7 @@ impl DeviceCache {
+     // fit. Replacing an equal-size resident slot needs no new allocation.
+     fn allocate_slot(&mut self, resource: &'static str, bytes: usize, group_start: u64) -> Result<*mut c_void> {
+         let device = self.device;
++        let _allocation_gate = crate::runtime::scratch_allocation_gate(device, bytes);
+         let mut raw = ptr::null_mut();
+         let mut malloc_oom = false;
+         let mut status = unsafe { ds_slot_try_alloc(device, &mut raw, bytes, &mut malloc_oom) };
+@@ -4616,6 +4623,7 @@ impl DeviceCache {
+         resource: &'static str,
+         mut prepare: impl FnMut(&mut usize) -> i32,
+     ) -> Result<()> {
++        let _allocation_gate = crate::runtime::device_allocation_gate(self.device);
+         let mut bytes = 0;
+         let code = prepare(&mut bytes);
+         if code != CUDA_ERROR_MEMORY_ALLOCATION {
+diff --git a/src/moe/scratch_preflight.rs b/src/moe/scratch_preflight.rs
+index 4dcb217..5a281ad 100644
+--- a/src/moe/scratch_preflight.rs
++++ b/src/moe/scratch_preflight.rs
+@@ -1,4 +1,4 @@
+-// Physical headroom for opted-in large new plain scratch only.
++// Physical headroom for newly allocated plain scratch buffers.
+ use super::{cuda, cudaGetDevice, cudaSetDevice, drained_physical_free, MoeCache};
+ use crate::runtime::{Pool, ScratchAttempt};
+ use anyhow::{bail, Context, Result};
+diff --git a/src/parallel_dense.rs b/src/parallel_dense.rs
+index b0fa8f0..7f02ab2 100644
+--- a/src/parallel_dense.rs
++++ b/src/parallel_dense.rs
+@@ -1,13 +1,30 @@
+ //! Output-row tensor parallelism. Each direction owns independent, growing
+ //! staging buffers; DEFAULT streams own the input and joined output lifetimes.
+ use super::{checked, ds_alloc_f32, finish_transient_allocation, ds_dense_growth, ds_free, ds_set_device, ds_upload, Matrix};
+-use crate::moe::MoeCache;
++use crate::{moe::MoeCache, runtime::scratch_allocation_gate};
+ use anyhow::{bail, ensure, Context, Result};
+ use std::{
+     ffi::{c_char, c_void, CStr},
+     ptr,
++    sync::MutexGuard,
+ };
+ 
++fn gate_dense_growths(growths: &[(i32, usize)]) -> Vec<MutexGuard<'static, ()>> {
++    let mut ordered = growths.to_vec();
++    ordered.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
++    let mut last = None;
++    ordered
++        .into_iter()
++        .filter_map(|(device, bytes)| {
++            if last == Some(device) {
++                return None;
++            }
++            last = Some(device);
++            scratch_allocation_gate(device, bytes)
++        })
++        .collect()
++}
++
+ unsafe extern "C" {
+     fn ds_tp_new(owner: i32, peer: i32, out: *mut *mut c_void) -> i32;
+     fn ds_tp_destroy(link: *mut c_void);
+@@ -132,6 +149,7 @@ impl PeerWeight {
+     ) -> Result<Self> {
+         checked(unsafe { ds_set_device(peer) })?;
+         let result = (|| {
++            let _allocation_gate = scratch_allocation_gate(peer, transient);
+             cache.reserve(peer, transient)?;
+             let mut ptr = ptr::null_mut();
+             let elements = half
+@@ -187,6 +205,7 @@ impl Staging {
+         self.grow_with(len, |device, len| {
+             let bytes = len.checked_mul(size_of::<f32>()).context("TP staging size overflow")?;
+             checked(unsafe { ds_set_device(device) })?;
++            let _allocation_gate = scratch_allocation_gate(device, bytes);
+             cache.reserve_transient(device, bytes)?;
+             let mut ptr = ptr::null_mut();
+             let status = unsafe { ds_alloc_f32(device, &mut ptr, len) };
+@@ -306,10 +325,17 @@ impl ParallelDense {
+             } else {
+                 (ptr::null_mut(), ptr::null_mut())
+             };
+-            for (ctx, dev) in [(home_ctx, w.device), (peer_ctx, peer.device)] {
+-                let extra = unsafe {
+-                    ds_dense_growth(ctx, rows / 2, cols, batch, 1, w.mode, rows, prefill.into())
+-                };
++            let growths: Vec<_> = [(home_ctx, w.device), (peer_ctx, peer.device)]
++                .into_iter()
++                .map(|(ctx, dev)| {
++                    let extra = unsafe {
++                        ds_dense_growth(ctx, rows / 2, cols, batch, 1, w.mode, rows, prefill.into())
++                    };
++                    (dev, extra)
++                })
++                .collect();
++            let _allocation_gates = gate_dense_growths(&growths);
++            for (dev, extra) in growths {
+                 if extra > 0 {
+                     checked(unsafe { ds_set_device(dev) })?;
+                     cache.reserve(dev, extra)?;
+@@ -383,9 +409,17 @@ impl ParallelDense {
+                 (ptr::null_mut(), ptr::null_mut())
+             };
+             let batch: i32 = batch.try_into()?;
+-            for (ctx, dev) in [(home_ctx, w.device), (peer_ctx, peer.device)] {
+-                let extra =
+-                    unsafe { ds_dense_growth(ctx, rows / 2, cols, batch, 1, w.mode, rows, 1) };
++            let growths: Vec<_> = [(home_ctx, w.device), (peer_ctx, peer.device)]
++                .into_iter()
++                .map(|(ctx, dev)| {
++                    let extra = unsafe {
++                        ds_dense_growth(ctx, rows / 2, cols, batch, 1, w.mode, rows, 1)
++                    };
++                    (dev, extra)
++                })
++                .collect();
++            let _allocation_gates = gate_dense_growths(&growths);
++            for (dev, extra) in growths {
+                 if extra > 0 {
+                     checked(unsafe { ds_set_device(dev) })?;
+                     cache.reserve(dev, extra)?;
+@@ -452,9 +486,17 @@ impl ParallelDense {
+             link.peer_receive.grow(wire, cache)?;
+             link.peer_result.grow(n_output.div_ceil(4), cache)?;
+             let batch: i32 = batch.try_into()?;
+-            for (ctx, dev) in [(home_ctx, w.device), (peer_ctx, peer.device)] {
+-                let extra =
+-                    unsafe { ds_dense_growth(ctx, rows / 2, cols, batch, 1, w.mode, rows, 1) };
++            let growths: Vec<_> = [(home_ctx, w.device), (peer_ctx, peer.device)]
++                .into_iter()
++                .map(|(ctx, dev)| {
++                    let extra = unsafe {
++                        ds_dense_growth(ctx, rows / 2, cols, batch, 1, w.mode, rows, 1)
++                    };
++                    (dev, extra)
++                })
++                .collect();
++            let _allocation_gates = gate_dense_growths(&growths);
++            for (dev, extra) in growths {
+                 if extra > 0 {
+                     checked(unsafe { ds_set_device(dev) })?;
+                     cache.reserve(dev, extra)?;
+diff --git a/src/runtime.rs b/src/runtime.rs
+index 9a00712..9d91043 100644
+--- a/src/runtime.rs
++++ b/src/runtime.rs
+@@ -454,10 +454,30 @@ fn scratch_recovery_margin(value: Result<String, std::env::VarError>) -> Result<
+     }
+ }
+ 
+-const LARGE_SCRATCH_BYTES: usize = 256 << 20;
++const MIN_PREFLIGHT_SCRATCH_BYTES: usize = 1 << 20;
++const TRACE_SCRATCH_BYTES: usize = 256 << 20;
++
++// Serialize per-device allocation preparation. Several sessions can observe
++// the same free-memory snapshot and consume that headroom concurrently, even
++// when each individual allocation is smaller than the preflight threshold.
++static LARGE_SCRATCH_ALLOC_GATES: [Mutex<()>; 16] = [const { Mutex::new(()) }; 16];
++
++pub(crate) fn device_allocation_gate(device: i32) -> Option<std::sync::MutexGuard<'static, ()>> {
++    if !(0..LARGE_SCRATCH_ALLOC_GATES.len() as i32).contains(&device) {
++        return None;
++    }
++    Some(LARGE_SCRATCH_ALLOC_GATES[device as usize].lock().unwrap_or_else(|p| p.into_inner()))
++}
++
++pub(crate) fn scratch_allocation_gate(device: i32, bytes: usize) -> Option<std::sync::MutexGuard<'static, ()>> {
++    if bytes == 0 {
++        return None;
++    }
++    device_allocation_gate(device)
++}
+ 
+ fn needs_scratch_preflight(enabled: bool, bytes: usize, pooled: bool) -> bool {
+-    enabled && bytes >= LARGE_SCRATCH_BYTES && !pooled
++    enabled && bytes >= MIN_PREFLIGHT_SCRATCH_BYTES && !pooled
+ }
+ 
+ fn scratch_recovery_target(bytes: usize, margin: usize) -> Result<usize> {
+@@ -1179,7 +1199,7 @@ impl Runtime {
+ 
+     fn new_plain_scratch(&mut self, len: usize, capacity: usize, bytes: usize, raw: &mut *mut f32, optimistic: bool, preflight: bool) -> Result<()> {
+         allocate_plain_scratch(optimistic && !preflight, |attempt| {
+-            let trace = self.scratch_trace && (attempt != ScratchAttempt::Initial || bytes >= LARGE_SCRATCH_BYTES);
++            let trace = self.scratch_trace && (attempt != ScratchAttempt::Initial || bytes >= TRACE_SCRATCH_BYTES);
+             if preflight {
+                 let target = scratch_recovery_target(bytes, self.scratch_margin)?;
+                 self.moe_cache.preflight_plain_scratch(self.device, &self.pools[&self.device],
+@@ -1242,6 +1262,7 @@ impl Runtime {
+             alloc_trace(capacity);
+             let mut raw = ptr::null_mut();
+             let bytes = capacity.checked_mul(size_of::<f32>()).context("scratch buffer size overflow")?;
++            let _allocation_gate = scratch_allocation_gate(self.device, bytes);
+             let optimistic = reserve_on_fail();
+             let pooled = async_transients();
+             let preflight = needs_scratch_preflight(self.scratch_preflight, bytes, pooled);
+@@ -1442,6 +1463,7 @@ impl Runtime {
+                 w.dtype == "BF16" && w.shape == [rows, cols],
+                 "invalid BF16 table {name}"
+             );
++            let _allocation_gate = scratch_allocation_gate(self.device, w.data.len());
+             self.moe_cache.reserve(self.device, w.data.len())?;
+             let mut raw = ptr::null_mut();
+             checked(unsafe {
+@@ -1732,35 +1754,41 @@ impl Runtime {
+             let mut full = ptr::null_mut();
+             if split && decode_full_dense() {
+                 let full_transient = transient * 2;
+-                self.moe_cache.reserve(self.device, full_transient)?;
++                {
++                    let _allocation_gate = scratch_allocation_gate(self.device, full_transient);
++                    self.moe_cache.reserve(self.device, full_transient)?;
++                    checked(unsafe {
++                        ds_upload(
++                            self.device,
++                            &mut full,
++                            w.data.as_ptr().cast(),
++                            scales.cast(),
++                            rows.try_into()?,
++                            cols.try_into()?,
++                            mode,
++                        )
++                    })
++                    .with_context(|| format!("upload full {name}"))?;
++                }
++                FULL_DENSE_BYTES.fetch_add(rows * cols, std::sync::atomic::Ordering::Relaxed);
++            }
++            let mut buf = ptr::null_mut();
++            {
++                let _allocation_gate = scratch_allocation_gate(self.device, transient);
++                self.moe_cache.reserve(self.device, transient)?;
+                 checked(unsafe {
+                     ds_upload(
+                         self.device,
+-                        &mut full,
++                        &mut buf,
+                         w.data.as_ptr().cast(),
+                         scales.cast(),
+-                        rows.try_into()?,
++                        shard_rows.try_into()?,
+                         cols.try_into()?,
+                         mode,
+                     )
+                 })
+-                .with_context(|| format!("upload full {name}"))?;
+-                FULL_DENSE_BYTES.fetch_add(rows * cols, std::sync::atomic::Ordering::Relaxed);
++                .with_context(|| format!("upload {name}"))?;
+             }
+-            self.moe_cache.reserve(self.device, transient)?;
+-            let mut buf = ptr::null_mut();
+-            checked(unsafe {
+-                ds_upload(
+-                    self.device,
+-                    &mut buf,
+-                    w.data.as_ptr().cast(),
+-                    scales.cast(),
+-                    shard_rows.try_into()?,
+-                    cols.try_into()?,
+-                    mode,
+-                )
+-            })
+-            .with_context(|| format!("upload {name}"))?;
+             self.matrices.insert(
+                 key.clone(),
+                 Matrix {
+@@ -1848,6 +1876,7 @@ impl Runtime {
+                 (!self.verification).into(),
+             )
+         };
++        let _allocation_gate = scratch_allocation_gate(self.device, extra);
+         if extra > 0 {
+             self.moe_cache.reserve(self.device, extra)?;
+         }
+@@ -2077,6 +2106,16 @@ impl Runtime {
+         );
+         let (rows, cols, mode, round, ptr) = (w.rows, w.cols, w.mode, w.round_output, w.ptr);
+         let mut out = self.buffer(batch * group_rows * count)?;
++        let extra = unsafe {
++            ds_dense_growth(
++                self.contexts[&self.device], rows.try_into()?, cols.try_into()?,
++                batch.try_into()?, groups.try_into()?, mode, rows.try_into()?, 1,
++            )
++        };
++        let _allocation_gate = scratch_allocation_gate(self.device, extra);
++        if extra > 0 {
++            self.moe_cache.reserve(self.device, extra)?;
++        }
+         if x_b16 {
+             unsafe { ds_dense_x_bf16_once(self.contexts[&self.device]) };
+         }
+@@ -2129,12 +2168,15 @@ impl Runtime {
+         let sc = self.weights.tensor(&name.replace(".weight", ".scale"))?;
+         if !self.lower_rows.contains_key(&key) {
+             let transient = 2 * half * cols + half.div_ceil(32) * cols.div_ceil(32);
+-            self.moe_cache.reserve(owner, transient)?;
+             let mut buf = ptr::null_mut();
+-            checked(unsafe {
+-                ds_upload(owner, &mut buf, t.data.as_ptr().cast(), sc.data.as_ptr().cast(), half.try_into()?, cols.try_into()?, mode)
+-            })
+-            .with_context(|| format!("upload lower rows of {name}"))?;
++            {
++                let _allocation_gate = scratch_allocation_gate(owner, transient);
++                self.moe_cache.reserve(owner, transient)?;
++                checked(unsafe {
++                    ds_upload(owner, &mut buf, t.data.as_ptr().cast(), sc.data.as_ptr().cast(), half.try_into()?, cols.try_into()?, mode)
++                })
++                .with_context(|| format!("upload lower rows of {name}"))?;
++            }
+             self.lower_rows.insert(key.clone(), buf as usize);
+         }
+         if !self.upper_rows.contains_key(&key) {
+@@ -2154,6 +2196,7 @@ impl Runtime {
+         ] {
+             let ctx = self.contexts[&dev];
+             let extra = unsafe { ds_dense_growth(ctx, half as i32, cols as i32, batch as i32, g, mode, half as i32, 0) };
++            let _allocation_gate = scratch_allocation_gate(dev, extra);
+             if extra > 0 {
+                 self.moe_cache.reserve(dev, extra)?;
+             }
+@@ -2216,6 +2259,14 @@ impl Runtime {
+         let mut out = self.buffer_on(peer_device, batch * half)?;
+         let ptr = self.upper_rows[&key].ptr();
+         let ctx = self.contexts[&peer_device];
++        let extra = unsafe {
++            ds_dense_growth(ctx, half as i32, cols as i32, batch as i32,
++                (groups / 2).try_into()?, mode, half as i32, 1)
++        };
++        let _allocation_gate = scratch_allocation_gate(peer_device, extra);
++        if extra > 0 {
++            self.moe_cache.reserve(peer_device, extra)?;
++        }
+         if x_b16 {
+             unsafe { ds_dense_x_bf16_once(ctx) };
+         }
+@@ -2259,11 +2310,11 @@ mod tests {
+ 
+     #[test]
+     fn scratch_preflight_gate_uses_rounded_capacity_and_skips_async_or_disabled() {
+-        assert!(!needs_scratch_preflight(true, LARGE_SCRATCH_BYTES - 1, false));
+-        assert!(needs_scratch_preflight(true, LARGE_SCRATCH_BYTES, false));
+-        assert!(!needs_scratch_preflight(false, LARGE_SCRATCH_BYTES, false));
+-        assert!(!needs_scratch_preflight(true, LARGE_SCRATCH_BYTES * 2, true));
+-        let len = LARGE_SCRATCH_BYTES / size_of::<f32>() - 1;
++        assert!(!needs_scratch_preflight(true, MIN_PREFLIGHT_SCRATCH_BYTES - 1, false));
++        assert!(needs_scratch_preflight(true, MIN_PREFLIGHT_SCRATCH_BYTES, false));
++        assert!(!needs_scratch_preflight(false, MIN_PREFLIGHT_SCRATCH_BYTES, false));
++        assert!(!needs_scratch_preflight(true, MIN_PREFLIGHT_SCRATCH_BYTES * 2, true));
++        let len = MIN_PREFLIGHT_SCRATCH_BYTES / size_of::<f32>() - 1;
+         assert!(needs_scratch_preflight(true, class_capacity(len) * size_of::<f32>(), false));
+     }
+ 
+diff --git a/tests/pooled_lifetime.cu b/tests/pooled_lifetime.cu
+index 48aef77..cfdc3fb 100644
+--- a/tests/pooled_lifetime.cu
++++ b/tests/pooled_lifetime.cu
+@@ -61,7 +61,7 @@ struct Stream {
+ 
+     explicit Stream(int owner) : device(owner) {
+         CUDA(cudaSetDevice(device));
+-        CUDA(ds_create_stream(&value, cudaStreamNonBlocking));
++        CUDA(ds_create_slot_stream(&value, cudaStreamNonBlocking));
+     }
+ 
+     ~Stream() {

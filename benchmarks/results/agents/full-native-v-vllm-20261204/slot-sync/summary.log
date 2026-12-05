@@ -1,0 +1,5 @@
+DeepSeek V4.1 Flash GSM8K first 200: 197/200 = 98.5%  (truncated 0, errors 0, 209s)
+DeepSeek V4.1 Flash HumanEval 164: 159/164 = 97.0%  (truncated 0, errors 0, 137s)
+slot-sync-quality needles 100k: {"kind": "summary", "words": 32000, "hits": 4, "of": 5}
+slot-sync-quality needles 400k: {"kind": "summary", "words": 127000, "hits": 5, "of": 5}
+slot-sync-quality needles 100k-2k: {"kind": "summary", "words": 32000, "hits": 5, "of": 5}

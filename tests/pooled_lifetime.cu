@@ -1,6 +1,8 @@
 // Run on two peer-accessible GPUs after a recipe build. From the engine root:
 // nvcc -std=c++17 -O2 -arch=sm_120 -I native tests/pooled_lifetime.cu <path-to-libds4.a> -lcublas -lcublasLt -o /tmp/ds4-pooled-lifetime
-// CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1,2 DS4_ASYNC_TRANSIENTS=0 DS4_FREE_ALL_DEVICES=1 /tmp/ds4-pooled-lifetime
+// CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1,2 DS4_ASYNC_TRANSIENTS=0 DS4_FREE_ALL_DEVICES=1 DS4_SLOT_ASYNC_ALLOC=1 /tmp/ds4-pooled-lifetime
+// The slot cases also set DS4_SLOT_ASYNC_ALLOC=1 and verify that freeing an
+// expert slot waits for a blocked peer-side reader before pool address reuse.
 #include "stream.cuh"
 
 #include <algorithm>
@@ -11,6 +13,9 @@
 
 extern "C" int ds_alloc_f32(int device, float **out, size_t n);
 extern "C" void ds_free(int device, void *ptr);
+extern "C" int ds_slot_alloc(int device, void **slot, size_t bytes);
+extern "C" void ds_slot_free(int device, void *slot);
+extern "C" void ds_slot_free_batch(int device, void *const *slots, size_t count);
 
 namespace {
 constexpr size_t Bytes = 8 * 1024 * 1024;
@@ -59,9 +64,10 @@ struct Stream {
     int device;
     cudaStream_t value = nullptr;
 
-    explicit Stream(int owner) : device(owner) {
+    explicit Stream(int owner, bool slot_reader = false) : device(owner) {
         CUDA(cudaSetDevice(device));
-        CUDA(ds_create_stream(&value, cudaStreamNonBlocking));
+        CUDA(slot_reader ? ds_create_slot_stream(&value, cudaStreamNonBlocking)
+                         : ds_create_stream(&value, cudaStreamNonBlocking));
     }
 
     ~Stream() {
@@ -178,6 +184,117 @@ Result trial(const Stream &writer, const Stream &reader, unsigned char original,
     return {pending_before_free && pending_after_free, reused};
 }
 
+Result slot_trial(const Stream &writer, const Stream &reader, unsigned char original,
+                  unsigned char replacement) {
+    const int owner = writer.device;
+    const int consumer = reader.device;
+    std::printf("starting async-slot trial owner=%d reader=%d canary=0x%02x\n",
+                owner, consumer, unsigned(original));
+
+    void *snapshot = nullptr;
+    void *snapshot2 = nullptr;
+    void *source = nullptr;
+    void *source2 = nullptr;
+    cudaEvent_t read_done = nullptr;
+    CUDA(cudaSetDevice(consumer));
+    CUDA(cudaMalloc(&snapshot, Bytes));
+    CUDA(cudaMalloc(&snapshot2, Bytes));
+    CUDA(cudaEventCreateWithFlags(&read_done, cudaEventDisableTiming));
+
+    CUDA(static_cast<cudaError_t>(ds_slot_alloc(owner, &source, Bytes)));
+    require(source != nullptr, "ds_slot_alloc returned a null pointer");
+    CUDA(static_cast<cudaError_t>(ds_slot_alloc(owner, &source2, Bytes)));
+    require(source2 != nullptr, "second ds_slot_alloc returned a null pointer");
+    CUDA(cudaSetDevice(owner));
+    // Slot allocations are ordered on the owner stream. Establish that
+    // dependency before using the returned pointers from a separate stream.
+    CUDA(cudaStreamSynchronize(nullptr));
+    CUDA(cudaMemsetAsync(source, original, Bytes, writer.value));
+    CUDA(cudaMemsetAsync(source2, original, Bytes, writer.value));
+    CUDA(cudaStreamSynchronize(writer.value));
+
+    CUDA(cudaSetDevice(consumer));
+    delay_reader<<<1, 1, 0, reader.value>>>(0);
+    CUDA(cudaGetLastError());
+    capture_words<<<256, 256, 0, reader.value>>>(
+        reinterpret_cast<const uint32_t *>(source), reinterpret_cast<uint32_t *>(snapshot));
+    CUDA(cudaGetLastError());
+    capture_words<<<256, 256, 0, reader.value>>>(
+        reinterpret_cast<const uint32_t *>(source2), reinterpret_cast<uint32_t *>(snapshot2));
+    CUDA(cudaGetLastError());
+    verify(reader.value, snapshot, original);
+    verify(reader.value, snapshot2, original);
+
+    delay_reader<<<1, 1, 0, reader.value>>>(400'000'000);
+    CUDA(cudaGetLastError());
+    capture_words<<<256, 256, 0, reader.value>>>(
+        reinterpret_cast<const uint32_t *>(source), reinterpret_cast<uint32_t *>(snapshot));
+    CUDA(cudaGetLastError());
+    capture_words<<<256, 256, 0, reader.value>>>(
+        reinterpret_cast<const uint32_t *>(source2), reinterpret_cast<uint32_t *>(snapshot2));
+    CUDA(cudaGetLastError());
+    CUDA(cudaEventRecord(read_done, reader.value));
+
+    const bool pending_before_free = pending(read_done);
+    void *slots[] = {source, source2};
+    ds_slot_free_batch(owner, slots, 2);
+    int current = -1;
+    CUDA(cudaGetDevice(&current));
+    require(current == consumer, "ds_slot_free changed the caller's device");
+    const bool pending_after_free = pending(read_done);
+
+    void *next = nullptr;
+    void *next2 = nullptr;
+    const uintptr_t source_address = reinterpret_cast<uintptr_t>(source);
+    const uintptr_t source2_address = reinterpret_cast<uintptr_t>(source2);
+    CUDA(static_cast<cudaError_t>(ds_slot_alloc(owner, &next, Bytes)));
+    CUDA(static_cast<cudaError_t>(ds_slot_alloc(owner, &next2, Bytes)));
+    CUDA(cudaSetDevice(owner));
+    CUDA(cudaStreamSynchronize(nullptr));
+    CUDA(cudaMemsetAsync(next, replacement, Bytes, writer.value));
+    CUDA(cudaMemsetAsync(next2, replacement ^ 0x55, Bytes, writer.value));
+    CUDA(cudaStreamSynchronize(writer.value));
+
+    CUDA(cudaSetDevice(consumer));
+    verify(reader.value, snapshot, original);
+    verify(reader.value, snapshot2, original);
+    CUDA(cudaEventDestroy(read_done));
+    CUDA(cudaFree(snapshot));
+    CUDA(cudaFree(snapshot2));
+    CUDA(cudaSetDevice(owner));
+    verify(writer.value, next, replacement);
+    verify(writer.value, next2, replacement ^ 0x55);
+
+    bool reused_first = reinterpret_cast<uintptr_t>(next) == source_address ||
+                        reinterpret_cast<uintptr_t>(next2) == source_address;
+    bool reused_second = reinterpret_cast<uintptr_t>(next) == source2_address ||
+                         reinterpret_cast<uintptr_t>(next2) == source2_address;
+    std::vector<void *> additional;
+    for (int i = 0; i < 8 && !(reused_first && reused_second); ++i) {
+        void *ptr = nullptr;
+        CUDA(static_cast<cudaError_t>(ds_slot_alloc(owner, &ptr, Bytes)));
+        CUDA(cudaSetDevice(owner));
+        CUDA(cudaStreamSynchronize(nullptr));
+        additional.push_back(ptr);
+        const auto address = reinterpret_cast<uintptr_t>(ptr);
+        reused_first |= address == source_address;
+        reused_second |= address == source2_address;
+        const unsigned char marker = address == source2_address ? replacement ^ 0x33 : replacement ^ 0xff;
+        CUDA(cudaMemsetAsync(ptr, marker, Bytes, writer.value));
+        verify(writer.value, ptr, marker);
+        verify(writer.value, next, replacement);
+        verify(writer.value, next2, replacement ^ 0x55);
+    }
+    const bool reused = reused_first && reused_second;
+    for (void *ptr : additional) ds_slot_free(owner, ptr);
+    ds_slot_free(owner, next);
+    ds_slot_free(owner, next2);
+    sync_device(owner);
+    std::printf("async slot owner=%d reader=%d pending_before_free=%d pending_after_free=%d reused=%d\n",
+                owner, consumer, pending_before_free, pending_after_free, reused);
+    return {pending_before_free && pending_after_free, reused};
+}
+
 }
 
 int main() {
@@ -185,8 +302,10 @@ int main() {
     std::puts("Starting CUDA allocation lifetime probe");
     const char *async = std::getenv("DS4_ASYNC_TRANSIENTS");
     const char *cross_device = std::getenv("DS4_FREE_ALL_DEVICES");
+    const char *async_slots = std::getenv("DS4_SLOT_ASYNC_ALLOC");
     require((async && async[0] == '1') || (cross_device && cross_device[0] == '1'),
             "enable async transients or cross-device plain-allocation retirement");
+    require(async_slots && async_slots[0] == '1', "enable stream-ordered expert-slot allocation");
     int count = 0;
     CUDA(cudaGetDeviceCount(&count));
     require(count == 2, "make exactly two inference GPUs visible");
@@ -205,10 +324,12 @@ int main() {
     }
     bool all_paths_overlapped = true;
     bool all_paths_recycled = true;
+    bool all_slot_paths_overlapped = true;
+    bool all_slot_paths_recycled = true;
     for (int owner = 0; owner < count; ++owner) {
         Stream writer(owner);
-        Stream local(owner);
-        Stream peer(1 - owner);
+        Stream local(owner, true);
+        Stream peer(1 - owner, true);
         for (const Stream *reader : {&local, &peer}) {
             bool overlapped = false;
             bool recycled = false;
@@ -222,15 +343,36 @@ int main() {
             std::printf("owner=%d reader=%d overlap_observed=%d reuse_observed=%d\n",
                         owner, reader->device, overlapped, recycled);
         }
+        bool slot_overlapped = false;
+        bool slot_recycled = false;
+        for (int i = 0; i < 3; ++i) {
+            const Result result = slot_trial(writer, peer, 0x37 + i, 0xd0 + i);
+            slot_overlapped |= result.overlapping_retirement;
+            slot_recycled |= result.recycled_address;
+        }
+        all_slot_paths_overlapped &= slot_overlapped;
+        all_slot_paths_recycled &= slot_recycled;
+        std::printf("owner=%d reader=%d slot_overlap_observed=%d slot_reuse_observed=%d\n",
+                    owner, peer.device, slot_overlapped, slot_recycled);
     }
     if (!all_paths_overlapped) {
         std::puts("INCONCLUSIVE: at least one path did not prove retirement overlapped a pending read");
         return 2;
     }
     std::puts("PASS: first use and pending local and peer reads");
+    if (!all_slot_paths_overlapped) {
+        std::puts("FAIL: async expert slot retirement did not cover pending peer reads");
+        return 1;
+    }
+    std::puts("PASS: async expert slot retirement covers pending peer reads");
     if (all_paths_recycled) {
         std::puts("PASS: observed safe address reuse on every path");
     } else {
         std::puts("INCONCLUSIVE: CUDA pool did not recycle an observed address on every path");
     }
+    if (!all_slot_paths_recycled) {
+        std::puts("INCONCLUSIVE: async slot pool did not reuse the source address for both owner directions");
+        return 2;
+    }
+    std::puts("PASS: async slot pool safely reused the source address in both owner directions");
 }

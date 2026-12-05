@@ -1,0 +1,4 @@
+cold:            ttft 4.99s total 5.3s prompt=60014 answer='beta57261' (needle ok)
+GPU-cache hit:   ttft 0.07s total 0.3s answer='beta57261'
+reset_prefix_cache -> <HTTPError 404: 'Not Found'>
+after reset:     ttft 0.07s total 0.3s answer='beta57261'  (identical to cold: True)

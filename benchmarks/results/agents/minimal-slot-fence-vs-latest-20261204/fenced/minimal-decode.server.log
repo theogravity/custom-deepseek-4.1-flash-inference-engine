@@ -1,0 +1,390 @@
+cold plan: 4900 experts (60.8 GiB) pinned in 23 s from /plans/cold-local.json
+hot set: 10460 experts loaded and pinned in 40 s; device 0: 5219 pinned (64.7 GiB), device 1: 5241 pinned (65.0 GiB)
+embedding table pinned: 1.23 GiB in 0.3 s
+Opened checkpoint in 66.55s
+prefill tokens=24776 reused=0 seconds=3.160
+warm-up: 24776 tokens in 3.2 s, 18.0 GiB of idle transients released
+serving DeepSeek V4.1 Flash on 0.0.0.0:8001
+prefill tokens=25625 reused=0 seconds=2.143
+speculative source=learned rounds=164 proposed=718 accepted=455
+speculative source=lookup rounds=18 proposed=988 accepted=862
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.071
+speculative source=learned rounds=141 proposed=582 accepted=369
+speculative source=lookup rounds=13 proposed=986 accepted=976
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.057
+speculative source=learned rounds=157 proposed=632 accepted=383
+speculative source=lookup rounds=22 proposed=1106 accepted=937
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.059
+speculative source=learned rounds=129 proposed=536 accepted=332
+speculative source=lookup rounds=17 proposed=1034 accepted=1021
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.055
+speculative source=learned rounds=158 proposed=706 accepted=448
+speculative source=lookup rounds=14 proposed=955 accepted=879
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.055
+speculative source=learned rounds=169 proposed=746 accepted=458
+speculative source=lookup rounds=22 proposed=1065 accepted=850
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.055
+speculative source=learned rounds=143 proposed=618 accepted=365
+speculative source=lookup rounds=21 proposed=1065 accepted=970
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.054
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.062
+prefill tokens=25625 reused=25600 seconds=0.115
+prefill tokens=25625 reused=25600 seconds=0.170
+speculative source=learned rounds=148 proposed=485 accepted=338
+speculative source=lookup rounds=14 proposed=1009 accepted=999
+speculative source=learned rounds=155 proposed=475 accepted=326
+speculative source=lookup rounds=24 proposed=1135 accepted=994
+speculative source=learned rounds=179 proposed=632 accepted=455
+speculative source=lookup rounds=16 proposed=907 accepted=849
+speculative source=learned rounds=197 proposed=662 accepted=440
+speculative source=lookup rounds=13 proposed=878 accepted=849
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.053
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.055
+prefill tokens=25625 reused=25600 seconds=0.106
+prefill tokens=25625 reused=25600 seconds=0.157
+speculative source=learned rounds=146 proposed=502 accepted=364
+speculative source=lookup rounds=13 proposed=986 accepted=976
+speculative source=learned rounds=160 proposed=538 accepted=396
+speculative source=lookup rounds=19 proposed=996 accepted=924
+speculative source=learned rounds=176 proposed=560 accepted=384
+speculative source=lookup rounds=20 proposed=1062 accepted=919
+speculative source=learned rounds=177 proposed=577 accepted=423
+speculative source=lookup rounds=22 proposed=1050 accepted=877
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.054
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.055
+prefill tokens=25625 reused=25600 seconds=0.109
+prefill tokens=25625 reused=25600 seconds=0.162
+speculative source=learned rounds=130 proposed=458 accepted=341
+speculative source=lookup rounds=15 proposed=1025 accepted=1013
+speculative source=learned rounds=131 proposed=436 accepted=305
+speculative source=lookup rounds=27 proposed=1242 accepted=1036
+speculative source=learned rounds=152 proposed=556 accepted=401
+speculative source=lookup rounds=18 proposed=1017 accepted=928
+speculative source=learned rounds=162 proposed=524 accepted=377
+speculative source=lookup rounds=22 proposed=1106 accepted=938
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.054
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.055
+prefill tokens=25625 reused=25600 seconds=0.106
+prefill tokens=25625 reused=25600 seconds=0.161
+speculative source=learned rounds=119 proposed=417 accepted=293
+speculative source=lookup rounds=27 proposed=1196 accepted=1060
+speculative source=learned rounds=121 proposed=396 accepted=285
+speculative source=lookup rounds=26 proposed=1219 accepted=1067
+speculative source=learned rounds=134 proposed=466 accepted=327
+speculative source=lookup rounds=17 proposed=1034 accepted=1021
+speculative source=learned rounds=149 proposed=496 accepted=367
+speculative source=lookup rounds=20 proposed=1072 accepted=963
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.054
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.058
+prefill tokens=25625 reused=25600 seconds=0.109
+prefill tokens=25625 reused=25600 seconds=0.160
+speculative source=learned rounds=148 proposed=511 accepted=373
+speculative source=lookup rounds=16 proposed=1038 accepted=962
+speculative source=learned rounds=153 proposed=511 accepted=357
+speculative source=lookup rounds=19 proposed=1072 accepted=970
+speculative source=learned rounds=169 proposed=608 accepted=433
+speculative source=lookup rounds=14 proposed=955 accepted=883
+speculative source=learned rounds=167 proposed=570 accepted=383
+speculative source=lookup rounds=22 proposed=1059 accepted=927
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.053
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.053
+prefill tokens=25625 reused=25600 seconds=0.104
+prefill tokens=25625 reused=25600 seconds=0.158
+speculative source=learned rounds=151 proposed=512 accepted=368
+speculative source=lookup rounds=18 proposed=1073 accepted=962
+speculative source=learned rounds=159 proposed=512 accepted=386
+speculative source=lookup rounds=19 proposed=1010 accepted=935
+speculative source=learned rounds=173 proposed=607 accepted=461
+speculative source=lookup rounds=17 proposed=958 accepted=848
+speculative source=learned rounds=185 proposed=642 accepted=438
+speculative source=lookup rounds=23 proposed=1081 accepted=853
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.053
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.055
+prefill tokens=25625 reused=25600 seconds=0.108
+prefill tokens=25625 reused=25600 seconds=0.159
+speculative source=learned rounds=149 proposed=519 accepted=359
+speculative source=lookup rounds=21 proposed=1065 accepted=970
+speculative source=learned rounds=155 proposed=504 accepted=360
+speculative source=lookup rounds=22 proposed=1129 accepted=962
+speculative source=learned rounds=165 proposed=543 accepted=392
+speculative source=lookup rounds=16 proposed=944 accepted=926
+speculative source=learned rounds=170 proposed=526 accepted=388
+speculative source=lookup rounds=22 proposed=1060 accepted=919
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.053
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.059
+prefill tokens=25625 reused=25600 seconds=0.113
+prefill tokens=25625 reused=25600 seconds=0.166
+prefill tokens=25625 reused=25600 seconds=0.216
+prefill tokens=25625 reused=25600 seconds=0.269
+speculative source=learned rounds=148 proposed=485 accepted=338
+speculative source=lookup rounds=14 proposed=1009 accepted=999
+speculative source=learned rounds=157 proposed=528 accepted=372
+speculative source=lookup rounds=20 proposed=1037 accepted=950
+speculative source=learned rounds=156 proposed=478 accepted=325
+speculative source=lookup rounds=24 proposed=1135 accepted=994
+speculative source=learned rounds=143 proposed=528 accepted=388
+speculative source=lookup rounds=47 proposed=1673 accepted=921
+speculative source=learned rounds=178 proposed=631 accepted=456
+speculative source=lookup rounds=16 proposed=907 accepted=849
+speculative source=learned rounds=196 proposed=664 accepted=441
+speculative source=lookup rounds=13 proposed=878 accepted=849
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.067
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.060
+prefill tokens=25625 reused=25600 seconds=0.114
+prefill tokens=25625 reused=25600 seconds=0.169
+prefill tokens=25625 reused=25600 seconds=0.224
+prefill tokens=25625 reused=25600 seconds=0.278
+speculative source=learned rounds=146 proposed=499 accepted=364
+speculative source=lookup rounds=13 proposed=986 accepted=976
+speculative source=learned rounds=160 proposed=534 accepted=396
+speculative source=lookup rounds=19 proposed=996 accepted=924
+speculative source=learned rounds=177 proposed=576 accepted=423
+speculative source=lookup rounds=22 proposed=1050 accepted=877
+speculative source=learned rounds=178 proposed=562 accepted=382
+speculative source=lookup rounds=20 proposed=1062 accepted=919
+speculative source=learned rounds=178 proposed=625 accepted=452
+speculative source=lookup rounds=48 proposed=1730 accepted=821
+speculative source=learned rounds=235 proposed=826 accepted=549
+speculative source=lookup rounds=21 proposed=816 accepted=694
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.054
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.058
+prefill tokens=25625 reused=25600 seconds=0.112
+prefill tokens=25625 reused=25600 seconds=0.168
+prefill tokens=25625 reused=25600 seconds=0.220
+prefill tokens=25625 reused=25600 seconds=0.276
+speculative source=learned rounds=128 proposed=451 accepted=343
+speculative source=lookup rounds=15 proposed=1025 accepted=1013
+speculative source=learned rounds=98 proposed=341 accepted=245
+speculative source=lookup rounds=49 proposed=2234 accepted=1107
+speculative source=learned rounds=131 proposed=440 accepted=305
+speculative source=lookup rounds=27 proposed=1242 accepted=1036
+speculative source=learned rounds=152 proposed=551 accepted=401
+speculative source=lookup rounds=18 proposed=1017 accepted=928
+speculative source=learned rounds=153 proposed=550 accepted=404
+speculative source=lookup rounds=22 proposed=1002 accepted=920
+speculative source=learned rounds=164 proposed=523 accepted=375
+speculative source=lookup rounds=22 proposed=1106 accepted=938
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.068
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.062
+prefill tokens=25625 reused=25600 seconds=0.117
+prefill tokens=25625 reused=25600 seconds=0.171
+prefill tokens=25625 reused=25600 seconds=0.224
+prefill tokens=25625 reused=25600 seconds=0.276
+speculative source=learned rounds=119 proposed=416 accepted=293
+speculative source=lookup rounds=27 proposed=1196 accepted=1060
+speculative source=learned rounds=122 proposed=395 accepted=284
+speculative source=lookup rounds=26 proposed=1219 accepted=1067
+speculative source=learned rounds=134 proposed=466 accepted=327
+speculative source=lookup rounds=17 proposed=1034 accepted=1021
+speculative source=learned rounds=149 proposed=502 accepted=367
+speculative source=lookup rounds=20 proposed=1072 accepted=963
+speculative source=learned rounds=160 proposed=584 accepted=423
+speculative source=lookup rounds=23 proposed=968 accepted=893
+speculative source=learned rounds=193 proposed=678 accepted=508
+speculative source=lookup rounds=45 proposed=1527 accepted=753
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.062
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.059
+prefill tokens=25625 reused=25600 seconds=0.113
+prefill tokens=25625 reused=25600 seconds=0.165
+prefill tokens=25625 reused=25600 seconds=0.217
+prefill tokens=25625 reused=25600 seconds=0.269
+speculative source=learned rounds=148 proposed=510 accepted=373
+speculative source=lookup rounds=16 proposed=1038 accepted=962
+speculative source=learned rounds=151 proposed=502 accepted=359
+speculative source=lookup rounds=19 proposed=1072 accepted=970
+speculative source=learned rounds=169 proposed=609 accepted=433
+speculative source=lookup rounds=14 proposed=955 accepted=883
+speculative source=learned rounds=144 proposed=513 accepted=387
+speculative source=lookup rounds=41 proposed=1734 accepted=927
+speculative source=learned rounds=166 proposed=572 accepted=384
+speculative source=lookup rounds=22 proposed=1059 accepted=927
+speculative source=learned rounds=170 proposed=646 accepted=476
+speculative source=lookup rounds=25 proposed=973 accepted=828
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.066
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.061
+prefill tokens=25625 reused=25600 seconds=0.115
+prefill tokens=25625 reused=25600 seconds=0.170
+prefill tokens=25625 reused=25600 seconds=0.224
+prefill tokens=25625 reused=25600 seconds=0.277
+speculative source=learned rounds=151 proposed=511 accepted=368
+speculative source=lookup rounds=18 proposed=1073 accepted=962
+speculative source=learned rounds=159 proposed=522 accepted=386
+speculative source=lookup rounds=19 proposed=1010 accepted=935
+speculative source=learned rounds=173 proposed=609 accepted=461
+speculative source=lookup rounds=17 proposed=958 accepted=848
+speculative source=learned rounds=184 proposed=639 accepted=439
+speculative source=lookup rounds=23 proposed=1081 accepted=853
+speculative source=learned rounds=164 proposed=605 accepted=448
+speculative source=lookup rounds=43 proposed=1488 accepted=844
+speculative source=learned rounds=201 proposed=767 accepted=599
+speculative source=lookup rounds=31 proposed=946 accepted=668
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.068
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefix tier=ram tokens=25600
+prefix DSpark tokens=25600
+prefill tokens=25625 reused=25600 seconds=0.062
+prefill tokens=25625 reused=25600 seconds=0.118
+prefill tokens=25625 reused=25600 seconds=0.170
+prefill tokens=25625 reused=25600 seconds=0.226
+prefill tokens=25625 reused=25600 seconds=0.278
+speculative source=learned rounds=147 proposed=512 accepted=361
+speculative source=lookup rounds=21 proposed=1065 accepted=970
+speculative source=learned rounds=156 proposed=503 accepted=359
+speculative source=lookup rounds=22 proposed=1129 accepted=962
+speculative source=learned rounds=165 proposed=543 accepted=392
+speculative source=lookup rounds=16 proposed=944 accepted=926
+speculative source=learned rounds=146 proposed=522 accepted=379
+speculative source=lookup rounds=49 proposed=1663 accepted=925
+speculative source=learned rounds=171 proposed=528 accepted=387
+speculative source=lookup rounds=22 proposed=1060 accepted=919
+speculative source=learned rounds=202 proposed=795 accepted=597
+speculative source=lookup rounds=47 proposed=1439 accepted=653

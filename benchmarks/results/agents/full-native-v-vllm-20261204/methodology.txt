@@ -1,0 +1,1 @@
+metric definitions: cold = unique uncached prompt on a loaded server; warm prefix = repeat of identical prompt with prefix-cache hit; cold decode = first (unmeasured-prefix) wave; warm decode = median of following waves; long-context decode = six essays after freshly primed 100k/400k contexts.

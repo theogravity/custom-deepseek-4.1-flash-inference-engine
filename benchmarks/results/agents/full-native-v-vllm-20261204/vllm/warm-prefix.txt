@@ -1,0 +1,5 @@
+Exact-repeat prefix-cache measurements. Reset endpoint returned HTTP 404 for all sizes; third requests remained cache hits.
+
+60014 tokens (19000 words, seed 602051): cold TTFT 5.50s; exact-repeat TTFT 0.84s; post-reset TTFT 0.22s. Answer matched.
+195796 tokens (62000 words, seed 602052): cold TTFT 18.73s; exact-repeat TTFT 0.28s; post-reset TTFT 0.29s. Answer matched.
+505213 tokens (160000 words, seed 602053): cold TTFT 50.28s; exact-repeat TTFT 0.47s; post-reset TTFT 0.47s. Answer matched.
