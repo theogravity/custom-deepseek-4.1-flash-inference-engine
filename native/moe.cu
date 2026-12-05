@@ -621,6 +621,23 @@ static bool slot_async() {
     }();
     return on;
 }
+// With reader-joined retirement (ds_track_streams), an evicted slot's
+// cudaFreeAsync is queued on a retire stream behind events recorded on every
+// registered stream of both GPUs, including each device's legacy stream. By
+// default the pool may hand that block to the next cudaMallocAsync on the
+// compute stream by making the compute stream wait for the free, so every
+// expert slot replacement couples this GPU's decode to the peer's queued work
+// (six-client 400k decode fell from ~270 to ~116 tok/s). With
+// DS4_SLOT_POOL_INTERNAL_DEPS=0 the pool adds no such waits: a retired block
+// is reused only once its retirement has completed; until then an allocation
+// grows the pool.
+static bool slot_pool_internal_deps() {
+    static const bool on = [] {
+        const char *v = std::getenv("DS4_SLOT_POOL_INTERNAL_DEPS");
+        return !v || v[0] != '0';
+    }();
+    return on;
+}
 static int configure_slot_pool(int device) {
     static std::once_flag once[16];
     static int status[16] = {};
@@ -630,6 +647,10 @@ static int configure_slot_pool(int device) {
         auto e = cudaDeviceGetDefaultMemPool(&pool, device);
         uint64_t keep = uint64_t(256) << 20;
         if (e == cudaSuccess) e = cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &keep);
+        if (e == cudaSuccess && !slot_pool_internal_deps()) {
+            int allow = 0;
+            e = cudaMemPoolSetAttribute(pool, cudaMemPoolReuseAllowInternalDependencies, &allow);
+        }
         int count = 0;
         if (e == cudaSuccess) e = cudaGetDeviceCount(&count);
         for (int peer = 0; e == cudaSuccess && peer < count; ++peer) {

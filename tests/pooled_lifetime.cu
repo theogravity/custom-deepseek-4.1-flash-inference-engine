@@ -66,8 +66,10 @@ struct Stream {
 
     explicit Stream(int owner, bool slot_reader = false) : device(owner) {
         CUDA(cudaSetDevice(device));
-        CUDA(slot_reader ? ds_create_slot_stream(&value, cudaStreamNonBlocking)
-                         : ds_create_stream(&value, cudaStreamNonBlocking));
+        // Every registered stream joins slot retirement; the flag only records
+        // which trials model a peer-side slot reader.
+        (void)slot_reader;
+        CUDA(ds_create_stream(&value, cudaStreamNonBlocking));
     }
 
     ~Stream() {
